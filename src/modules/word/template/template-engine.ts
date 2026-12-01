@@ -297,7 +297,6 @@ export const templateOptionsShape = {
 
 const templateOptionsSchema = w.record(templateOptionsShape);
 const _templateOptionsMatch: SchemaMatches<typeof templateOptionsSchema, TemplateOptions> = true;
-void _templateOptionsMatch;
 
 const delimiterOptionsSchema = w.record({ delimiters: delimitersSchema }).optional();
 

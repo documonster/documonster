@@ -10,21 +10,28 @@ on:
 # itself, so no `NODE_AUTH_TOKEN` and no `--provenance` below. npm matches the
 # trusted publisher by workflow filename, per package: both `documonster` and
 # `@documonster/mcp` must point at `release.yml`.
+#
+# Every job is granted only what it uses. `id-token: write` is what lets a job
+# publish to npm as this repository, so it is held by the three publishing jobs
+# and by nothing else — release-please runs a third-party action and has no
+# business minting one.
 permissions:
-  contents: write
-  id-token: write
-  pull-requests: write
+  contents: read
 
 jobs:
   # Merging the release PR is what creates the GitHub release + tag and sets
   # release_created=true — the signal both publish jobs and the canary gate on.
   release-please:
     runs-on: ubuntu-latest
+    # Tag and release (contents), open and label the release PR (pull-requests).
+    permissions:
+      contents: write
+      pull-requests: write
     outputs:
       release_created: ${{ steps.release.outputs.release_created }}
       tag_name: ${{ steps.release.outputs.tag_name }}
     steps:
-      - uses: googleapis/release-please-action@v5
+      - uses: googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7 # v5.0.0
         id: release
 
   # Skipped on a release commit: that push is the merged release PR, whose real
@@ -33,16 +40,21 @@ jobs:
     needs: release-please
     if: ${{ needs.release-please.outputs.release_created != 'true' }}
     runs-on: ubuntu-latest
+    # `contents: write` is for the commit comment announcing the canary.
+    permissions:
+      contents: write
+      id-token: write
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
           fetch-depth: 0
 
       - name: Install pnpm
-        uses: pnpm/action-setup@v6
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
       - name: Use Node.js 26
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 26
           cache: "pnpm"
@@ -111,7 +123,7 @@ jobs:
             "@documonster/mcp@${{ steps.canary_version.outputs.version }}"
 
       - name: Comment on commit
-        uses: actions/github-script@v9
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         with:
           script: |
             // The publish above already succeeded and was verified against the
@@ -134,16 +146,20 @@ jobs:
     needs: release-please
     if: ${{ needs.release-please.outputs.release_created == 'true' }}
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
           fetch-depth: 0
 
       - name: Install pnpm
-        uses: pnpm/action-setup@v6
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
       - name: Use Node.js 26
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 26
           cache: "pnpm"
@@ -185,16 +201,20 @@ jobs:
     needs: [release-please, publish]
     if: ${{ needs.release-please.outputs.release_created == 'true' && needs.publish.result == 'success' }}
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
           fetch-depth: 0
 
       - name: Install pnpm
-        uses: pnpm/action-setup@v6
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
       - name: Use Node.js 26
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 26
           cache: "pnpm"

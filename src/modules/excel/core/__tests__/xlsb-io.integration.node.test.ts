@@ -183,8 +183,8 @@ describe("streams", () => {
     const stream = Workbook.toStream(workbook, { format: "xlsb" });
     await expect(
       (async () => {
-        for await (const chunk of stream) {
-          void chunk;
+        for await (const _chunk of stream) {
+          // drain
         }
       })()
     ).rejects.toThrow(ExcelUnsupportedFeatureError);

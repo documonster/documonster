@@ -50,7 +50,6 @@ function rejectStub(operation: string): Promise<never> {
 // oxlint-disable-next-line typescript/no-unsafe-declaration-merging
 export class WorkerPool {
   constructor(options?: WorkerPoolOptions) {
-    void options;
     throw new ArchiveWorkerUnsupportedError("Compression.Workers.Pool");
   }
 
@@ -59,9 +58,6 @@ export class WorkerPool {
     data: Uint8Array,
     options?: TaskOptions & { level?: number; maxOutputLength?: number }
   ): Promise<TaskResult> {
-    void taskType;
-    void data;
-    void options;
     return rejectStub("Compression.Workers.Pool#execute");
   }
 
@@ -87,8 +83,6 @@ export class WorkerPool {
       onError: (err: Error) => void;
     }
   ): WorkerPoolStream {
-    void taskType;
-    void options;
     throwStubError("Compression.Workers.Pool#openStream");
   }
 
@@ -99,18 +93,15 @@ export class WorkerPool {
       options?: TaskOptions & { level?: number };
     }>
   ): Promise<TaskResult[]> {
-    void tasks;
     return rejectStub("Compression.Workers.Pool#executeBatch");
   }
 }
 
 export function getDefaultWorkerPool(options?: WorkerPoolOptions): WorkerPool {
-  void options;
   throwStubError("Compression.Workers.getDefaultPool");
 }
 
 export function getDefaultPool(options?: WorkerPoolOptions): WorkerPool {
-  void options;
   throwStubError("Compression.Workers.getDefaultPool");
 }
 
@@ -122,8 +113,6 @@ export async function deflateWithPool(
   data: Uint8Array,
   options?: TaskOptions & { level?: number }
 ): Promise<Uint8Array<ArrayBuffer>> {
-  void data;
-  void options;
   return rejectStub("Compression.Workers.deflate");
 }
 
@@ -131,22 +120,18 @@ export async function inflateWithPool(
   data: Uint8Array,
   options?: TaskOptions & { maxOutputLength?: number }
 ): Promise<Uint8Array<ArrayBuffer>> {
-  void data;
-  void options;
   return rejectStub("Compression.Workers.inflate");
 }
 
 export async function deflateBatchWithPool(
   items: Array<{ data: Uint8Array; options?: TaskOptions & { level?: number } }>
 ): Promise<Uint8Array<ArrayBuffer>[]> {
-  void items;
   return rejectStub("Compression.Workers.deflateBatch");
 }
 
 export async function inflateBatchWithPool(
   items: Array<{ data: Uint8Array; options?: TaskOptions }>
 ): Promise<Uint8Array<ArrayBuffer>[]> {
-  void items;
   return rejectStub("Compression.Workers.inflateBatch");
 }
 

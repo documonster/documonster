@@ -89,7 +89,6 @@ const _vocabularies: [
   Covers<typeof CELL_COMMENTS, PageSetupCellComments>,
   Covers<typeof PRINT_ERRORS, PageSetupErrors>
 ] = [true, true, true, true];
-void _vocabularies;
 /** The model's view states: ST_PaneState's `frozenSplit` is read as `frozen`, and a sheet without a pane is `normal`. */
 export const VIEW_STATES: readonly string[] = ["normal", "frozen", "split"];
 /** ST_SheetViewType. */

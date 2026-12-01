@@ -35,7 +35,6 @@ export interface ExcelDateSerialOptions {
 
 const optionsShape = s.object({ date1904: s.boolean().optional() }, { readonly: true });
 const _optionsMatch: SchemaMatches<typeof optionsShape, ExcelDateSerialOptions> = true;
-void _optionsMatch;
 const optionsSchema = optionsShape.optional();
 
 /** The last year Excel has a serial for. */

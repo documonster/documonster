@@ -36,7 +36,6 @@ const parseOptionsSchema = s.object(
   { expected: "an options object" }
 );
 const _parseOptionsMatch: SchemaMatches<typeof parseOptionsSchema, MarkdownParseOptions> = true;
-void _parseOptionsMatch;
 
 const alignment = () => s.oneOf(["left", "center", "right", "none"]).optional();
 
@@ -46,7 +45,6 @@ const columnSchema = s.object({
   minWidth: s.number({ integer: true, min: 0 }).optional()
 });
 const _columnMatch: SchemaMatches<typeof columnSchema, MarkdownColumnConfig> = true;
-void _columnMatch;
 
 const formatOptionsSchema = s.object(
   {
@@ -67,7 +65,6 @@ const formatOptionsSchema = s.object(
   { expected: "an options object" }
 );
 const _formatOptionsMatch: SchemaMatches<typeof formatOptionsSchema, MarkdownFormatOptions> = true;
-void _formatOptionsMatch;
 
 const inputSchema = s.string();
 

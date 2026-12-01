@@ -51,13 +51,15 @@ export function describeAsyncDispose(): void {
         vi.spyOn(Archive.HttpRangeReader.prototype, "close")
       ];
       {
-        await using zipReader = Archive.openZip(zip);
-        await using tarReader = Archive.openTar(Archive.packTarSync(new Map([["a.txt", "a"]])));
-        await using rangeReader = await Archive.HttpRangeReader.open("https://example.test/a.zip", {
-          size: zip.length,
-          validateRangeSupport: false
-        });
-        void [zipReader, tarReader, rangeReader];
+        await using _zipReader = Archive.openZip(zip);
+        await using _tarReader = Archive.openTar(Archive.packTarSync(new Map([["a.txt", "a"]])));
+        await using _rangeReader = await Archive.HttpRangeReader.open(
+          "https://example.test/a.zip",
+          {
+            size: zip.length,
+            validateRangeSupport: false
+          }
+        );
       }
       for (const close of closes) {
         expect(close).toHaveBeenCalledTimes(1);

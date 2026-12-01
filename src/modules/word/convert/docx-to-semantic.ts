@@ -95,7 +95,6 @@ const _toSemanticOptionsMatch: SchemaMatches<
   typeof toSemanticOptionsSchema,
   DocxToSemanticOptions
 > = true;
-void _toSemanticOptionsMatch;
 
 /**
  * Convert a DocxDocument to a SemanticDocument (format-agnostic IR).

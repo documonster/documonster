@@ -397,7 +397,6 @@ function buildSeriesAndData(
   // writer key everything off `layoutId` / `dataRefs`. Keeping `idx`
   // as a documented parameter so the caller's intent is preserved in
   // tracing output if a future schema extension ever needs it.
-  void idx;
   const series: ChartExSeries = {
     layoutId,
     dataRefs: []

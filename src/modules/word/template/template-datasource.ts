@@ -75,7 +75,6 @@ const _fillFromSourceOptionsMatch: SchemaMatches<
   typeof fillFromSourceOptionsSchema,
   FillFromSourceOptions
 > = true;
-void _fillFromSourceOptionsMatch;
 
 const compositeOptionsSchema = w.record(mergeArraysShape).optional();
 

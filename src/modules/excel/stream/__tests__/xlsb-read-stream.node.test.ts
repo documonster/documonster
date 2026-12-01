@@ -237,7 +237,7 @@ describe("the record frame decoder", () => {
     truncated[sheet.length] = 0x81;
     await expect(async () => {
       for await (const _record of streamBiffRecords(inChunks(truncated, 64), "s")) {
-        void _record;
+        // drain
       }
     }).rejects.toThrow(`s: truncated record id at byte ${sheet.length}`);
   });
@@ -283,7 +283,7 @@ describe("the record frame decoder", () => {
     let grown = 0;
     await expect(async () => {
       for await (const _batch of streamBiffRecordBatches(inChunks(part, 4096), "s")) {
-        void _batch;
+        // drain
       }
       grown = process.memoryUsage().arrayBuffers - before;
     }).rejects.toThrow("s: record 1 at byte 0 declares 268435455 byte(s), but only 16384 remain");
@@ -326,7 +326,6 @@ describe("the row decoder", () => {
       sharedStrings,
       worksheet: target as never
     })) {
-      void _row;
       rows++;
     }
     expect(rows).toBe(headers);

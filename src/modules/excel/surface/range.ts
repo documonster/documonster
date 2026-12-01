@@ -116,7 +116,6 @@ const toStringOptionsSchema = s.object(
   { readonly: true }
 );
 const _toStringOptionsMatch: SchemaMatches<typeof toStringOptionsSchema, ToStringOptions> = true;
-void _toStringOptionsMatch;
 
 /**
  * The range as `A1:B2` text, after the sheet name it was made with (`Sheet1!B2:D5`). `absolute` writes the corners as

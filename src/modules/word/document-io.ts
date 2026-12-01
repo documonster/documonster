@@ -161,17 +161,14 @@ const writeOptionsSchema = w.record({
   encryption: model<EncryptOptions>()
 });
 const _writeOptionsMatch: SchemaMatches<typeof writeOptionsSchema, DocxWriteOptions> = true;
-void _writeOptionsMatch;
 
 const patchOptionsSchema = w.record(patchOptionsShape);
 const _patchOptionsMatch: SchemaMatches<typeof patchOptionsSchema, PatchOptions> = true;
-void _patchOptionsMatch;
 
 const toFlatOpcOptionsSchema = w.record({
   compressionLevel: packageOptionsShape.compressionLevel
 });
 const _toFlatOpcOptionsMatch: SchemaMatches<typeof toFlatOpcOptionsSchema, ToFlatOpcOptions> = true;
-void _toFlatOpcOptionsMatch;
 
 /**
  * The security policy of a write's options, each value read once and checked — the call then uses

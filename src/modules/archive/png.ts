@@ -79,7 +79,6 @@ const encodePngOptionsSchema = s.object(
   { expected: "an object", readonly: true }
 );
 const _encodePngOptionsMatch: SchemaMatches<typeof encodePngOptionsSchema, EncodePngOptions> = true;
-void _encodePngOptionsMatch;
 
 /**
  * Encode 8-bit RGBA pixels as a PNG file. A wrong argument is an `ArchiveArgumentError`.

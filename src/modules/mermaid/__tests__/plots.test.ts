@@ -133,12 +133,13 @@ describe("sankey", () => {
     const thickness = (path: (typeof ribbons)[number]): number => {
       // The ribbon closes back on itself, so its second and third points are the two edges
       // of the same end.
-      const start = path.commands[0];
+      const edge = path.commands[1];
       const line = path.commands[2];
-      return start.op === "move" && line.op === "line" ? Math.abs(line.y - start.y) : 0;
+      return edge.op === "cubic" && line.op === "line" ? Math.abs(line.y - edge.y) : 0;
     };
-    void thickness;
-    expect(ribbons.length).toBe(2);
+    const [thin, thick] = ribbons.map(thickness).sort((a, b) => a - b);
+    expect(thin).toBeGreaterThan(0);
+    expect(thick / thin).toBeCloseTo(2, 5);
   });
 
   it("puts a node to the right of everything that feeds it", () => {

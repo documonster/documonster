@@ -85,7 +85,6 @@ const _marginsMatch: SchemaMatches<
   typeof chartsheetMarginsSchema,
   NonNullable<ChartsheetModel["pageMargins"]>
 > = true;
-void _marginsMatch;
 
 const viewOptionsShape = {
   tabSelected: s.boolean().optional(),
@@ -95,7 +94,6 @@ const viewOptionsShape = {
 };
 const viewOptionsSchema = s.object(viewOptionsShape);
 const _viewOptionsMatch: SchemaMatches<typeof viewOptionsSchema, ChartsheetViewOptions> = true;
-void _viewOptionsMatch;
 
 const chartsheetOptionsShape = {
   ...viewOptionsShape,
@@ -108,7 +106,6 @@ const chartsheetOptionsShape = {
 const chartsheetOptionsSchema = s.object(chartsheetOptionsShape);
 const _chartsheetOptionsMatch: SchemaMatches<typeof chartsheetOptionsSchema, ChartsheetOptions> =
   true;
-void _chartsheetOptionsMatch;
 
 // The chart is checked by the chart validator, which names the series at fault.
 const addChartsheetOptionsSchema = s.object({
@@ -119,7 +116,6 @@ const _addChartsheetOptionsMatch: SchemaMatches<
   typeof addChartsheetOptionsSchema,
   AddChartsheetOptions
 > = true;
-void _addChartsheetOptionsMatch;
 const addPivotChartsheetOptionsSchema = s.object({
   ...chartsheetOptionsShape,
   chart: s.unknown<AddChartOptions | AddComboChartOptions>()
@@ -128,7 +124,6 @@ const _addPivotChartsheetOptionsMatch: SchemaMatches<
   typeof addPivotChartsheetOptionsSchema,
   AddPivotChartsheetOptions
 > = true;
-void _addPivotChartsheetOptionsMatch;
 
 /** Check `Workbook.addChartsheet`'s or `Workbook.addPivotChartsheet`'s options, before anything is added. */
 export function checkChartsheetOptions(where: string, options: unknown, pivot: boolean): void {

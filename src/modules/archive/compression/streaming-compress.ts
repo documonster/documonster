@@ -106,7 +106,6 @@ export function createDeflateStream(options: StreamCompressOptions = {}): Deflat
  */
 export function createInflateStream(options: StreamCompressOptions = {}): InflateStream {
   // Note: options.useWorker is ignored in Node.js (zlib uses native thread pool)
-  void options;
   return typedDecodeErrors(createInflateRaw(), "DEFLATE");
 }
 
@@ -154,7 +153,6 @@ export function createGzipStream(options: StreamCompressOptions = {}): GzipStrea
  */
 export function createGunzipStream(options: StreamCompressOptions = {}): GunzipStream {
   // `level` means nothing to a decompressor, and `useWorker` is browser-only
-  void options;
   return typedDecodeErrors(createGunzip(), "gzip");
 }
 
@@ -193,7 +191,6 @@ export function createZlibStream(options: StreamCompressOptions = {}): ZlibStrea
  */
 export function createUnzlibStream(options: StreamCompressOptions = {}): UnzlibStream {
   // `level` means nothing to a decompressor, and `useWorker` is browser-only
-  void options;
   return typedDecodeErrors(createInflate(), "zlib");
 }
 

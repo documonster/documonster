@@ -60,7 +60,6 @@ const _markdownRenderOptionsMatch: SchemaMatches<
   typeof markdownRenderOptionsSchema,
   MarkdownRenderOptions
 > = true;
-void _markdownRenderOptionsMatch;
 
 /**
  * Convert a DocxDocument to a GFM-compatible Markdown string.

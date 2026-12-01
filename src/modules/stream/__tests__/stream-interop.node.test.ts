@@ -176,42 +176,40 @@ describe.each(pairings)("%s with streams from %s", (_entry, _theirs, S: Api, F: 
 });
 
 /** Compiled against the Node entry's declarations; never run. */
-async function typedNodeEntry(): Promise<void> {
+async function _typedNodeEntry(): Promise<void> {
   const out: string[] = [];
   await nodeEntry.pipeline(RS.Readable.from(["a"]), theirUpper(), theirSink(out));
   await nodeEntry.finished(theirSink(out));
-  const composed: nodeEntry.Duplex = nodeEntry.compose(theirUpper(), new nodeEntry.PassThrough());
+  const _composed: nodeEntry.Duplex = nodeEntry.compose(theirUpper(), new nodeEntry.PassThrough());
   const typed = nodeEntry.compose<string, number>(theirUpper(), async function* (source) {
     for await (const chunk of source) {
       yield String(chunk).length;
     }
   });
-  const length: number | null = typed.read();
+  const _length: number | null = typed.read();
   // Still what node:stream's own APIs and NodeJS.* parameters accept.
-  const asNative: nodeStream.Duplex = typed;
-  const asReadWrite: NodeJS.ReadWriteStream = typed;
+  const _asNative: nodeStream.Duplex = typed;
+  const _asReadWrite: NodeJS.ReadWriteStream = typed;
   await nativePipeline(typed, new nodeEntry.PassThrough());
   await nativePipeline(RS.Readable.from(["a"]), typed);
-  void [asNative, asReadWrite];
-  const duplex: nodeEntry.Duplex = nodeEntry.Duplex.from(RS.Readable.from(["a"]));
-  const web: ReadableStream = nodeEntry.Streams.toWebReadable(RS.Readable.from(["a"]));
-  const sink: WritableStream = nodeEntry.Streams.toWebWritable(theirSink(out));
-  const text: string = await nodeEntry.Streams.text(RS.Readable.from([new Uint8Array(1)]));
-  const flags: boolean[] = [
+  const _duplex: nodeEntry.Duplex = nodeEntry.Duplex.from(RS.Readable.from(["a"]));
+  const _web: ReadableStream = nodeEntry.Streams.toWebReadable(RS.Readable.from(["a"]));
+  const _sink: WritableStream = nodeEntry.Streams.toWebWritable(theirSink(out));
+  const _text: string = await nodeEntry.Streams.text(RS.Readable.from([new Uint8Array(1)]));
+  const _flags: boolean[] = [
     nodeEntry.isReadable(RS.Readable.from(["a"])),
     nodeEntry.Streams.isStream(theirSink(out)),
     nodeEntry.Streams.isTransform(theirUpper())
   ];
   RS.Readable.from(["a"]).pipe(new nodeEntry.PassThrough());
-  void [composed, typed, length, duplex, web, sink, text, flags];
 }
 
 /** Compiled against the browser entry's declarations; never run. */
-async function typedBrowserEntry(): Promise<void> {
+async function _typedBrowserEntry(): Promise<void> {
   const out: string[] = [];
   await browserEntry.pipeline(RS.Readable.from(["a"]), theirUpper(), theirSink(out));
   await browserEntry.finished(theirSink(out));
-  const composed: browserEntry.Duplex = browserEntry.compose(
+  const _composed: browserEntry.Duplex = browserEntry.compose(
     theirUpper(),
     new browserEntry.PassThrough()
   );
@@ -220,19 +218,15 @@ async function typedBrowserEntry(): Promise<void> {
       yield String(chunk).length;
     }
   });
-  const length: number | null = typed.read();
-  const duplex: browserEntry.Duplex = browserEntry.Duplex.from(RS.Readable.from(["a"]));
-  const web: ReadableStream = browserEntry.Streams.toWebReadable(RS.Readable.from(["a"]));
-  const sink: WritableStream = browserEntry.Streams.toWebWritable(theirSink(out));
-  const text: string = await browserEntry.Streams.text(RS.Readable.from([new Uint8Array(1)]));
-  const flags: boolean[] = [
+  const _length: number | null = typed.read();
+  const _duplex: browserEntry.Duplex = browserEntry.Duplex.from(RS.Readable.from(["a"]));
+  const _web: ReadableStream = browserEntry.Streams.toWebReadable(RS.Readable.from(["a"]));
+  const _sink: WritableStream = browserEntry.Streams.toWebWritable(theirSink(out));
+  const _text: string = await browserEntry.Streams.text(RS.Readable.from([new Uint8Array(1)]));
+  const _flags: boolean[] = [
     browserEntry.isReadable(RS.Readable.from(["a"])),
     browserEntry.Streams.isStream(theirSink(out)),
     browserEntry.Streams.isTransform(theirUpper())
   ];
   RS.Readable.from(["a"]).pipe(new browserEntry.PassThrough());
-  void [composed, typed, length, duplex, web, sink, text, flags];
 }
-
-void typedNodeEntry;
-void typedBrowserEntry;

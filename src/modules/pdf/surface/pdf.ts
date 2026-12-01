@@ -369,7 +369,6 @@ const chartToPdfOptionsSchema = documentOptionsSchemaWith({
 });
 const _chartToPdfOptionsMatch: SchemaMatches<typeof chartToPdfOptionsSchema, ChartToPdfOptions> =
   true;
-void _chartToPdfOptionsMatch;
 
 function checkChartToPdfOptions(options: ChartToPdfOptions | undefined): void {
   const where = "Pdf.fromChart";
@@ -404,7 +403,6 @@ const docxToPdfOptionsSchema = documentOptionsSchemaWithReadonly({
   chartRenderer: s.function<NonNullable<DocxToPdfOptions["chartRenderer"]>>().optional()
 });
 const _docxToPdfOptionsMatch: SchemaMatches<typeof docxToPdfOptionsSchema, DocxToPdfOptions> = true;
-void _docxToPdfOptionsMatch;
 
 function checkDocxToPdfOptions(options: DocxToPdfOptions | undefined): void {
   const where = "Pdf.fromDocx";
@@ -423,7 +421,6 @@ const drawSurfaceRectSchema = s.object(
   { ...optionsObject, readonly: true }
 );
 const _drawSurfaceRectMatch: SchemaMatches<typeof drawSurfaceRectSchema, DrawSurfaceRect> = true;
-void _drawSurfaceRectMatch;
 
 const drawSurfaceOptionsSchema = s.object(
   { scale: positive().optional() },
@@ -433,7 +430,6 @@ const _drawSurfaceOptionsMatch: SchemaMatches<
   typeof drawSurfaceOptionsSchema,
   PdfDrawSurfaceOptions
 > = true;
-void _drawSurfaceOptionsMatch;
 
 function checkDrawSurfaceArguments(
   page: PdfDrawPage,

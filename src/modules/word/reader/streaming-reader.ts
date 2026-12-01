@@ -148,7 +148,6 @@ const _streamingReadOptionsMatch: SchemaMatches<
   typeof streamingReadOptionsSchema,
   StreamingReadOptions
 > = true;
-void _streamingReadOptionsMatch;
 
 /**
  * Document-level metadata loaded before body streaming begins. Exposed as

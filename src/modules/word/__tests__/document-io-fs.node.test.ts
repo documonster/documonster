@@ -80,8 +80,8 @@ describe("Document.writeFile / Document.readFile", () => {
     const { writeFile } = await import("node:fs/promises");
     await writeFile(path, "not a zip");
     const error = await Document.readFile(path).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(DocxParseError);
     expect(error).not.toBeInstanceOf(DocxFileError);
     expect(isDocxError(error)).toBe(true);
-    void DocxParseError;
   });
 });

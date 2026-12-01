@@ -131,7 +131,6 @@ const _markdownImportOptionsMatch: SchemaMatches<
   typeof markdownImportOptionsSchema,
   MarkdownImportOptions
 > = true;
-void _markdownImportOptionsMatch;
 
 /** Resolved image data for embedding. */
 export interface MarkdownImageData {

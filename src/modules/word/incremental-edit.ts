@@ -174,7 +174,6 @@ const _incrementalEditOptionsMatch: SchemaMatches<
   typeof incrementalEditOptionsSchema,
   IncrementalEditOptions
 > = true;
-void _incrementalEditOptionsMatch;
 
 /**
  * Apply incremental edits to an existing DOCX file.

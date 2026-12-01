@@ -733,11 +733,10 @@ function checkForbiddenSeriesChildren(
   }
   // Surface charts forbid dLbls at the GROUP level too.
   if (forbidden.has("dLbls")) {
-    for (const dLbls of findChildrenLocal(group, "dLbls")) {
+    for (const _dLbls of findChildrenLocal(group, "dLbls")) {
       if (ctx.reporter.capped) {
         return;
       }
-      void dLbls;
       ctx.reporter.error(
         "chart-forbidden-child",
         `${path}: <c:${chartType}> contains group-level <c:dLbls>, which is not allowed for this chart type.`,

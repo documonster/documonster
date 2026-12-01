@@ -77,7 +77,6 @@ const addOptionsSchema = s.object({
   dateAxis: s.string().optional()
 });
 const _addOptionsMatch: SchemaMatches<typeof addOptionsSchema, SparklineAddOptions> = true;
-void _addOptionsMatch;
 
 /**
  * Add a group of sparklines to the sheet, and return it.

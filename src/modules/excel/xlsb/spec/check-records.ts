@@ -226,7 +226,6 @@ export function checkRecordTable(): string[] {
     // which reads as caution and is simply wrong about the format: `BrtBundleSh`
     // carries a nullable relationship id followed by a sheet name, and a table that
     // cannot describe it is not a description of BIFF12.
-    void FIXED_FIELD_WIDTHS;
   }
 
   // --- Categories --------------------------------------------------------------

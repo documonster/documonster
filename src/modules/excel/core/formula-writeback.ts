@@ -463,4 +463,3 @@ function snapshotToCellValue(
 
 // Compile-time proof that the engine and Excel agree on the error value shape.
 const _errorShape: SnapshotErrorValue = { error: "#VALUE!" } satisfies CellErrorValue;
-void _errorShape;

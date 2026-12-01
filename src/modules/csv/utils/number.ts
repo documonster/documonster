@@ -106,7 +106,6 @@ const decimalSeparatorSchema = s.oneOf([".", ","], { expected: '"." or ","' });
 
 const numberOptionsSchema = s.object({ decimalSeparator: decimalSeparatorSchema.optional() });
 const _numberOptionsMatch: SchemaMatches<typeof numberOptionsSchema, CsvNumberOptions> = true;
-void _numberOptionsMatch;
 
 /**
  * Format a number with the given decimal separator — {@link formatNumberForCsv}, checking its

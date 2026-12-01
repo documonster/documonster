@@ -262,7 +262,6 @@ async function sweepExpired(config: ServerConfig): Promise<void> {
 
 function withoutPending(meta: SessionMeta): SessionMeta {
   const { pending, ...rest } = meta;
-  void pending;
   return rest;
 }
 

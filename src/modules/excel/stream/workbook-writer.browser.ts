@@ -287,7 +287,6 @@ const zlibOptionsSchema = s.object({
   dictionary: s.bytes<Uint8Array | ArrayBuffer>().optional()
 });
 const _zlibOptionsMatch: SchemaMatches<typeof zlibOptionsSchema, ZlibOptions> = true;
-void _zlibOptionsMatch;
 
 const zipOptionsSchema = s.object({
   comment: s.string().optional(),
@@ -298,7 +297,6 @@ const zipOptionsSchema = s.object({
   compressionOptions: s.object({ level: level() }).optional()
 });
 const _zipOptionsMatch: SchemaMatches<typeof zipOptionsSchema, WorkbookZipOptions> = true;
-void _zipOptionsMatch;
 
 const writerOptionsSchema = s.object({
   created: validDate(),
@@ -325,7 +323,6 @@ const writerOptionsSchema = s.object({
   format: s.literal("xlsx", "xlsb").optional()
 });
 const _writerOptionsMatch: SchemaMatches<typeof writerOptionsSchema, WorkbookWriterOptions> = true;
-void _writerOptionsMatch;
 
 export abstract class WorkbookWriterBase<TWorksheetWriter extends WorksheetWriterLike> {
   created: Date;

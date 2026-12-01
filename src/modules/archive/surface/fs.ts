@@ -81,7 +81,6 @@ const traverseOptionsSchema = s.object(
   OPTIONS
 );
 const _traverseOptionsMatch: SchemaMatches<typeof traverseOptionsSchema, TraverseOptions> = true;
-void _traverseOptionsMatch;
 
 const globOptionsSchema = s.object(
   {
@@ -102,7 +101,6 @@ const globOptionsSchema = s.object(
   OPTIONS
 );
 const _globOptionsMatch: SchemaMatches<typeof globOptionsSchema, GlobOptions> = true;
-void _globOptionsMatch;
 
 function checkMatchOptions(where: string, options: unknown): void {
   checkArchiveArgument(matchOptionsSchema, options, where, "options");

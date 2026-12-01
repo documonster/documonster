@@ -661,7 +661,6 @@ function jpegDamage(bytes: Uint8Array): string | undefined {
  * where a truncated file runs out.
  */
 function gifDamage(bytes: Uint8Array): string | undefined {
-  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   let offset = 13;
   // A global colour table, when the packed field says so.
   const packed = bytes[10] ?? 0;
@@ -704,7 +703,6 @@ function gifDamage(bytes: Uint8Array): string | undefined {
     }
     return `it contains an unknown block type 0x${(block ?? 0).toString(16)}`;
   }
-  void view;
   return "it has no trailer, so it is truncated";
 }
 

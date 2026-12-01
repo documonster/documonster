@@ -264,7 +264,6 @@ const listTablesOptionsSchema = w.record({
 });
 const _listTablesOptionsMatch: SchemaMatches<typeof listTablesOptionsSchema, ListTablesOptions> =
   true;
-void _listTablesOptionsMatch;
 
 /**
  * List all tables in the document.

@@ -134,8 +134,7 @@ describe("XLSB dynamic arrays", () => {
 
   it("writes no metadata part for a workbook without dynamic arrays", async () => {
     const workbook = Workbook.create();
-    const sheet = Workbook.addWorksheet(workbook, "S");
-    void sheet;
+    Workbook.addWorksheet(workbook, "S");
     const entries = await extractAll(await Workbook.toBuffer(workbook, { format: "xlsb" }));
     expect(entries.has("xl/metadata.bin")).toBe(false);
   });

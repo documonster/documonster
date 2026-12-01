@@ -234,7 +234,6 @@ const colorSchema = s.object(
   { expected: "a color { r, g, b, a? } with components from 0 to 1" }
 );
 const _colorMatch: SchemaMatches<typeof colorSchema, PdfColor> = true;
-void _colorMatch;
 
 // ------------------------------------------------------------------ metadata
 
@@ -317,7 +316,6 @@ const encryptionSchema = s.object(
   optionsObject
 );
 const _encryptionMatch: SchemaMatches<typeof encryptionSchema, PdfEncryptionOptions> = true;
-void _encryptionMatch;
 
 /**
  * Encryption options: `ownerPassword` a string, `userPassword` a string when given. `field` is
@@ -423,7 +421,6 @@ const fontSourceUnion = s.union([fontBytesSchema, fontFaceRecordSchema], {
   expected: "font bytes or { data, collectionIndex }"
 });
 const _fontSourceMatch: SchemaMatches<typeof fontSourceUnion, PdfFontSource> = true;
-void _fontSourceMatch;
 const fontSourceSchema = fontSourceUnion;
 
 const fontFacesSchema = s.object(
@@ -436,7 +433,6 @@ const fontFacesSchema = s.object(
   { expected: "an object of faces { regular, bold?, italic?, boldItalic? }", readonly: true }
 );
 const _fontFacesMatch: SchemaMatches<typeof fontFacesSchema, PdfFontFaces> = true;
-void _fontFacesMatch;
 const faces = fontFacesSchema;
 
 /** A family name or alias: compared trimmed, so one of spaces names nothing. */
@@ -452,7 +448,6 @@ const fontFamilySchema = s.object(
   { expected: "a font family { name, aliases?, faces }", readonly: true }
 );
 const _fontFamilyMatch: SchemaMatches<typeof fontFamilySchema, PdfNamedFontFamily> = true;
-void _fontFamilyMatch;
 
 const fontConfigShapeSchema = s.object(
   {
@@ -469,7 +464,6 @@ const fontConfigShapeSchema = s.object(
   { expected: "a font configuration { default, families?, fallbackFamilies? }", readonly: true }
 );
 const _fontConfigMatch: SchemaMatches<typeof fontConfigShapeSchema, PdfFontConfig> = true;
-void _fontConfigMatch;
 const fontConfigSchema = fontConfigShapeSchema;
 
 /** A family or alias name as `PdfFontConfig` takes it: compared trimmed and case-insensitively. */
@@ -581,7 +575,6 @@ const documentOptionsShape = {
 };
 const documentOptionsSchema = s.object(documentOptionsShape, optionsObject);
 const _documentOptionsMatch: SchemaMatches<typeof documentOptionsSchema, PdfDocumentOptions> = true;
-void _documentOptionsMatch;
 
 /** The schema of a converter's options: {@link PdfDocumentOptions} and `shape`. */
 export function documentOptionsSchemaWith<S extends Record<string, Schema<unknown, boolean>>>(
@@ -721,7 +714,6 @@ const sheetSchema = s.object(
   optionsObject
 );
 const _sheetMatch: SchemaMatches<typeof sheetSchema, PdfSheet> = true;
-void _sheetMatch;
 
 const bookSchema = s.object({
   title: s.string().optional(),
@@ -729,7 +721,6 @@ const bookSchema = s.object({
   sheets: s.array(s.unknown<PdfSheet>(), { expected: "an array of sheets" })
 });
 const _bookMatch: SchemaMatches<typeof bookSchema, PdfBook> = true;
-void _bookMatch;
 
 function checkPdfSheet(where: string, field: string, value: unknown): void {
   check(sheetSchema, value, at(where, field));
@@ -803,7 +794,6 @@ const _textWatermarkMatch: SchemaMatches<
   typeof textWatermarkSchema,
   Flatten<PdfTextWatermark & PdfWatermarkFilter>
 > = true;
-void _textWatermarkMatch;
 
 const imageWatermarkSchema = s.object(
   {
@@ -821,7 +811,6 @@ const _imageWatermarkMatch: SchemaMatches<
   typeof imageWatermarkSchema,
   Flatten<PdfImageWatermark & PdfWatermarkFilter>
 > = true;
-void _imageWatermarkMatch;
 
 const watermarkKindSchema = s.object({ type: s.oneOf(["text", "image"] as const) }, optionsObject);
 
@@ -850,7 +839,6 @@ const headerFooterSchema = s.object(
   optionsObject
 );
 const _headerFooterMatch: SchemaMatches<typeof headerFooterSchema, PdfHeaderFooterOptions> = true;
-void _headerFooterMatch;
 
 const pageSizeNameExpected = `one of ${Object.keys(PageSizes)
   .map(v => JSON.stringify(v))
@@ -917,7 +905,6 @@ const exportOptionsSchema = documentOptionsSchemaWith({
   watermark: unread<PdfWatermark>()
 });
 const _exportOptionsMatch: SchemaMatches<typeof exportOptionsSchema, PdfExportOptions> = true;
-void _exportOptionsMatch;
 
 /** `repeatRows` / `repeatCols`: a count, or `false` for none. */
 function repeatCount() {

@@ -103,7 +103,6 @@ const _addWorksheetOptionsMatch: SchemaMatches<
   typeof addWorksheetOptionsSchema,
   AddWorksheetOptions
 > = true;
-void _addWorksheetOptionsMatch;
 
 /**
  * Add a worksheet and return it. The options are checked as the writers check the same fields, so a `pageSetup`,
@@ -386,7 +385,6 @@ const _registerPersonOptionsMatch: SchemaMatches<
   typeof registerPersonOptionsSchema,
   RegisterPersonOptions
 > = true;
-void _registerPersonOptionsMatch;
 
 const addExternalLinkOptionsSchema = s.object({
   target: s.string({ nonEmpty: true }),
@@ -399,7 +397,6 @@ const _addExternalLinkOptionsMatch: SchemaMatches<
   typeof addExternalLinkOptionsSchema,
   AddExternalLinkOptions
 > = true;
-void _addExternalLinkOptionsMatch;
 
 /**
  * Register a threaded-comment author and return their person id. Registering the same display name and user id

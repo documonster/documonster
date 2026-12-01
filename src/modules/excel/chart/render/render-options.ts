@@ -132,7 +132,6 @@ const themeColorsSchema = s.object(themeColorsShape, {
   readonly: true
 });
 const _themeColorsMatch: SchemaMatches<typeof themeColorsSchema, ChartThemeColors> = true;
-void _themeColorsMatch;
 
 const matchRule = s.custom<RegionMapMatchRule>(
   v => typeof v === "string" && (v === "id" || /^property:.+/.test(v)),
@@ -150,7 +149,6 @@ const regionMapSchema = s.object(
   { expected: "an object { topology, objectName, … }" }
 );
 const _regionMapMatch: SchemaMatches<typeof regionMapSchema, RegionMapDataOptions> = true;
-void _regionMapMatch;
 
 const renderOptionsSchema = s.object(
   {
@@ -178,7 +176,6 @@ const renderOptionsSchema = s.object(
   { expected: "an options object" }
 );
 const _renderOptionsMatch: SchemaMatches<typeof renderOptionsSchema, ChartRenderOptions> = true;
-void _renderOptionsMatch;
 
 /**
  * Check a renderer's options, naming `where` — the public call (`ChartClassic.toSvg`,

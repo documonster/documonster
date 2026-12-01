@@ -409,7 +409,6 @@ const readerOptionsSchema = s.object({
   password: s.string().optional()
 });
 const _readerOptionsMatch: SchemaMatches<typeof readerOptionsSchema, WorkbookReaderOptions> = true;
-void _readerOptionsMatch;
 
 /**
  * The reader's options with their defaults — `worksheets: "emit"`, `sharedStrings: "cache"`, and `"ignore"` for

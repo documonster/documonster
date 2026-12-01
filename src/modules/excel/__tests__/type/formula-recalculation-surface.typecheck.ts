@@ -17,8 +17,7 @@ declare const wb: Workbook.Handle;
 ExcelFormula.calculate(wb);
 
 type HasCalculate = "calculate" extends keyof typeof Formula ? true : false;
-const formulaHasNoCalculate: HasCalculate = false;
-void formulaHasNoCalculate;
+const _formulaHasNoCalculate: HasCalculate = false;
 
 const customFunction: FormulaFunction = {
   minArity: 1,

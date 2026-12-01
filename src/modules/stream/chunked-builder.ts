@@ -36,7 +36,6 @@ const _chunkedBuilderOptionsMatch: SchemaMatches<
   typeof chunkedBuilderOptionsSchema,
   ChunkedBuilderOptions
 > = true;
-void _chunkedBuilderOptionsMatch;
 
 function checkPiece(piece: unknown, where = "Streams.ChunkedBuilder#push", field = "piece"): void {
   if (typeof piece !== "string") {

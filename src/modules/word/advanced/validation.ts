@@ -99,7 +99,6 @@ const validationOptionsSchema = w.record({
 });
 const _validationOptionsMatch: SchemaMatches<typeof validationOptionsSchema, ValidationOptions> =
   true;
-void _validationOptionsMatch;
 
 // =============================================================================
 // Validation Engine

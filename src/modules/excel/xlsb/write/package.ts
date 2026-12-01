@@ -434,7 +434,7 @@ export async function writeXlsbPackage(
       for (const name of model.definedNames ?? []) {
         yield (
           (name as { formulaExpression?: string }).formulaExpression ??
-            (name as { rawText?: string }).rawText
+          (name as { rawText?: string }).rawText
         );
       }
     })()
@@ -934,7 +934,6 @@ export async function writeXlsbPackage(
   };
   sheetParts.forEach((part, sheet) => {
     for (const _table of part.tables) {
-      void _table;
       tablePathBySheet[sheet].push(nextTablePath());
     }
   });

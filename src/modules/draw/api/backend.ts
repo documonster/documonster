@@ -58,7 +58,6 @@ const _rasterSurfaceOptionsMatch: SchemaMatches<
   typeof rasterSurfaceOptionsSchema,
   { -readonly [K in keyof RasterSurfaceOptions]: RasterSurfaceOptions[K] }
 > = true;
-void _rasterSurfaceOptionsMatch;
 
 function checkPositiveInteger(where: string, field: string, value: unknown): void {
   if (typeof value !== "number" || !Number.isInteger(value) || value <= 0) {

@@ -84,7 +84,6 @@ const mergeOptionsSchema = w.record({
   sectionBreak: w.oneOf(["continuous", "nextPage", "evenPage", "oddPage"]).optional()
 });
 const _mergeOptionsMatch: SchemaMatches<typeof mergeOptionsSchema, MergeOptions> = true;
-void _mergeOptionsMatch;
 
 interface RemapState {
   /** Map of doc[i].rId → final rId (only set when the source rId collided). */

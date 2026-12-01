@@ -89,7 +89,6 @@ const fieldUpdateOptionsSchema = w.record({
 });
 const _fieldUpdateOptionsMatch: SchemaMatches<typeof fieldUpdateOptionsSchema, FieldUpdateOptions> =
   true;
-void _fieldUpdateOptionsMatch;
 
 function checkFieldUpdateOptions(options: unknown, where: string): void {
   checkSchema(fieldUpdateOptionsSchema.optional(), options, where);

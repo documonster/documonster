@@ -160,7 +160,6 @@ export function setDefinitions(
  */
 function readColumns(ws: WorksheetData | StreamWorksheet): asserts ws is WorksheetData {
   // Nothing to check: the assertion is the point.
-  void ws;
 }
 
 /**
@@ -352,13 +351,11 @@ const _autoFitColumnOptionsMatch: SchemaMatches<
   typeof autoFitColumnOptionsSchema,
   AutoFitColumnOptions
 > = true;
-void _autoFitColumnOptionsMatch;
 
 const column = () =>
   s.union([s.string(), s.number()], { expected: "a column letter or number" }).optional();
 const autoFitOptionsSchema = s.object({ ...autoFitColumnShape, start: column(), end: column() });
 const _autoFitOptionsMatch: SchemaMatches<typeof autoFitOptionsSchema, AutoFitOptions> = true;
-void _autoFitOptionsMatch;
 
 /**
  * Fit column widths to their content, as Excel's AutoFit does: one column, or a

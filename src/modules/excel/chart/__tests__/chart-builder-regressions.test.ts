@@ -1181,20 +1181,14 @@ describe("Fourth-round chart bug fixes (schema & round-trip correctness)", () =>
       } as AddChartOptions,
       "D1:J10"
     );
-    const chart = getCharts(ws)[0];
-    const model = Chart.getModel(chart)!;
-    const catCache = (model.chart.plotArea.chartTypes[0] as any).series[0].categoryAxis?.strRef
-      ?.cache;
     // strRef.cache is only populated for string-typed category cells;
-    // Date cells cache as numRef (serial). Skip the strRef assertion
-    // if the cache lives elsewhere — but the write path through
-    // `toString` should NEVER emit ISO-8601. Scan the chart XML
-    // directly to be thorough.
+    // Date cells cache as numRef (serial), so the model's cache is not
+    // where to look — but the write path through `toString` should
+    // NEVER emit ISO-8601. Scan the chart XML directly.
     const buf = await Workbook.toBuffer(wb);
     const entries = await extractAll(new Uint8Array(buf));
     const chartXml = textDecoder.decode(entries.get("xl/charts/chart1.xml")!.data);
     expect(chartXml).not.toMatch(/\dT\d{2}:\d{2}:\d{2}\.\d{3}Z/);
-    void catCache;
   });
 
   it("chart-ex-renderer honours valScaling.min/max on the value axis", async () => {

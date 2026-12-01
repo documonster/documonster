@@ -533,7 +533,6 @@ export function buildFormControlAnchors(
   controls: readonly FormControlLike[],
   startIndex: number
 ): DrawingAnchor[] {
-  void startIndex;
   const anchors: DrawingAnchor[] = [];
   for (const control of controls) {
     if (control.tl === undefined || control.br === undefined) {

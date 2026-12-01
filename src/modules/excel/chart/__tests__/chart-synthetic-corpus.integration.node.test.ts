@@ -281,8 +281,6 @@ describe("Synthetic chart corpus", () => {
       // in `<cx:plotArea>`). Inject an axisId child with an id
       // pointing at a non-existent axis so the validator can still
       // exercise its "missing cx:axis id" diagnostic.
-      const dataIdMatch = originalXml.match(/<cx:dataId val="(\d+)"\/>/);
-      const originalDataId = dataIdMatch?.[1];
       chartExEntry.data = new TextEncoder().encode(
         originalXml
           .replace(/<cx:dataId val="\d+"\/>/, '<cx:dataId val="99"/><cx:axisId val="42"/>')
@@ -318,7 +316,6 @@ describe("Synthetic chart corpus", () => {
       // and external-rel diagnostics.
       expect(problemText).toContain("missing cx:axis id 42");
       expect(problemText).toContain("rMissing");
-      void originalDataId;
     });
   });
 });

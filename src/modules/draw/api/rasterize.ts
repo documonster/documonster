@@ -52,7 +52,6 @@ const rasterizeOptionsSchema = s.object(
   { expected: "an object", readonly: true }
 );
 const _rasterizeOptionsMatch: SchemaMatches<typeof rasterizeOptionsSchema, RasterizeOptions> = true;
-void _rasterizeOptionsMatch;
 
 /**
  * `Draw.toRgba` with its argument errors named for the public call `where` — `Draw.toPng` and `Mermaid.toPng`

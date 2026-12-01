@@ -527,7 +527,6 @@ export const packageOptionsShape = {
 
 const docxOptionsSchema = w.record({ compressionLevel: packageOptionsShape.compressionLevel });
 const _docxOptionsMatch: SchemaMatches<typeof docxOptionsSchema, DocxOptions> = true;
-void _docxOptionsMatch;
 
 const packageOptionsSchema = w.record(packageOptionsShape).optional();
 

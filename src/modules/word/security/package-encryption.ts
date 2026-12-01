@@ -56,7 +56,6 @@ const encryptOptionsSchema = w.record({
   spinCount: w.integer({ min: 0, max: 10_000_000 }).optional()
 });
 const _encryptOptionsMatch: SchemaMatches<typeof encryptOptionsSchema, EncryptOptions> = true;
-void _encryptOptionsMatch;
 
 /**
  * The `EncryptOptions` of `where` (`keyBits`, `hashAlgorithm`, `spinCount`), checked; `field` is their path

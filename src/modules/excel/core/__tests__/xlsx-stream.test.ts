@@ -199,8 +199,7 @@ describe("Workbook.toStream", () => {
     const source = Workbook.toStream(wb, { highWaterMark: 1024 });
 
     let peak = 0;
-    for await (const chunk of source) {
-      void chunk;
+    for await (const _chunk of source) {
       peak = Math.max(peak, source.readableLength);
       // Consume deliberately slowly: a writer that ignores the reader has every
       // opportunity to run ahead here.

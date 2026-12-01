@@ -605,7 +605,6 @@ const _readOptionsMatch: SchemaMatches<
   typeof readOptionsSchema,
   Omit<ExcelCsvReadOptions, keyof CsvReadParseFields>
 > = true;
-void _readOptionsMatch;
 
 const writeOptionsSchema = s.object({
   writeHeaders: flag(),
@@ -625,7 +624,6 @@ const _writeOptionsMatch: SchemaMatches<
   typeof writeOptionsSchema,
   Omit<ExcelCsvWriteOptions, keyof CsvWriteFormatFields>
 > = true;
-void _writeOptionsMatch;
 
 /**
  * Check a read's options, and say how it turns text into cell values: `map`, or the default reading with `dateFormats`

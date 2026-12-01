@@ -158,7 +158,6 @@ try {
   const reader = Archive.openZip(junk);
   for await (const _entry of reader.entries()) {
     // force parsing
-    void _entry;
   }
   console.log("  ZipParseError: UNEXPECTED — no error thrown");
 } catch (err) {

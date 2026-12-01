@@ -32,7 +32,6 @@ const shapingOptionsSchema = w.record({
   bidiReorder: w.boolean().optional()
 });
 const _shapingOptionsMatch: SchemaMatches<typeof shapingOptionsSchema, ShapingOptions> = true;
-void _shapingOptionsMatch;
 
 /**
  * Shape a text string for complex script rendering.

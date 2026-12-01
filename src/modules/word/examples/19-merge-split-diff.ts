@@ -174,6 +174,3 @@ for (const change of diff.entries) {
 }
 fs.writeFileSync(path.join(outDir, "05-diff-summary.docx"), await Document.toBuffer(redline));
 console.log(`  → 05-diff-summary.docx`);
-
-// Quiet linter
-void Build.textParagraph;

@@ -20,15 +20,14 @@ import type { XlsxReadOptions, XlsxWriteOptions } from "@excel/xlsx/types";
 
 // --- Declared options still compile, with their declared types. ---------------
 
-const read: XlsxReadOptions = {
+const _read: XlsxReadOptions = {
   base64: true,
   maxRows: 100,
   maxCols: 50,
   ignoreNodes: ["dataValidations"]
 };
-void read;
 
-const write: XlsxWriteOptions = {
+const _write: XlsxWriteOptions = {
   zip: { level: 6, timestamps: "dos" },
   useSharedStrings: true,
   useStyles: false,
@@ -36,34 +35,29 @@ const write: XlsxWriteOptions = {
   strictTemplateMode: true,
   validate: false
 };
-void write;
 
 // --- An unknown key is a compile error, not a silent no-op. -------------------
 
-const misspelledReadOption: XlsxReadOptions = {
+const _misspelledReadOption: XlsxReadOptions = {
   // @ts-expect-error `maxRow` is not an option; the correct name is `maxRows`.
   maxRow: 100
 };
-void misspelledReadOption;
 
-const unsupportedFormatSelector: XlsxWriteOptions = {
+const _unsupportedFormatSelector: XlsxWriteOptions = {
   // @ts-expect-error This serializer writes XLSX. A `format` option here used to
   // type-check and be ignored, which is how a caller could ask for a different
   // container and silently receive an XLSX one instead.
   format: "xlsb"
 };
-void unsupportedFormatSelector;
 
-const misspelledWriteOption: XlsxWriteOptions = {
+const _misspelledWriteOption: XlsxWriteOptions = {
   // @ts-expect-error `useSharedString` is missing its plural.
   useSharedString: true
 };
-void misspelledWriteOption;
 
 // --- A wrong type for a declared key is still a compile error. ---------------
 
-const wronglyTypedOption: XlsxWriteOptions = {
+const _wronglyTypedOption: XlsxWriteOptions = {
   // @ts-expect-error `templateMode` is a two-member union, not an arbitrary string.
   templateMode: "lenient"
 };
-void wronglyTypedOption;

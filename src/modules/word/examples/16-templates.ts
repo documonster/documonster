@@ -264,8 +264,7 @@ function buildTemplate(): DocxDocument {
   // happen to match the {{...}} tokens. Package.patch doesn't understand
   // template syntax — we treat each `{{tag}}` as a literal string. This
   // demonstrates that the same .docx is a valid input to both workflows.
-  const round = await Document.read(tplBuf);
-  void round; // unused; kept to demonstrate Document.read works on the template
+  await Document.read(tplBuf);
 
   const out = await Package.patch(tplBuf, [
     { placeholder: "{{customer.name}}", content: { type: "text", text: "Patch Co." } },

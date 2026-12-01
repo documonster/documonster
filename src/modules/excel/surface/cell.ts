@@ -587,7 +587,6 @@ const displayTextOptionsSchema = s.object({
 });
 const _displayTextOptionsMatch: SchemaMatches<typeof displayTextOptionsSchema, DisplayTextOptions> =
   true;
-void _displayTextOptionsMatch;
 
 /**
  * Read a cell's text as it is shown — its value through the number format it is shown in — by `"A1"` address or

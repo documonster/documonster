@@ -152,7 +152,6 @@ type KeyedStyleFacet =
 const _allStyleFacetsAreKeyed: Exclude<keyof Style, KeyedStyleFacet> extends never
   ? true
   : ["unkeyed Style facet(s)", Exclude<keyof Style, KeyedStyleFacet>] = true;
-void _allStyleFacetsAreKeyed;
 
 /** The key of an empty style model, per cell type — the string the fast path below would build, built once. */
 const TYPE_KEYS: string[] = [];

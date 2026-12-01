@@ -118,7 +118,6 @@ const _verifySignaturesOptionsMatch: SchemaMatches<
   typeof verifySignaturesOptionsSchema,
   VerifySignaturesOptions
 > = true;
-void _verifySignaturesOptionsMatch;
 
 /**
  * Find every signature field in a PDF and check each one's integrity.

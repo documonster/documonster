@@ -8,6 +8,18 @@ on:
   schedule:
     - cron: "0 0 * * 1"
 
+# Read-only by default. A job that needs more asks for it itself (`codeql`).
+permissions:
+  contents: read
+
+# A new push to a pull request supersedes the run for its old head; finishing it would
+# only hold runners the new one is waiting for. Keyed by the PR's number, not its branch
+# name: two forks' PRs can share a branch name and must not cancel each other. Pushes to
+# main and the weekly run are never cancelled: each is a record of that commit.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   # Gate: skip all CI jobs when release-please merges (already tested in PR)
   should-run:
@@ -18,10 +30,9 @@ jobs:
 
   test:
     needs: should-run
-    # Node and package tests on every cell; the browser suite on one Node version
-    # per OS (see "Browser tests"). The cell that runs it takes about 20 minutes on a
-    # Windows runner, which 15 cut off in the middle of the browser run.
-    timeout-minutes: 30
+    # Node and package tests on every cell. The browser suite has jobs of its own
+    # (`browser`, `browser-engines`), so no cell waits on it.
+    timeout-minutes: 20
     name: Node v${{ matrix.node-version }} on ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -57,13 +68,15 @@ jobs:
           git config --global core.symlinks true
         if: runner.os == 'Windows'
 
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Install pnpm
-        uses: pnpm/action-setup@v6
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
       - name: Use Node.js ${{ matrix.node-version }}
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: ${{ matrix.node-version }}
           cache: "pnpm"
@@ -81,30 +94,68 @@ jobs:
         env:
           CI: true
 
-      # **The browser suite runs once per OS, on Node 24.** It executes in Chromium, so
-      # the Node version only decides what starts Vitest — running it on all three
-      # versions repeated the same ~700 files twice more per OS, about half of every
-      # cell's time, and tripled the chance of meeting the Chromium memory bug that
-      # `scripts/run-browser-tests.ts` works around. The OS still matters (paths,
-      # line endings, the renderer itself), so each one keeps a run.
+  browser:
+    # **The browser suite in Chromium, once per OS, on Node 24.** It executes in the
+    # browser, so the Node version only decides what starts Vitest — running it on all
+    # three versions repeated the same ~700 files twice more per OS and tripled the
+    # chance of meeting the Chromium memory bug that `scripts/run-browser-tests.ts`
+    # works around. The OS still matters (paths, line endings, the renderer itself), so
+    # each one keeps a run.
+    #
+    # It used to be steps of the Node 24 cell of `test`, which made that cell the
+    # slowest job in the workflow — about 14 minutes on Windows. Standard runners cannot
+    # be made bigger on this plan, so it is spread out instead: the suite's six shards
+    # are split over two jobs per OS (`BROWSER_SHARD_GROUP`), each still running its
+    # shards one after another, each shard in a fresh browser.
+    needs: should-run
+    timeout-minutes: 20
+    name: Browser tests in chromium on ${{ matrix.os }} (${{ matrix.group }}/2)
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macOS-latest, windows-latest]
+        group: [1, 2]
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - name: Set git config
+        shell: bash
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.symlinks true
+        if: runner.os == 'Windows'
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - name: Use Node.js 24
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24.x
+          cache: "pnpm"
+
+      - name: Install dependencies
+        run: pnpm i --frozen-lockfile
+
       - name: Playwright version
         id: playwright
-        if: matrix.node-version == '24.x'
         shell: bash
         run: echo "version=$(pnpm exec playwright --version)" >> "$GITHUB_OUTPUT"
 
       # The browser download is cached per Playwright version: it was fetched again in
-      # every cell, three to four minutes on a Windows runner. On Linux the system
+      # every job, three to four minutes on a Windows runner. On Linux the system
       # libraries still come from apt (`install-deps`), which a cache cannot hold.
       - name: Cache Playwright browsers
-        if: matrix.node-version == '24.x'
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/ms-playwright
           key: playwright-${{ runner.os }}-${{ steps.playwright.outputs.version }}
 
       - name: Install Playwright browsers
-        if: matrix.node-version == '24.x'
         shell: bash
         run: |
           pnpm exec playwright install chromium
@@ -113,34 +164,38 @@ jobs:
           PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/ms-playwright
 
       - name: Browser tests
-        if: matrix.node-version == '24.x'
         run: pnpm test:browser
         env:
           CI: true
+          BROWSER_SHARD_GROUP: ${{ matrix.group }}/2
           PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/ms-playwright
 
   browser-engines:
-    # **The browser suite in Firefox and WebKit.** The `test` matrix runs it in Chromium only, and that let two Safari
+    # **The browser suite in Firefox and WebKit.** The `browser` jobs run it in Chromium only, and that let two Safari
     # defects ship: a date parse that relied on V8 reading `2024-02-09Z` (Safari reads it as an invalid date), and a
     # sheet-password hash that awaited one Web Crypto digest per round — four seconds in Safari, a third of one in
     # Chromium. One OS is enough: what differs is the engine. Linux, because Playwright's WebKit there is the same
-    # engine as Safari's and its system libraries install with `install-deps`.
+    # engine as Safari's and its system libraries install with `install-deps`. Split over two jobs per engine, as the
+    # Chromium suite is — see `browser`.
     needs: should-run
-    timeout-minutes: 30
-    name: Browser tests in ${{ matrix.engine }}
+    timeout-minutes: 20
+    name: Browser tests in ${{ matrix.engine }} (${{ matrix.group }}/2)
     strategy:
       fail-fast: false
       matrix:
         engine: [firefox, webkit]
+        group: [1, 2]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Install pnpm
-        uses: pnpm/action-setup@v6
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
       - name: Use Node.js 24
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24.x
           cache: "pnpm"
@@ -154,7 +209,7 @@ jobs:
         run: echo "version=$(pnpm exec playwright --version)" >> "$GITHUB_OUTPUT"
 
       - name: Cache Playwright browsers
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/ms-playwright
           key: playwright-${{ runner.os }}-${{ matrix.engine }}-${{ steps.playwright.outputs.version }}
@@ -172,6 +227,7 @@ jobs:
         env:
           CI: true
           BROWSER_ENGINE: ${{ matrix.engine }}
+          BROWSER_SHARD_GROUP: ${{ matrix.group }}/2
           PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/ms-playwright
 
   browser-floor:
@@ -190,13 +246,15 @@ jobs:
         engine: [chromium, firefox, webkit]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Install pnpm
-        uses: pnpm/action-setup@v6
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
       - name: Use Node.js 26
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 26
           cache: "pnpm"
@@ -237,13 +295,15 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Install pnpm
-        uses: pnpm/action-setup@v6
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
       - name: Use Node.js 26
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 26
           cache: "pnpm"
@@ -276,19 +336,21 @@ jobs:
           git config --global core.symlinks true
         if: runner.os == 'Windows'
 
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Install pnpm
-        uses: pnpm/action-setup@v6
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
       - name: Use Node.js 26
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 26
           cache: "pnpm"
 
       - name: Install Bun ${{ matrix.bun-version }}
-        uses: oven-sh/setup-bun@v2
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: ${{ matrix.bun-version }}
 
@@ -321,13 +383,15 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Install pnpm
-        uses: pnpm/action-setup@v6
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
       - name: Use Node.js 26
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 26
           cache: "pnpm"
@@ -343,10 +407,10 @@ jobs:
       # Microsoft's Open XML SDK validator is Office's schema, made executable: it refuses what Word repairs in
       # silence and what Office documents it does not allow, so a Word document that merely opens proves little.
       # Run over the files the step above wrote, rather than writing them again.
-      - name: Use .NET 8
-        uses: actions/setup-dotnet@v6
+      - name: Use .NET 10
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
-          dotnet-version: "8.0.x"
+          dotnet-version: "10.0.x"
 
       - name: Every document and workbook the examples write passes Office's schema
         run: pnpm verify:openxml --require
@@ -358,13 +422,15 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Install pnpm
-        uses: pnpm/action-setup@v6
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
       - name: Use Node.js 26
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 26
           cache: "pnpm"
@@ -415,13 +481,15 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Install pnpm
-        uses: pnpm/action-setup@v6
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
       - name: Use Node.js 26 to build
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 26
           cache: "pnpm"
@@ -435,7 +503,7 @@ jobs:
           npm pack --ignore-scripts --pack-destination "$RUNNER_TEMP"
 
       - name: Use Node.js 22.13.0 — the engines.node floor
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 22.13.0
 
@@ -445,8 +513,22 @@ jobs:
           mkdir -p "$RUNNER_TEMP/consumer"
           cd "$RUNNER_TEMP/consumer"
           # No "type" field: this is a CommonJS project, which is the case under test.
-          echo '{"name":"consumer","version":"1.0.0","private":true}' > package.json
-          npm install --no-fund --no-audit "$RUNNER_TEMP"/documonster-*.tgz
+          # `npm ci` rather than `npm install`: the lockfile pins the tarball by its
+          # sha512, so npm refuses anything other than the bytes packed above.
+          cp "$RUNNER_TEMP"/documonster-*.tgz documonster.tgz
+          node - <<'NODE'
+          const fs = require("node:fs");
+          const crypto = require("node:crypto");
+          const { version } = require(`${process.env.GITHUB_WORKSPACE}/package.json`);
+          const integrity = `sha512-${crypto.createHash("sha512").update(fs.readFileSync("documonster.tgz")).digest("base64")}`;
+          const root = { name: "consumer", version: "1.0.0", private: true, dependencies: { documonster: "file:documonster.tgz" } };
+          fs.writeFileSync("package.json", JSON.stringify(root, null, 2));
+          fs.writeFileSync("package-lock.json", JSON.stringify({
+            name: root.name, version: root.version, lockfileVersion: 3, requires: true,
+            packages: { "": root, "node_modules/documonster": { version, resolved: "file:documonster.tgz", integrity } },
+          }, null, 2));
+          NODE
+          npm ci --no-fund --no-audit
           node "$GITHUB_WORKSPACE/scripts/verify-installed-package.cjs" .
 
   packages:
@@ -477,13 +559,15 @@ jobs:
           git config --global core.symlinks true
         if: runner.os == 'Windows'
 
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Install pnpm
-        uses: pnpm/action-setup@v6
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
       - name: Use Node.js 26
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 26
           cache: "pnpm"
@@ -515,13 +599,15 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Install pnpm
-        uses: pnpm/action-setup@v6
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
       - name: Use Node.js 26
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 26
           cache: "pnpm"
@@ -553,13 +639,15 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Install pnpm
-        uses: pnpm/action-setup@v6
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
       - name: Use Node.js 26
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 26
           cache: "pnpm"
@@ -616,13 +704,15 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Install pnpm
-        uses: pnpm/action-setup@v6
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
       - name: Use Node.js 26
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 26
           cache: "pnpm"
@@ -691,16 +781,18 @@ jobs:
       security-events: write
 
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Initialize CodeQL
-        uses: github/codeql-action/init@v4
+        uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
           languages: javascript
           queries: +security-and-quality
           build-mode: none
 
       - name: Perform CodeQL Analysis
-        uses: github/codeql-action/analyze@v4
+        uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
           category: "/language:javascript"

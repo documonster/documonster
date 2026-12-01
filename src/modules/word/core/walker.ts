@@ -104,7 +104,6 @@ export const walkOptionsShape = {
 /** {@link WalkOptions}, as `Query.each` takes them. */
 export const walkOptionsSchema = w.record(walkOptionsShape);
 const _walkOptionsMatch: SchemaMatches<typeof walkOptionsSchema, WalkOptions> = true;
-void _walkOptionsMatch;
 
 /**
  * Visitor interface for document traversal.

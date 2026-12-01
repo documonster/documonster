@@ -1662,8 +1662,12 @@ export class PdfEditor {
     const run = this._writesInFlight === 0 ? start() : this._writeTail.then(start, start);
     this._writesInFlight++;
     this._writeTail = run.then(
-      () => void this._writesInFlight--,
-      () => void this._writesInFlight--
+      () => {
+        this._writesInFlight--;
+      },
+      () => {
+        this._writesInFlight--;
+      }
     );
     return run;
   }
@@ -4665,7 +4669,6 @@ const _editorReadOptionsMatch: SchemaMatches<
   typeof editorReadOptionsSchema,
   { -readonly [K in keyof EditorReadOptions]: EditorReadOptions[K] }
 > = true;
-void _editorReadOptionsMatch;
 
 const editorWriteOptionsSchema = s.object(
   {
@@ -4676,7 +4679,6 @@ const editorWriteOptionsSchema = s.object(
 );
 const _editorWriteOptionsMatch: SchemaMatches<typeof editorWriteOptionsSchema, EditorWriteOptions> =
   true;
-void _editorWriteOptionsMatch;
 
 /** @internal - The options every editor write shares. */
 function checkWriteOptions(where: string, options: EditorWriteOptions | undefined): void {

@@ -85,7 +85,6 @@ const _flattenPathOptionsMatch: SchemaMatches<
   typeof flattenPathOptionsSchema,
   { -readonly [K in keyof DrawFlattenPathOptions]: DrawFlattenPathOptions[K] }
 > = true;
-void _flattenPathOptionsMatch;
 
 /**
  * Flatten a path to polylines, one per subpath, keeping whether each closed.

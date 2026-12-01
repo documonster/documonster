@@ -120,7 +120,6 @@ function isAttributeDeclarations(v: unknown): boolean {
   });
 }
 const _contextMatch: SchemaMatches<typeof contextSchema, XmlPrologContext> = true;
-void _contextMatch;
 
 const parseShape = {
   comments: flag(),
@@ -137,7 +136,6 @@ const parseShape = {
 const parseOptionsSchema = s.object(parseShape, OPTIONS);
 const PARSE_KEYS = Object.keys(parseShape) as Array<keyof XmlParseOptions>;
 const _parseOptionsMatch: SchemaMatches<typeof parseOptionsSchema, XmlParseOptions> = true;
-void _parseOptionsMatch;
 
 const saxShape = {
   position: flag(),
@@ -158,7 +156,6 @@ const saxShape = {
 const saxOptionsSchema = s.object(saxShape, OPTIONS);
 const SAX_KEYS = Object.keys(saxShape) as Array<keyof XmlSaxOptions>;
 const _saxOptionsMatch: SchemaMatches<typeof saxOptionsSchema, XmlSaxOptions> = true;
-void _saxOptionsMatch;
 
 const plainObjectShape = {
   ignoreAttributes: flag(),
@@ -175,7 +172,6 @@ const _plainObjectOptionsMatch: SchemaMatches<
   typeof plainObjectOptionsSchema,
   XmlToPlainObjectOptions
 > = true;
-void _plainObjectOptionsMatch;
 
 const parseToObjectShape = {
   ...plainObjectShape,
@@ -194,7 +190,6 @@ const _parseToObjectOptionsMatch: SchemaMatches<
   typeof parseToObjectOptionsSchema,
   XmlParseToObjectOptions
 > = true;
-void _parseToObjectOptionsMatch;
 const readRecordsShape = {
   ...plainObjectShape,
   tags: s.readonlyArray(xmlName, { minLength: 1, expected: "a non-empty array of XML names" }),
@@ -217,7 +212,6 @@ const _readRecordsOptionsMatch: SchemaMatches<
   typeof readRecordsOptionsSchema,
   XmlReadRecordsOptions
 > = true;
-void _readRecordsOptionsMatch;
 
 const readRootShape = {
   maxStartByte: byteCount(),
@@ -231,7 +225,6 @@ const readRootShape = {
 const readRootOptionsSchema = s.object(readRootShape, OPTIONS);
 const READ_ROOT_KEYS = Object.keys(readRootShape) as Array<keyof XmlReadRootOptions>;
 const _readRootOptionsMatch: SchemaMatches<typeof readRootOptionsSchema, XmlReadRootOptions> = true;
-void _readRootOptionsMatch;
 const optionalReadRootOptionsSchema = readRootOptionsSchema.optional();
 
 /**

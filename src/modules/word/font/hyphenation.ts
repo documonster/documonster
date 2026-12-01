@@ -50,7 +50,6 @@ export interface HyphenateOptions {
 
 const hyphenateOptionsSchema = w.record({ hyphenChar: w.string().optional() });
 const _hyphenateOptionsMatch: SchemaMatches<typeof hyphenateOptionsSchema, HyphenateOptions> = true;
-void _hyphenateOptionsMatch;
 
 const hyphenationOptionsSchema = w.record({
   minLeft: w.integer({ min: 0 }).optional(),
@@ -59,7 +58,6 @@ const hyphenationOptionsSchema = w.record({
 });
 const _hyphenationOptionsMatch: SchemaMatches<typeof hyphenationOptionsSchema, HyphenationOptions> =
   true;
-void _hyphenationOptionsMatch;
 
 /** Hyphenation pattern set for a language. */
 export interface HyphenationPatterns {

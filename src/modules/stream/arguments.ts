@@ -54,7 +54,6 @@ const _bufferedStreamOptionsMatch: SchemaMatches<
   typeof bufferedStreamOptionsSchema,
   BufferedStreamOptions
 > = true;
-void _bufferedStreamOptionsMatch;
 
 export const pullStreamOptionsSchema = s.object(
   { highWaterMark: s.number({ min: 0, expected: "a non-negative highWaterMark" }).optional() },
@@ -62,7 +61,6 @@ export const pullStreamOptionsSchema = s.object(
 );
 const _pullStreamOptionsMatch: SchemaMatches<typeof pullStreamOptionsSchema, PullStreamOptions> =
   true;
-void _pullStreamOptionsMatch;
 
 const highWaterMark = () =>
   s.number({ integer: true, min: 0, expected: "a non-negative integer highWaterMark" }).optional();

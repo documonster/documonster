@@ -45,7 +45,6 @@ const tarGzOptionsSchema = s.object(
   OPTIONS
 );
 const _tarGzOptionsMatch: SchemaMatches<typeof tarGzOptionsSchema, TarGzOptions> = true;
-void _tarGzOptionsMatch;
 
 function checkTarGzOptions(where: string, options: TarGzOptions | undefined): void {
   checkArchiveArgument(tarGzOptionsSchema.optional(), options, where, "options");

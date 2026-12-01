@@ -25,7 +25,7 @@ const exact = s.object({
   map: s.record(s.boolean()).optional(),
   onRow: s.function<(row: string[]) => void>().optional()
 });
-const matches: SchemaMatches<typeof exact, Options> = true;
+const _matches: SchemaMatches<typeof exact, Options> = true;
 
 const missingKey = s.object({
   name: s.string().optional(),
@@ -35,7 +35,7 @@ const missingKey = s.object({
   map: s.record(s.boolean()).optional()
 });
 // @ts-expect-error -- `onRow` is in the interface and not in the schema.
-const missing: SchemaMatches<typeof missingKey, Options> = true;
+const _missing: SchemaMatches<typeof missingKey, Options> = true;
 
 const extraKey = s.object({
   name: s.string().optional(),
@@ -47,7 +47,7 @@ const extraKey = s.object({
   extra: s.boolean().optional()
 });
 // @ts-expect-error -- `extra` is in the schema and not in the interface.
-const extra: SchemaMatches<typeof extraKey, Options> = true;
+const _extra: SchemaMatches<typeof extraKey, Options> = true;
 
 const wrongType = s.object({
   name: s.string().optional(),
@@ -58,7 +58,7 @@ const wrongType = s.object({
   onRow: s.function<(row: string[]) => void>().optional()
 });
 // @ts-expect-error -- `count` is a number in the interface.
-const wrong: SchemaMatches<typeof wrongType, Options> = true;
+const _wrong: SchemaMatches<typeof wrongType, Options> = true;
 
 const optionalRequired = s.object({
   name: s.string().optional(),
@@ -69,7 +69,7 @@ const optionalRequired = s.object({
   onRow: s.function<(row: string[]) => void>().optional()
 });
 // @ts-expect-error -- `mode` is required in the interface.
-const optional: SchemaMatches<typeof optionalRequired, Options> = true;
+const _optional: SchemaMatches<typeof optionalRequired, Options> = true;
 
 const mutableArray = s.object({
   name: s.string().optional(),
@@ -80,19 +80,16 @@ const mutableArray = s.object({
   onRow: s.function<(row: string[]) => void>().optional()
 });
 // @ts-expect-error -- `columns` is a readonly array in the interface.
-const mutable: SchemaMatches<typeof mutableArray, Options> = true;
-
-void [matches, missing, extra, wrong, optional, mutable];
+const _mutable: SchemaMatches<typeof mutableArray, Options> = true;
 
 interface ReadonlyOptions {
   readonly dpi?: number;
 }
 const readonlySchema = s.object({ dpi: s.number().optional() }, { readonly: true });
-const readonlyMatches: SchemaMatches<typeof readonlySchema, ReadonlyOptions> = true;
+const _readonlyMatches: SchemaMatches<typeof readonlySchema, ReadonlyOptions> = true;
 // @ts-expect-error -- `dpi` is readonly in the interface.
-const notReadonly: SchemaMatches<typeof mutableDpi, ReadonlyOptions> = true;
+const _notReadonly: SchemaMatches<typeof mutableDpi, ReadonlyOptions> = true;
 const mutableDpi = s.object({ dpi: s.number().optional() });
-void [readonlyMatches, notReadonly];
 
 interface Base {
   a?: number;
@@ -101,10 +98,9 @@ interface Extra {
   b: string;
 }
 const intersected = s.object({ a: s.number().optional(), b: s.string() });
-const flattened: SchemaMatches<typeof intersected, Flatten<Base & Extra>> = true;
+const _flattened: SchemaMatches<typeof intersected, Flatten<Base & Extra>> = true;
 // @ts-expect-error -- an intersection is not identical to the object it describes.
-const unflattened: SchemaMatches<typeof intersected, Base & Extra> = true;
-void [flattened, unflattened];
+const _unflattened: SchemaMatches<typeof intersected, Base & Extra> = true;
 
 interface BaseOptions {
   a?: number;
@@ -114,8 +110,7 @@ interface ExtendedOptions extends BaseOptions {
 }
 const baseOptions = s.object({ a: s.number().optional() });
 const extendedOptions = s.extend(baseOptions, { b: s.string().optional() }, { readonly: true });
-const extendedMatches: SchemaMatches<typeof extendedOptions, ExtendedOptions> = true;
+const _extendedMatches: SchemaMatches<typeof extendedOptions, ExtendedOptions> = true;
 const mutableExtension = s.extend(baseOptions, { b: s.string().optional() });
 // @ts-expect-error -- `b` is readonly in the interface.
-const extendedMismatch: SchemaMatches<typeof mutableExtension, ExtendedOptions> = true;
-void [extendedMatches, extendedMismatch];
+const _extendedMismatch: SchemaMatches<typeof mutableExtension, ExtendedOptions> = true;

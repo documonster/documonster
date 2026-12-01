@@ -197,7 +197,6 @@ const _remoteZipReaderOptionsMatch: SchemaMatches<
   typeof remoteZipReaderOptionsSchema,
   RemoteZipReaderOptions
 > = true;
-void _remoteZipReaderOptionsMatch;
 
 function checkReaderLimits(where: string, options: RemoteZipReaderOptions): void {
   checkArchiveArgument(remoteZipReaderOptionsSchema.optional(), options, where, "options");

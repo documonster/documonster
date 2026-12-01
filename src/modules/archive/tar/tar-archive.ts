@@ -93,7 +93,6 @@ export const tarArchiveOptionShape = {
 const tarArchiveOptionsSchema = s.object(tarArchiveOptionShape, OPTIONS);
 const _tarArchiveOptionsMatch: SchemaMatches<typeof tarArchiveOptionsSchema, TarArchiveOptions> =
   true;
-void _tarArchiveOptionsMatch;
 
 /** The options of a TAR builder (`createTar`, `packTar`). */
 export function checkTarArchiveOptions(
@@ -148,7 +147,6 @@ const tarEntryOptionsSchema = s.object(
 );
 const _tarEntryOptionsMatch: SchemaMatches<typeof tarEntryOptionsSchema, TarArchiveEntryOptions> =
   true;
-void _tarEntryOptionsMatch;
 
 function checkTarEntry(
   where: string,
@@ -1006,7 +1004,6 @@ const tarReaderOptionsSchema = s.object(
   OPTIONS
 );
 const _tarReaderOptionsMatch: SchemaMatches<typeof tarReaderOptionsSchema, TarReaderOptions> = true;
-void _tarReaderOptionsMatch;
 
 /** What `openTar` / `openTarGz` are given, checked when the reader is opened. */
 export function checkTarReaderArguments(

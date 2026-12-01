@@ -26,7 +26,7 @@
  * pnpm verify:openxml --dir some/where       # another directory instead of the examples' output
  * ```
  *
- * It needs the .NET SDK (8 or later); the validator is built once, under `tmp/openxml-validator`, from
+ * It needs the .NET SDK (10 or later); the validator is built once, under `tmp/openxml-validator`, from
  * `scripts/openxml-validator`, which pins the SDK version so results do not move under it.
  *
  * CI runs it with `--require` in the `Examples` job, over the files that job has just written.
@@ -208,7 +208,7 @@ async function main(): Promise<void> {
   const tool = dotnet();
   if (tool === undefined) {
     const message =
-      "the .NET SDK was not found (`dotnet`, or set DOTNET). Install .NET 8 or later to run Microsoft's Open XML validator.";
+      "the .NET SDK was not found (`dotnet`, or set DOTNET). Install .NET 10 or later to run Microsoft's Open XML validator.";
     if (required) {
       console.error(`✗ verify:openxml — ${message}`);
       process.exit(1);

@@ -1,0 +1,21 @@
+version: 2
+updates:
+  # Workflow actions are pinned to commit SHAs with the release in a trailing
+  # comment; Dependabot moves both together. npm is deliberately absent: the
+  # published packages carry no runtime dependencies to keep current. Fixes for
+  # vulnerable npm packages come from Dependabot security updates, which are a
+  # repository setting rather than an entry in this file.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    # A release is not proposed until it has been public for a week, so a
+    # compromised tag has time to be noticed and pulled before it is adopted.
+    cooldown:
+      default-days: 7
+    groups:
+      actions:
+        patterns: ["*"]
+    commit-message:
+      prefix: ci
+      include: scope

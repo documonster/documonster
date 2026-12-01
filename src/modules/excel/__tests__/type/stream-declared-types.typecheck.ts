@@ -21,7 +21,7 @@ declare const numbers: ReadableStream<number>;
 declare const bytes: ReadableStream<Uint8Array>;
 declare const strings: ReadableStream<string>;
 
-function sharedFunctions(S: typeof NodeStreams | typeof BrowserStreams): void {
+function _sharedFunctions(S: typeof NodeStreams | typeof BrowserStreams): void {
   // --- readableStreamToAsyncIterable: the element type comes from the reader --
   const fromNumbers = S.Streams.readableStreamToAsyncIterable(numbers);
   type _Iterated = Assert<IsEqual<typeof fromNumbers, AsyncGenerator<number, void, unknown>>>;
@@ -90,9 +90,9 @@ function sharedFunctions(S: typeof NodeStreams | typeof BrowserStreams): void {
 
   // --- interfaces match the objects the factories return ----------------------
   const collected = new S.Streams.Collector<number>();
-  const joined: Uint8Array = collected.toUint8Array();
-  const text: string = collected.toString();
-  const finished: boolean = collected.isFinished;
+  const _joined: Uint8Array = collected.toUint8Array();
+  const _text: string = collected.toString();
+  const _finished: boolean = collected.isFinished;
   const pull: IPullStream = new S.Streams.PullStream();
   // @ts-expect-error PullStream has no stream() method
   pull.stream(1);
@@ -106,13 +106,12 @@ function sharedFunctions(S: typeof NodeStreams | typeof BrowserStreams): void {
       this.push(null);
     }
   });
-  const pushable: IPushableReadable<number> = produced;
+  const _pushable: IPushableReadable<number> = produced;
   produced.push(2);
   S.Streams.createWritable<number>({
     write(chunk, _encoding, done) {
       this.emit("value", chunk);
-      const total: number = chunk + 1;
-      void total;
+      const _total: number = chunk + 1;
       done();
     }
   });
@@ -146,11 +145,9 @@ function sharedFunctions(S: typeof NodeStreams | typeof BrowserStreams): void {
     },
     sink
   );
-
-  void [joined, text, finished, pushable];
 }
 
-function collectorWrites(): void {
+function _collectorWrites(): void {
   // The element type constrains what is written, on both entries.
   const onNode = new node.Streams.Collector<number>();
   onNode.write(1);
@@ -165,7 +162,7 @@ function collectorWrites(): void {
   onBrowser.write("x");
 }
 
-function browserClasses(): void {
+function _browserClasses(): void {
   // Readable.from awaits what it is given, and object mode is the default.
   const awaited = browser.Readable.from([Promise.resolve(1), 2]);
   type _Awaited = Assert<IsEqual<typeof awaited, BrowserStreams.Readable<number>>>;
@@ -177,7 +174,3 @@ function browserClasses(): void {
   const fromWeb = browser.Readable.fromWeb(strings);
   type _FromWeb = Assert<IsEqual<typeof fromWeb, BrowserStreams.Readable>>;
 }
-
-void sharedFunctions;
-void collectorWrites;
-void browserClasses;

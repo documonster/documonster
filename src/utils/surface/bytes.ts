@@ -39,7 +39,6 @@ const alphabet = () => s.member<"base64" | "base64url">(["base64", "base64url"])
 
 const fromBase64Shape = s.object({ alphabet: alphabet() }, { readonly: true });
 const _fromBase64Match: SchemaMatches<typeof fromBase64Shape, UtilsFromBase64Options> = true;
-void _fromBase64Match;
 const fromBase64Options = fromBase64Shape.optional();
 
 const toBase64Shape = s.object(
@@ -47,7 +46,6 @@ const toBase64Shape = s.object(
   { readonly: true }
 );
 const _toBase64Match: SchemaMatches<typeof toBase64Shape, UtilsToBase64Options> = true;
-void _toBase64Match;
 const toBase64Options = toBase64Shape.optional();
 
 const toTextShape = s.object(
@@ -55,7 +53,6 @@ const toTextShape = s.object(
   { readonly: true }
 );
 const _toTextMatch: SchemaMatches<typeof toTextShape, UtilsToTextOptions> = true;
-void _toTextMatch;
 const toTextOptions = toTextShape.optional();
 
 /** Bytes: a `Uint8Array`, from any realm. */

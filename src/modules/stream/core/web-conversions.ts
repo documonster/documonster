@@ -112,10 +112,8 @@ function describeValue(value: unknown): string {
 
 const _webReadableOptionsMatch: SchemaMatches<typeof webReadableOptionsSchema, WebReadableOptions> =
   true;
-void _webReadableOptionsMatch;
 const _webWritableOptionsMatch: SchemaMatches<typeof webWritableOptionsSchema, WebWritableOptions> =
   true;
-void _webWritableOptionsMatch;
 
 export function makeReadableFromWeb(Readable: StreamCtor): ReadableFromWeb {
   return (stream: ReadableStream, options?: WebReadableOptions) => {

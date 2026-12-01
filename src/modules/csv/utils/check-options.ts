@@ -148,7 +148,6 @@ const parseOptionsSchema = s.object(
   { expected: "an options object" }
 );
 const _parseOptionsMatch: SchemaMatches<typeof parseOptionsSchema, CsvParseOptions> = true;
-void _parseOptionsMatch;
 
 const quoteConfig = () =>
   s
@@ -210,7 +209,6 @@ const formatOptionsSchema = s.object(
   { expected: "an options object" }
 );
 const _formatOptionsMatch: SchemaMatches<typeof formatOptionsSchema, CsvFormatOptions> = true;
-void _formatOptionsMatch;
 
 export function checkObject(where: string, value: unknown): void {
   check(s.object({}, { expected: "an options object" }), value, optionsAt(where));
@@ -360,14 +358,12 @@ const _detectDelimiterOptionsMatch: SchemaMatches<
   typeof detectDelimiterOptionsSchema,
   CsvDetectDelimiterOptions
 > = true;
-void _detectDelimiterOptionsMatch;
 
 const detectLinebreakOptionsSchema = s.object({ quote: s.string().optional() });
 const _detectLinebreakOptionsMatch: SchemaMatches<
   typeof detectLinebreakOptionsSchema,
   CsvDetectLinebreakOptions
 > = true;
-void _detectLinebreakOptionsMatch;
 
 /** The options object of `Csv.detectLinebreak`, already known to be a record. */
 export function checkDetectLinebreakOptions(options: CsvDetectLinebreakOptions): void {

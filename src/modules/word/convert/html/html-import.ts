@@ -83,7 +83,6 @@ const htmlImportOptionsSchema = w.record({
 });
 const _htmlImportOptionsMatch: SchemaMatches<typeof htmlImportOptionsSchema, HtmlImportOptions> =
   true;
-void _htmlImportOptionsMatch;
 
 /**
  * Convert an HTML string into an array of DOCX body content blocks.
@@ -2328,7 +2327,6 @@ function applyRowSpan(rows: TableRow[]): void {
 
 /** Parse table-level borders from table attributes. */
 function parseTableBorders(attrs: Record<string, string>): TableBorders | undefined {
-  const style = parseCssStyle(attrs["style"]);
   const borderAttr = attrs["border"];
 
   // Check for border="1" attribute (common HTML table pattern)
@@ -2359,7 +2357,6 @@ function parseTableBorders(attrs: Record<string, string>): TableBorders | undefi
   }
 
   // background-color at table level can influence shading (handled separately)
-  void style;
   return undefined;
 }
 

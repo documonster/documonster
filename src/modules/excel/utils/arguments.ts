@@ -235,7 +235,6 @@ const sheetProtectionSchema = s.object({
 });
 const _sheetProtectionMatch: SchemaMatches<typeof sheetProtectionSchema, ProtectSheetOptions> =
   true;
-void _sheetProtectionMatch;
 
 const workbookProtectionShape = {
   lockStructure: flag(),
@@ -251,7 +250,6 @@ const _workbookProtectionMatch: SchemaMatches<
   typeof workbookProtectionSchema,
   ProtectWorkbookOptions
 > = true;
-void _workbookProtectionMatch;
 
 /**
  * Check a `protect(ws | wb, options)` call, or its deprecated `protect(…, password, options)` form: each flag is a

@@ -1092,8 +1092,6 @@ describe("DOCX XML Compliance", () => {
       // Confirm the header/footer images actually rendered (otherwise the
       // uniqueness check below would pass vacuously).
       const headerRoot = parseEntry(files, "word/header1.xml");
-      const footerRoot = parseEntry(files, "word/document.xml");
-      void footerRoot;
       expect(findDescendants(headerRoot, "wp:docPr").length).toBe(1);
       expect(findDescendants(parseEntry(files, "word/footer1.xml"), "wp:docPr").length).toBe(1);
 

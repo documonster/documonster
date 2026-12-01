@@ -50,7 +50,6 @@ const _protectionOptionsMatch: SchemaMatches<
   typeof protectionOptionsSchema,
   DocumentProtectionOptions
 > = true;
-void _protectionOptionsMatch;
 
 // =============================================================================
 // Types

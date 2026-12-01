@@ -393,7 +393,6 @@ const _dynamicTypingOptionsMatch: SchemaMatches<
   typeof dynamicTypingOptionsSchema,
   CsvDynamicTypingOptions
 > = true;
-void _dynamicTypingOptionsMatch;
 
 /**
  * Apply dynamic typing to an entire row (object form).

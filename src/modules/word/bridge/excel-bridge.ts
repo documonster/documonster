@@ -205,7 +205,6 @@ const excelToDocxOptionsSchema = w.record({
 });
 const _excelToDocxOptionsMatch: SchemaMatches<typeof excelToDocxOptionsSchema, ExcelToDocxOptions> =
   true;
-void _excelToDocxOptionsMatch;
 
 function checkExcelToDocxOptions(options: ExcelToDocxOptions | undefined, where: string): void {
   checkSchema(excelToDocxOptionsSchema.optional(), options, where);
@@ -840,7 +839,6 @@ const chartExOptionsSchema = w.record({
   legendPosition: w.oneOf(["b", "l", "r", "t", "tr"]).optional()
 });
 const _chartExOptionsMatch: SchemaMatches<typeof chartExOptionsSchema, DocxChartExOptions> = true;
-void _chartExOptionsMatch;
 
 /**
  * Build a ChartEx XML part for embedding in a Word document.
@@ -898,7 +896,6 @@ export interface DocxChartSvgOptions {
 const chartSvgOptionsSchema = w.record({ themeColors: model<ChartThemeColors>() });
 const _chartSvgOptionsMatch: SchemaMatches<typeof chartSvgOptionsSchema, DocxChartSvgOptions> =
   true;
-void _chartSvgOptionsMatch;
 
 /**
  * Render a Word Chart to SVG string for HTML embedding.

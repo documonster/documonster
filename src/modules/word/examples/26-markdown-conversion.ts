@@ -124,7 +124,6 @@ const importedDoc = await WordMarkdown.toDocx(md, {
   defaultFont: "Calibri",
   defaultFontSize: 22,
   resolveImage(url, alt) {
-    void alt;
     if (url === "logo.png") {
       return {
         data: tinyPng,

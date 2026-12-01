@@ -169,21 +169,37 @@ describe("Xml.StreamWriter and its target", () => {
 
 describe("the writers' attributes", () => {
   it("are checked against the start tag's in time that grows with their number", () => {
-    const time = (count: number): number => {
+    // How long `count` attributes take, or Infinity once `limit` ms pass: a regression to
+    // quadratic work must fail the bound, not hold the worker for minutes in a loop no
+    // test timeout can interrupt.
+    const time = (count: number, limit = Infinity): number => {
       const writer = new Xml.Writer();
       writer.openNode("r");
       const started = performance.now();
       for (let i = 0; i < count; i++) {
         writer.addAttribute(`a${i}`, i);
+        if ((i & 1023) === 0 && performance.now() - started > limit) {
+          return Infinity;
+        }
       }
       writer.closeAll();
       return performance.now() - started;
     };
-    // The fastest of a few runs: one run's time is the machine's load as much as the work.
-    const best = (count: number): number => Math.min(time(count), time(count), time(count));
-    best(2000);
-    // 16× the attributes in far less than 16² the time: linear work is near 16×, quadratic near 256×.
-    expect(best(32000)).toBeLessThan(Math.max(1, best(2000)) * 64);
+    // 16× the attributes: linear work measures 20–55× here, under load included (hash and
+    // cache growth), quadratic at least 256×. Both sizes take long enough to time without a
+    // floor, and are timed alternately, fastest of three each, so a burst of load slows both.
+    // The large run also stops once it passes the bound, or at a ceiling hundreds of times what
+    // it takes: a quadratic regression slows the small run too, so a bound relative to it
+    // alone would let the large one run for minutes.
+    const bound = 128;
+    const ceilingMs = 5000;
+    let small = Infinity;
+    let large = Infinity;
+    for (let round = 0; round < 3; round++) {
+      small = Math.min(small, time(4000));
+      large = Math.min(large, time(64000, Math.min(small * bound, ceilingMs)));
+    }
+    expect(large / small).toBeLessThan(bound);
   });
 
   it("refuse a repeated name after a rollback as before it", () => {
@@ -272,7 +288,9 @@ describe("a walk of a tree a caller built", () => {
     const root = element("r", children);
     expect(Xml.getText(root)).toBe("xx");
     let count = 0;
-    Xml.eachElement(root, () => void count++);
+    Xml.eachElement(root, () => {
+      count++;
+    });
     expect(count).toBe(6000 + 5);
     expect(Xml.queryAll(root, "//s")).toHaveLength(2);
     // A cycle below the depth looked up at first is still found.

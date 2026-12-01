@@ -22,10 +22,10 @@ declare const wb: Workbook.Handle;
 const options: Workbook.XlsxStreamOptions = { highWaterMark: 1024, zip: { level: 1 } };
 
 const source: IReadable<Uint8Array> = Workbook.toStream(wb, options);
-const narrowedSource: Workbook.XlsxReadable = Workbook.toStream(wb);
+const _narrowedSource: Workbook.XlsxReadable = Workbook.toStream(wb);
 
 // Consumers must be able to pull without a cast.
-const iterable: AsyncIterable<Uint8Array> = source;
+const _iterable: AsyncIterable<Uint8Array> = source;
 
 const destination = new Writable({
   write(_chunk, _encoding, callback) {
@@ -43,11 +43,11 @@ const nodePiped: Promise<void> = nodePipeline(
   Workbook.toStream(wb),
   createWriteStream("report.xlsx")
 );
-const nodeReadable: Readable = Workbook.toStream(wb);
+const _nodeReadable: Readable = Workbook.toStream(wb);
 // `toWeb` accepting the value without an adapter is the point here; the variable
 // is annotated with Node's own web-stream type because that is what `toWeb`
 // returns (it is not the DOM `ReadableStream`).
-const webBody: NodeReadableStream = Readable.toWeb(Workbook.toStream(wb));
+const _webBody: NodeReadableStream = Readable.toWeb(Workbook.toStream(wb));
 
 // `toBuffer` resolves to a `Uint8Array` on Node as everywhere; it is not a `Buffer`,
 // and what Node's own sinks take it as is the point.
@@ -64,17 +64,13 @@ export async function bufferSurface(): Promise<void> {
 // and a `string` element type must not typecheck.
 export async function csvIsBytes(): Promise<void> {
   const csv: IReadable<Uint8Array> = ExcelCsv.toStream(wb);
-  const nodeCsv: Readable = ExcelCsv.toStream(wb);
-  const webCsv: NodeReadableStream = Readable.toWeb(ExcelCsv.toStream(wb));
+  const _nodeCsv: Readable = ExcelCsv.toStream(wb);
+  const _webCsv: NodeReadableStream = Readable.toWeb(ExcelCsv.toStream(wb));
   for await (const chunk of csv) {
-    const bytes: Uint8Array = chunk;
+    const _bytes: Uint8Array = chunk;
     // @ts-expect-error a CSV chunk is bytes, never a string
-    const notAString: string = chunk;
-    void bytes;
-    void notAString;
+    const _notAString: string = chunk;
   }
-  void nodeCsv;
-  void webCsv;
 }
 
 // The stream is already wired to a producer, so the writable half of the
@@ -90,13 +86,8 @@ export function csvIsReadOnly(): void {
   csv._transform(["x"], "utf8", () => {});
 }
 
-const duckDestination: Workbook.XlsxWritable = destination;
+const _duckDestination: Workbook.XlsxWritable = destination;
 
-void narrowedSource;
-void iterable;
 void completed;
 void piped;
 void nodePiped;
-void nodeReadable;
-void webBody;
-void duckDestination;

@@ -40,8 +40,8 @@ async function xlsbWithShortRecords(ids: readonly number[], keep: number): Promi
 
 async function streamRows(bytes: Uint8Array): Promise<void> {
   for await (const ws of new Stream.WorkbookReader(bytes)) {
-    for await (const row of ws) {
-      void row;
+    for await (const _row of ws) {
+      // drain
     }
   }
 }

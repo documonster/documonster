@@ -251,7 +251,6 @@ const zipReadLimitsSchema = s.object({
   checkCrc32: flag()
 });
 const _zipReadLimitsMatch: SchemaMatches<typeof zipReadLimitsSchema, XlsxZipReadLimits> = true;
-void _zipReadLimitsMatch;
 
 const xlsxReadShape = {
   base64: flag(),
@@ -264,7 +263,6 @@ const xlsxReadShape = {
 };
 const xlsxReadOptionsSchema = s.object(xlsxReadShape);
 const _xlsxReadOptionsMatch: SchemaMatches<typeof xlsxReadOptionsSchema, XlsxReadOptions> = true;
-void _xlsxReadOptionsMatch;
 
 const diagnosticReadOptionsSchema = s.extend(
   xlsxReadOptionsSchema,
@@ -279,7 +277,6 @@ const _diagnosticReadOptionsMatch: SchemaMatches<
   typeof diagnosticReadOptionsSchema,
   WorkbookDiagnosticReadOptions
 > = true;
-void _diagnosticReadOptionsMatch;
 
 const readOptionsSchema = s.extend(
   diagnosticReadOptionsSchema,
@@ -287,7 +284,6 @@ const readOptionsSchema = s.extend(
   { readonly: true }
 );
 const _readOptionsMatch: SchemaMatches<typeof readOptionsSchema, WorkbookReadOptions> = true;
-void _readOptionsMatch;
 
 /** `Workbook.create`'s options, which a read that returns a new workbook takes too. `null` has always meant none. */
 
@@ -300,7 +296,6 @@ const zipWriterOptionsSchema = s.object({
   timestamps: s.literal("dos", "dos+utc", "dos+utc+ntfs").optional()
 });
 const _zipWriterOptionsMatch: SchemaMatches<typeof zipWriterOptionsSchema, ZipWriterOptions> = true;
-void _zipWriterOptionsMatch;
 
 const xlsxWriteShape = {
   zip: zipWriterOptionsSchema.optional(),
@@ -312,7 +307,6 @@ const xlsxWriteShape = {
 };
 const xlsxWriteOptionsSchema = s.object(xlsxWriteShape);
 const _xlsxWriteOptionsMatch: SchemaMatches<typeof xlsxWriteOptionsSchema, XlsxWriteOptions> = true;
-void _xlsxWriteOptionsMatch;
 
 const encryptOptionsSchema = s.object(
   {
@@ -325,7 +319,6 @@ const encryptOptionsSchema = s.object(
   { readonly: true }
 );
 const _encryptOptionsMatch: SchemaMatches<typeof encryptOptionsSchema, EncryptOptions> = true;
-void _encryptOptionsMatch;
 
 const xlsxStreamOptionsSchema = s.object({
   ...xlsxWriteShape,
@@ -333,7 +326,6 @@ const xlsxStreamOptionsSchema = s.object({
 });
 const _xlsxStreamOptionsMatch: SchemaMatches<typeof xlsxStreamOptionsSchema, XlsxStreamOptions> =
   true;
-void _xlsxStreamOptionsMatch;
 
 const writeOptionsSchema = s.extend(
   xlsxWriteOptionsSchema,
@@ -353,7 +345,6 @@ const streamOptionsSchema = s.extend(writeOptionsSchema, {
   highWaterMark: s.number({ integer: true, min: 1 }).optional()
 });
 const _writeOptionsMatch: SchemaMatches<typeof writeOptionsSchema, WorkbookWriteOptions> = true;
-void _writeOptionsMatch;
 
 /**
  * A read's or a write's options: an object, if given, whose `format` is one this library reads and writes. A format it

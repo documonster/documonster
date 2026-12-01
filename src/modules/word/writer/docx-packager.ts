@@ -1575,7 +1575,6 @@ async function _packageDocxInner(
       // relationship (even when no FontDef references it directly) so
       // the embedded font part doesn't end up orphaned in the package.
       addRelationshipWithId(fontTableRels, ef.rId, RelType.Font, `fonts/${ef.fileName}`);
-      void usedRIds;
 
       // Register content type for .odttf / .ttf
       const ext = getFileExt(ef.fileName);
@@ -2162,7 +2161,6 @@ async function _packageDocxInner(
     if (doc.headers) {
       let i = 1;
       for (const _entry of doc.headers) {
-        void _entry;
         reservedExact.add(PartPath.header(i));
         reservedExact.add(PartPath.headerRels(i));
         i++;
@@ -2171,7 +2169,6 @@ async function _packageDocxInner(
     if (doc.footers) {
       let i = 1;
       for (const _entry of doc.footers) {
-        void _entry;
         reservedExact.add(PartPath.footer(i));
         reservedExact.add(PartPath.footerRels(i));
         i++;

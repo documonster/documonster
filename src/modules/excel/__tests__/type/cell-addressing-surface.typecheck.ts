@@ -30,13 +30,13 @@ declare const ws: Worksheet.Handle;
 // Both addressing forms, on readers, writers and facet accessors alike
 // ---------------------------------------------------------------------------
 
-const byAddress: CellValue = Cell.getValue(ws, "A1");
-const byPosition: CellValue = Cell.getValue(ws, { row: 1, col: 1 });
+const _byAddress: CellValue = Cell.getValue(ws, "A1");
+const _byPosition: CellValue = Cell.getValue(ws, { row: 1, col: 1 });
 Cell.setFont(ws, { row: 1, col: 1 }, { bold: true });
 // @ts-expect-error a position takes no column argument
 Cell.getValue(ws, { row: 1, col: 1 }, 2);
 // The `(row, col)` form below is deprecated but still compiles.
-const byRowCol: CellValue = Cell.getValue(ws, 1, 1);
+const _byRowCol: CellValue = Cell.getValue(ws, 1, 1);
 
 Cell.setValue(ws, "A1", 42);
 Cell.setValue(ws, 1, 1, 42);
@@ -59,8 +59,8 @@ Cell.setFill(ws, 1, 1, { type: "pattern", pattern: "solid" });
 Cell.setProtection(ws, "A1", { locked: true });
 Cell.setProtection(ws, 1, 1, { locked: true });
 
-const fontByAddress = Cell.getFont(ws, "A1");
-const fontByRowCol = Cell.getFont(ws, 1, 1);
+const _fontByAddress = Cell.getFont(ws, "A1");
+const _fontByRowCol = Cell.getFont(ws, 1, 1);
 
 // ---------------------------------------------------------------------------
 // Rejected: a string address with a column, and a bare row number
@@ -94,10 +94,10 @@ declare const handle: CellData;
 Column.setDefinitions(ws, [{ header: "Total", key: "total", width: 12 }]);
 
 const totalCol: number = Column.getNumber(ws, "total");
-const totalLetter: string = Column.getLetter(ws, "total");
+const _totalLetter: string = Column.getLetter(ws, "total");
 Cell.setValue(ws, 2, totalCol, 1);
 
-const oneDefn: ColumnDefn = Column.getDefinition(ws, "total");
+const _oneDefn: ColumnDefn = Column.getDefinition(ws, "total");
 const allDefns: ColumnDefn[] = Column.getDefinitions(ws);
 Column.setDefinitions(ws, [...allDefns, { header: "Error", key: "error", width: 40 }]);
 
@@ -151,8 +151,8 @@ Row.add(ws, positional);
 // Declared columns are read-only: mutate through `Column.*` / `setColumns`
 // ---------------------------------------------------------------------------
 
-const declared: readonly ColumnView[] = getColumns(ws);
-const lastDeclared: ColumnView = getLastColumn(ws);
+const _declared: readonly ColumnView[] = getColumns(ws);
+const _lastDeclared: ColumnView = getLastColumn(ws);
 
 // @ts-expect-error the declared-column view is read-only
 getColumns(ws)[0].header = "X";
@@ -161,18 +161,8 @@ getColumns(ws).push(getColumns(ws)[0]);
 // @ts-expect-error the view is deeply readonly — nested style included
 getColumns(ws)[0].style.numFmt = "0.00";
 // @ts-expect-error the sheet back-reference is not part of the view
-void getColumns(ws)[0].worksheet;
+const _worksheet = getColumns(ws)[0].worksheet;
 
 // Style facets stay live references, exactly like `Cell.getStyle` — copy before
 // editing. This is a supported read-modify-write, not a leak to be sealed.
 Cell.setStyle(ws, "B1", { ...Cell.getStyle(ws, "A1") });
-
-void byAddress;
-void byRowCol;
-void byPosition;
-void fontByAddress;
-void fontByRowCol;
-void totalLetter;
-void oneDefn;
-void declared;
-void lastDeclared;

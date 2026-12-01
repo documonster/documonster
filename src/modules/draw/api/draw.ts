@@ -56,7 +56,6 @@ const toSvgOptionsSchema = s.object(
   { expected: "an object", readonly: true }
 );
 const _toSvgOptionsMatch: SchemaMatches<typeof toSvgOptionsSchema, ToSvgOptions> = true;
-void _toSvgOptionsMatch;
 
 // --- Backends ---
 

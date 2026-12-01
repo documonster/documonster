@@ -146,7 +146,6 @@ const themeOptionsSchema = s.object(themeShape, {
   readonly: true
 });
 const _themeOptionsMatch: SchemaMatches<typeof themeOptionsSchema, ThemeOptions> = true;
-void _themeOptionsMatch;
 
 const THEME_TOKENS = Object.keys(themeShape);
 

@@ -51,7 +51,6 @@ export const layoutShape = {
 };
 const layoutOptionsSchema = s.object(layoutShape, { ...optionsObject, readonly: true });
 const _layoutOptionsMatch: SchemaMatches<typeof layoutOptionsSchema, LayoutOptions> = true;
-void _layoutOptionsMatch;
 
 /**
  * Check `LayoutOptions`. A `NaN` font size used to lay the diagram out as a 0×0 picture, and

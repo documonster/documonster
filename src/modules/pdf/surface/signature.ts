@@ -39,14 +39,12 @@ const _signerMatch: SchemaMatches<
   typeof signerSchema,
   NonNullable<Parameters<typeof buildDictPlaceholder>[0]>
 > = true;
-void _signerMatch;
 
 const signPdfOptionsSchema = s.object(
   { certificate: derBytes(), privateKey: derBytes() },
   { expected: "an options object" }
 );
 const _signPdfOptionsMatch: SchemaMatches<typeof signPdfOptionsSchema, SignPdfOptions> = true;
-void _signPdfOptionsMatch;
 
 const SIGNATURE_HEX = "the hex string of /Contents, without its angle brackets";
 const signatureHexSchema = s

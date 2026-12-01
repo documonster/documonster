@@ -620,7 +620,6 @@ const _discardOptionsMatch: SchemaMatches<
   typeof discardOptionsSchema,
   DiscardUnrecognizedValuesOptions
 > = true;
-void _discardOptionsMatch;
 
 /**
  * Drop the values a read kept because they are outside their field's vocabulary — what
@@ -1206,7 +1205,6 @@ const _registerFunctionOptionsMatch: SchemaMatches<
   typeof registerFunctionOptionsSchema,
   RegisterFunctionOptions
 > = true;
-void _registerFunctionOptionsMatch;
 
 /**
  * Register a custom worksheet function the formula engine calls when a formula uses `name` (compared without

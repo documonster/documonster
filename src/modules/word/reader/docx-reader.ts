@@ -3665,7 +3665,6 @@ export { checkReadOptions } from "@word/reader/package-limits";
 const readDocxOptionsSchema = w.record(readOptionsShape);
 const base64OptionSchema = w.record({ base64: w.boolean().optional() }).optional();
 const _readDocxOptionsMatch: SchemaMatches<typeof readDocxOptionsSchema, ReadDocxOptions> = true;
-void _readDocxOptionsMatch;
 
 /** Options for reading a DOCX file. */
 export interface ReadDocxOptions {

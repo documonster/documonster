@@ -25,8 +25,7 @@ void Pdf.fromExcel(wb, { recalculate: ExcelFormula.calculate });
 void Pdf.fromExcel(wb, { title: "no recalc" });
 
 // A recalculator with an unrelated parameter type must not be assignable.
-const options: PdfFromExcelOptions = {
+const _options: PdfFromExcelOptions = {
   // @ts-expect-error `string` is not an excel workbook handle
   recalculate: (_wb: string) => {}
 };
-void options;

@@ -2221,7 +2221,6 @@ const streamingOptionsSchema = w.record({
 });
 const _streamingOptionsMatch: SchemaMatches<typeof streamingOptionsSchema, StreamingDocxOptions> =
   true;
-void _streamingOptionsMatch;
 
 /**
  * The writer's options, each checked as the `Document.*` setter for the same

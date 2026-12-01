@@ -200,7 +200,6 @@ const _readOptionsMatch: SchemaMatches<
   typeof readOptionsSchema,
   Omit<ExcelMarkdownReadOptions, keyof MarkdownParseOptions>
 > = true;
-void _readOptionsMatch;
 
 const writeOptionsSchema = s.object({
   sheetName: s.string().optional(),
@@ -213,7 +212,6 @@ const _writeOptionsMatch: SchemaMatches<
   typeof writeOptionsSchema,
   Omit<ExcelMarkdownWriteOptions, keyof MarkdownFormatOptions>
 > = true;
-void _writeOptionsMatch;
 
 /**
  * The Markdown text of `input` — the text itself, or its bytes decoded as UTF-8, a byte-order mark dropped. Anything

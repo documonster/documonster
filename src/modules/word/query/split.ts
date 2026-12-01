@@ -63,7 +63,6 @@ const splitOptionsSchema = w.record({
   preserveSharedParts: w.boolean().optional()
 });
 const _splitOptionsMatch: SchemaMatches<typeof splitOptionsSchema, SplitOptions> = true;
-void _splitOptionsMatch;
 
 /**
  * Split a DocxDocument into multiple documents.

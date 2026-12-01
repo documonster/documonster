@@ -506,7 +506,11 @@ function typeCheck(dir: string, files: string[], paths: Record<string, string[]>
     )
   );
   try {
-    execFileSync("node", [TSC, "-p", dir], {
+    // `--pretty false`, because the diagnostics are parsed below as `file(line,col): error TSnnnn`.
+    // tsc chooses its format from the environment: with colour forced (`FORCE_COLOR`, which some
+    // terminals and editors set) it prints `file:line:col - error`, nothing below matches, and every
+    // expected probe error reads as a failure.
+    execFileSync("node", [TSC, "-p", dir, "--pretty", "false"], {
       encoding: "utf8",
       stdio: ["ignore", "pipe", "pipe"]
     });

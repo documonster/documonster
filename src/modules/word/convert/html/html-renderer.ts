@@ -111,7 +111,6 @@ const htmlRenderOptionsSchema = w.record({
 });
 const _htmlRenderOptionsMatch: SchemaMatches<typeof htmlRenderOptionsSchema, HtmlRenderOptions> =
   true;
-void _htmlRenderOptionsMatch;
 
 /** The result of HTML rendering. */
 export interface HtmlRenderResult {

@@ -467,12 +467,10 @@ describe("PdfDocumentBuilder", () => {
     const bytes = await doc.toBuffer();
     const pdfText = new TextDecoder("latin1").decode(bytes);
     const expectedX = 300 - measured / 2;
-    const tmRegex = new RegExp(`1 0 0 1 ${expectedX.toFixed(1).replace(/\.0$/, "")}`);
     // Allow the number to render with variable precision (integer when
     // integral, otherwise up to 6 decimals). Construct a forgiving regex.
     const xToken = expectedX.toFixed(6).replace(/\.?0+$/, "");
     expect(pdfText).toContain(`1 0 0 1 ${xToken}`);
-    void tmRegex;
   });
 
   it("drawText applies rotation to every line of wrapped text", async () => {

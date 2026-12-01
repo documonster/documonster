@@ -653,8 +653,6 @@ export class WorkerPool {
           this._resolveDrainWaiter(session);
 
           this._completedTasks++;
-          const duration = message.duration ?? performance.now() - session.startTime;
-          void duration;
           session.onEnd();
           poolWorker.streamSession = null;
           this._workerBecameIdle(poolWorker);

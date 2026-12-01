@@ -182,7 +182,6 @@ const checkboxOptionsSchema = s.object({
 });
 const _checkboxOptionsMatch: SchemaMatches<typeof checkboxOptionsSchema, FormCheckboxOptions> =
   true;
-void _checkboxOptionsMatch;
 
 /**
  * Add a legacy form checkbox over `range` — a cell (`"B2"`, sized to about two columns), a range (`"B2:D3"`), a

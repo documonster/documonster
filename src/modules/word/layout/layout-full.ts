@@ -215,7 +215,6 @@ const layoutOptionsShape = {
 
 const layoutOptionsSchema = w.record(layoutOptionsShape);
 const _layoutOptionsMatch: SchemaMatches<typeof layoutOptionsSchema, LayoutOptions> = true;
-void _layoutOptionsMatch;
 
 /**
  * Layout options: every number is finite and positive where a zero or negative one has no
@@ -239,7 +238,6 @@ const fullLayoutOptionsSchema = w.record({
 });
 const _fullLayoutOptionsMatch: SchemaMatches<typeof fullLayoutOptionsSchema, FullLayoutOptions> =
   true;
-void _fullLayoutOptionsMatch;
 
 /** Check layout options, the parameter `field` of `where`, where they are given. */
 export function checkLayoutOptions(options: unknown, field: string, where: string): void {
@@ -421,7 +419,6 @@ function withEndnotesAtEnd(doc: DocxDocument): {
         continue;
       }
       const { sectionProperties: _moved, ...rest } = (item as Paragraph).properties!;
-      void _moved;
       body.push({ ...(item as Paragraph), properties: rest });
       origin.push(index);
       visit(item);
@@ -4362,7 +4359,6 @@ function collectFootnoteRefsFromBody(item: BodyContent, out: number[]): void {
       return;
     default: {
       const _exhaustive: never = item;
-      void _exhaustive;
     }
   }
 }

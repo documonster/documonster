@@ -1315,7 +1315,6 @@ async function readInto(
           // `id` is the workbook-unique `idList`, reassigned on the next write, so it does not travel
           // into the model — a model carrying it would let two workbooks merged by a caller collide.
           const { id: _id, ...rest } = table;
-          void _id;
           // A table's *data* lives in the worksheet's own cells rather than in the table part, which
           // MS-XLSB 2.1.7.51 states directly — so the rows are read back off the cells that were
           // already applied above.

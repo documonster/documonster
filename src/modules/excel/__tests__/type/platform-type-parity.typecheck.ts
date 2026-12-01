@@ -34,42 +34,32 @@ type NodeXlsxReadable = XlsxReadable;
 type BrowserXlsxReadable = IReadable<Uint8Array>;
 declare const nodeAlias: NodeXlsxReadable;
 declare const browserAlias: BrowserXlsxReadable;
-const nodeToBrowser: BrowserXlsxReadable = nodeAlias;
-const browserToNode: NodeXlsxReadable = browserAlias;
+const _nodeToBrowser: BrowserXlsxReadable = nodeAlias;
+const _browserToNode: NodeXlsxReadable = browserAlias;
 
 // --- `Workbook.toStream` ----------------------------------------------------
 // Node refines the *return type* (nominal `stream.Readable`) rather than the
 // shared alias. A refinement must still satisfy the portable contract.
-const portableSource: XlsxReadable = Workbook.toStream(wb);
-const stillIterablesBytes: AsyncIterable<Uint8Array> = Workbook.toStream(wb);
+const _portableSource: XlsxReadable = Workbook.toStream(wb);
+const _stillIterablesBytes: AsyncIterable<Uint8Array> = Workbook.toStream(wb);
 // The browser `Readable` must NOT be reachable through the shared alias — that
 // would mean the alias had drifted back to a platform type.
 declare const browserReadable: BrowserReadable<Uint8Array>;
-const browserReadableIsPortable: XlsxReadable = browserReadable;
+const _browserReadableIsPortable: XlsxReadable = browserReadable;
 
 // --- `Workbook.toBuffer` ----------------------------------------------------
 // Node refines `Uint8Array` to `Buffer`. Portable code asks for `Uint8Array`.
 export async function toBufferStaysPortable(): Promise<void> {
-  const portable: Uint8Array = await Workbook.toBuffer(wb);
-  void portable;
+  const _portable: Uint8Array = await Workbook.toBuffer(wb);
 }
 
 // --- `ExcelCsv.toStream` --------------------------------------------------
 // The Node entry adds nominal `stream.Readable`; the cross-platform entry does
 // not. Both must satisfy the portable contract, so code written against the
 // portable type keeps compiling under either resolution.
-const nodeCsvStaysPortable: IReadable<Uint8Array> = NodeExcelCsv.toStream(wb);
+const _nodeCsvStaysPortable: IReadable<Uint8Array> = NodeExcelCsv.toStream(wb);
 const portableCsv: IReadable<Uint8Array> = PortableExcelCsv.toStream(wb);
 
 // A refinement must be strictly *more* than the portable type, never different:
 // the Node CSV stream has to be usable everywhere the portable one is.
-const nodeCsvSubstitutesForPortable: typeof portableCsv = NodeExcelCsv.toStream(wb);
-
-void nodeToBrowser;
-void browserToNode;
-void portableSource;
-void stillIterablesBytes;
-void browserReadableIsPortable;
-void nodeCsvStaysPortable;
-void portableCsv;
-void nodeCsvSubstitutesForPortable;
+const _nodeCsvSubstitutesForPortable: typeof portableCsv = NodeExcelCsv.toStream(wb);

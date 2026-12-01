@@ -26,4 +26,3 @@ export const createOptionsSchema = s.object(
   { readonly: true }
 );
 const _createOptionsMatch: SchemaMatches<typeof createOptionsSchema, WorkbookCreateOptions> = true;
-void _createOptionsMatch;

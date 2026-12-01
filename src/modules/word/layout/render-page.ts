@@ -137,7 +137,6 @@ const renderOptionsSchema = w.record({
   renderChart: w.function<NonNullable<RenderOptions["renderChart"]>>().optional()
 });
 const _renderOptionsMatch: SchemaMatches<typeof renderOptionsSchema, RenderOptions> = true;
-void _renderOptionsMatch;
 
 function checkRenderOptions(options: unknown, where: string): void {
   checkSchema(renderOptionsSchema.optional(), options, where);

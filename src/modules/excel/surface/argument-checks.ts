@@ -112,7 +112,6 @@ const dataValidationRuleSchema = s.variant(
 );
 const _dataValidationRuleMatch: SchemaMatches<typeof dataValidationRuleSchema, DataValidationRule> =
   true;
-void _dataValidationRuleMatch;
 
 /**
  * Check a validation rule's vocabulary: the type, operator and error style are the file format's enumerations, the
@@ -231,7 +230,6 @@ const _headerFooterImageOptionsMatch: SchemaMatches<
   typeof headerFooterImageOptionsSchema,
   HeaderFooterImageOptions
 > = true;
-void _headerFooterImageOptionsMatch;
 
 /** `Watermark.set`'s options. */
 export const watermarkOptionsSchema = s.object({
@@ -244,7 +242,6 @@ export const watermarkOptionsSchema = s.object({
   applyTo: applyTo()
 });
 const _watermarkOptionsMatch: SchemaMatches<typeof watermarkOptionsSchema, WatermarkOptions> = true;
-void _watermarkOptionsMatch;
 
 /** A header/footer section (`"LH"` … `"RF"`), as `HeaderFooterImage.remove` takes it. */
 export function checkHeaderPosition(where: string, argument: string, value: unknown): void {

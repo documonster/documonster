@@ -38,8 +38,7 @@ async function brokenWorkbookPart(): Promise<Uint8Array> {
 async function readAll(input: Uint8Array | string): Promise<number> {
   let rows = 0;
   for await (const ws of new Stream.WorkbookReader(input)) {
-    for await (const row of ws) {
-      void row;
+    for await (const _row of ws) {
       rows++;
     }
   }
@@ -122,8 +121,8 @@ describe("Stream.WorkbookReader on a damaged package", () => {
       const reads: (() => Promise<unknown>)[] = [
         async () => {
           for await (const ws of new Stream.WorkbookReader(xlsx, { checkCrc32 })) {
-            for await (const row of ws) {
-              void row;
+            for await (const _row of ws) {
+              // drain
             }
           }
         },
@@ -148,8 +147,7 @@ describe("Stream.WorkbookReader on a damaged package", () => {
   it("releases the package when the caller stops reading part-way", async () => {
     const bytes = new Uint8Array(readFileSync(join(DATA, "chart-pivot-sample.xlsx")));
     for await (const ws of new Stream.WorkbookReader(bytes)) {
-      for await (const row of ws) {
-        void row;
+      for await (const _row of ws) {
         break;
       }
       break;

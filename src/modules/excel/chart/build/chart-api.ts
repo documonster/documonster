@@ -550,9 +550,6 @@ function stripTableHelperOptions<
   }
 >(options: O): Omit<O, "categoryColumn" | "valueColumns" | "structuredReferences"> {
   const { categoryColumn, valueColumns, structuredReferences, ...rest } = options;
-  void categoryColumn;
-  void valueColumns;
-  void structuredReferences;
   return rest;
 }
 
@@ -570,11 +567,6 @@ function stripRowsHelperOptions<
   }
 >(options: O): Omit<O, "x" | "y" | "sheetName" | "startCell" | "includeHeaders"> {
   const { x, y, sheetName, startCell, includeHeaders, ...rest } = options;
-  void x;
-  void y;
-  void sheetName;
-  void startCell;
-  void includeHeaders;
   return rest;
 }
 

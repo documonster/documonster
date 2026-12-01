@@ -38,7 +38,8 @@
  * in parallel and never in 36 with one file at a time, which is how `vitest.browser.config.ts` runs it now. The
  * watchdog stays for a stall that this does not prevent.
  *
- * Shards run sequentially: running them at once would put the same total in memory at the same time.
+ * Shards run sequentially: running them at once would put the same total in memory at the same time. Across machines
+ * they can be spread: `BROWSER_SHARD_GROUP` (see {@link shardsToRun}) gives each CI job a group of them.
  * `--passWithNoTests` keeps a filtered run (`pnpm test:browser some-file`) from failing on the shards it leaves empty.
  */
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
@@ -74,6 +75,27 @@ function stallTimeoutMs(): number {
 }
 
 const stallMs = stallTimeoutMs();
+
+/**
+ * The shards this run owns. `BROWSER_SHARD_GROUP=g/n` takes every n-th shard starting at the g-th, so CI can spread
+ * the suite over n parallel jobs; unset, the run owns all of them. Each shard is still its own browser, and the shards
+ * of one group still run one after another.
+ */
+function shardsToRun(): number[] {
+  const all = Array.from({ length: SHARDS }, (_, i) => i + 1);
+  const raw = process.env.BROWSER_SHARD_GROUP;
+  if (raw === undefined || raw === "") {
+    return all;
+  }
+  const match = /^(\d+)\/(\d+)$/.exec(raw);
+  const group = Number(match?.[1]);
+  const groups = Number(match?.[2]);
+  if (!match || groups < 1 || groups > SHARDS || group < 1 || group > groups) {
+    console.error(`BROWSER_SHARD_GROUP must be g/n with 1 ≤ g ≤ n ≤ ${SHARDS}, got ${raw}`);
+    process.exit(1);
+  }
+  return all.filter(shard => (shard - 1) % groups === group - 1);
+}
 
 /**
  * Kill the shard and everything it started — Vitest, the browser and its helper processes. On POSIX the shard leads a
@@ -245,7 +267,7 @@ function annotate(level: "warning" | "error", title: string, message: string): v
 }
 
 let failed = false;
-for (let shard = 1; shard <= SHARDS; shard++) {
+for (const shard of shardsToRun()) {
   console.log(`\n▶ browser tests, shard ${shard}/${SHARDS}`);
   let result = await runShard(shard, "");
   if (result.stall !== undefined) {

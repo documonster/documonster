@@ -227,11 +227,9 @@ export function createOnSkipHandler(
   return (error: CsvRecordError, record: string[] | null) => {
     try {
       onSkip(error, record);
-    } catch (callbackError) {
+    } catch {
       // Silently ignore errors in onSkip callback to prevent
       // callback bugs from interrupting CSV parsing.
-      // In production, consider logging: console.warn('onSkip callback error:', callbackError);
-      void callbackError;
     }
   };
 }

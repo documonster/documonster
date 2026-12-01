@@ -490,7 +490,6 @@ const embedFontOptionsSchema = w.record({
   ...sharedEmbedShape
 });
 const _embedFontOptionsMatch: SchemaMatches<typeof embedFontOptionsSchema, EmbedFontOptions> = true;
-void _embedFontOptionsMatch;
 
 /** `w:charset` is one byte in hex (`ST_UcharHexNumber`): 0 is `"00"`, 128 is `"80"`. */
 function charsetHex(charset: number): string {

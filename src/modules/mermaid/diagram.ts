@@ -122,7 +122,6 @@ const renderOptionsSchema = s.object(
   { ...optionsObject, readonly: true }
 );
 const _renderOptionsMatch: SchemaMatches<typeof renderOptionsSchema, MermaidRenderOptions> = true;
-void _renderOptionsMatch;
 
 // The raster settings are checked here rather than left to the rasteriser, so a wrong one is a
 // `MermaidArgumentError` like every other refusal of a `Mermaid.*` call.
@@ -135,7 +134,6 @@ const toPngOptionsSchema = s.extend(
   { readonly: true }
 );
 const _toPngOptionsMatch: SchemaMatches<typeof toPngOptionsSchema, MermaidToPngOptions> = true;
-void _toPngOptionsMatch;
 
 /** Check `MermaidRenderOptions`: the layout options plus the theme. */
 function checkRenderOptions(where: string, options: unknown): void {

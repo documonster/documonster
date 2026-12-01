@@ -333,7 +333,6 @@ const readPdfOptionsSchema = s.object(
   { expected: "an options object" }
 );
 const _readPdfOptionsMatch: SchemaMatches<typeof readPdfOptionsSchema, ReadPdfOptions> = true;
-void _readPdfOptionsMatch;
 
 function checkReadPdfArguments(options: ReadPdfOptions | undefined): void {
   check(readPdfOptionsSchema.optional(), options, at("Pdf.extract", "options"));

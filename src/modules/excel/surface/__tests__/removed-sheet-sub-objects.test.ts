@@ -158,13 +158,12 @@ describe("a removed chartsheet", () => {
         })
     ]
   ])("%s is refused; reads still answer", (_name, edit) => {
-    const { wb, cs } = chartsheet();
+    const { cs } = chartsheet();
     expect(() => edit(cs)).not.toThrow();
     const again = chartsheet();
     Workbook.removeChartsheet(again.wb, again.cs);
     expect(() => edit(again.cs)).toThrow(ExcelArgumentError);
     expect(() => edit(again.cs)).toThrow(/chartsheet "C" was removed from its workbook/);
     expect(Chartsheet.getModel(again.cs)).toMatchObject({ name: "C" });
-    void wb;
   });
 });

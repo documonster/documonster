@@ -102,7 +102,6 @@ const styleMapOptionsSchema = w.record({
   includeDefaults: w.boolean().optional()
 });
 const _styleMapOptionsMatch: SchemaMatches<typeof styleMapOptionsSchema, StyleMapOptions> = true;
-void _styleMapOptionsMatch;
 
 // =============================================================================
 // Default Mappings

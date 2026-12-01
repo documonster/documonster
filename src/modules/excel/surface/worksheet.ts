@@ -139,7 +139,6 @@ const toJsonOptionsSchema = s.object({
   locale: s.member<ExcelDisplayLocale>(DISPLAY_LOCALES).optional()
 });
 const _toJsonOptionsMatch: SchemaMatches<typeof toJsonOptionsSchema, SheetToJsonOptions> = true;
-void _toJsonOptionsMatch;
 
 const fillFormulaOptionsSchema = s.object(
   {
@@ -150,7 +149,6 @@ const fillFormulaOptionsSchema = s.object(
 );
 const _fillFormulaOptionsMatch: SchemaMatches<typeof fillFormulaOptionsSchema, FillFormulaOptions> =
   true;
-void _fillFormulaOptionsMatch;
 
 const origin = () => s.unknown<Origin>().optional();
 const addJsonOptionsSchema = s.object({
@@ -160,11 +158,9 @@ const addJsonOptionsSchema = s.object({
   nullError: s.boolean().optional()
 });
 const _addJsonOptionsMatch: SchemaMatches<typeof addJsonOptionsSchema, AddJsonOptions> = true;
-void _addJsonOptionsMatch;
 
 const addAoaOptionsSchema = s.object({ origin: origin() });
 const _addAoaOptionsMatch: SchemaMatches<typeof addAoaOptionsSchema, AddAoaOptions> = true;
-void _addAoaOptionsMatch;
 
 const freezeOptionsSchema = s.object({
   state: s.literal("frozen").optional(),
@@ -172,7 +168,6 @@ const freezeOptionsSchema = s.object({
   rows: s.number({ integer: true, min: 0, max: MAX_ROW - 1 }).optional()
 });
 const _freezeOptionsMatch: SchemaMatches<typeof freezeOptionsSchema, FreezePanesOptions> = true;
-void _freezeOptionsMatch;
 
 const splitOptionsSchema = s.object({
   state: s.literal("split").optional(),
@@ -180,7 +175,6 @@ const splitOptionsSchema = s.object({
   y: s.number({ finite: true, min: 0 }).optional()
 });
 const _splitOptionsMatch: SchemaMatches<typeof splitOptionsSchema, SplitPanesOptions> = true;
-void _splitOptionsMatch;
 
 /** The sheet's name. */
 export function getName(ws: WorksheetData): string {

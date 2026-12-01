@@ -215,20 +215,32 @@ Document.addFloatingImage(doc, redPixelPng, {
 // 6. Multiple inline images in a single paragraph
 // ---------------------------------------------------------------------------
 Document.addHeading(doc, "6. Multiple inline images in one paragraph", 2);
-const imgInfo1 = (() =>
-  Document.addImage(doc, redPixelPng, {
+// Document.addImage appends a paragraph per image; take both back off and
+// place the two drawings side by side in a single paragraph instead.
+const inlineImages = [redPixelPng, yellowPixelPng].map(data =>
+  Document.addImage(doc, data, {
     type: "png",
     width: Units.cmToEmu(1),
     height: Units.cmToEmu(1)
-  }))();
-const imgInfo2 = (() =>
-  Document.addImage(doc, yellowPixelPng, {
-    type: "png",
-    width: Units.cmToEmu(1),
-    height: Units.cmToEmu(1)
-  }))();
-void imgInfo1;
-void imgInfo2;
+  })
+);
+Document.removeContent(doc, Document.getContentCount(doc) - 1);
+Document.removeContent(doc, Document.getContentCount(doc) - 1);
+Document.addParagraph(
+  doc,
+  Build.paragraph([
+    {
+      content: inlineImages.map((image, index) => ({
+        type: "image" as const,
+        rId: image.rId,
+        width: Units.cmToEmu(1),
+        height: Units.cmToEmu(1),
+        drawingId: image.drawingId,
+        name: `Inline${index + 1}`
+      }))
+    }
+  ])
+);
 
 // ---------------------------------------------------------------------------
 // 7. Image inside a table cell

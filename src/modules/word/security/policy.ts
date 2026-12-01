@@ -171,7 +171,6 @@ const policySchema = w.record({
   allowExternalTargets: flag()
 });
 const _policyMatch: SchemaMatches<typeof policySchema, DocxSecurityPolicy> = true;
-void _policyMatch;
 
 // In the order the refusal of an unknown key lists them.
 const POLICY_KEYS: ReadonlySet<string> = new Set([

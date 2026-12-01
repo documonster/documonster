@@ -70,7 +70,6 @@ export interface MapOptions {
 
 const mapOptionsSchema = w.record(walkOptionsShape);
 const _mapOptionsMatch: SchemaMatches<typeof mapOptionsSchema, MapOptions> = true;
-void _mapOptionsMatch;
 
 // =============================================================================
 // Public API

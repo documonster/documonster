@@ -744,7 +744,6 @@ const signatureOptionsSchema = s.object(
 );
 const _signatureOptionsMatch: SchemaMatches<typeof signatureOptionsSchema, PdfSignatureOptions> =
   true;
-void _signatureOptionsMatch;
 
 const pageOptionsSchema = s.object(
   {
@@ -760,7 +759,6 @@ const pageOptionsSchema = s.object(
   { expected: "an options object" }
 );
 const _pageOptionsMatch: SchemaMatches<typeof pageOptionsSchema, PageOptions> = true;
-void _pageOptionsMatch;
 
 /** Page options: `width` and `height`, each finite and `> 0` when given. */
 export function checkPageOptions(where: string, options: PageOptions | undefined): void {
@@ -781,7 +779,6 @@ const _builderOptionsMatch: SchemaMatches<
   typeof builderOptionsSchema,
   { -readonly [K in keyof PdfDocumentBuilderOptions]: PdfDocumentBuilderOptions[K] }
 > = true;
-void _builderOptionsMatch;
 
 const tocOptionsSchema = s.object(
   {
@@ -795,7 +792,6 @@ const tocOptionsSchema = s.object(
   { expected: "an options object" }
 );
 const _tocOptionsMatch: SchemaMatches<typeof tocOptionsSchema, TocOptions> = true;
-void _tocOptionsMatch;
 
 /** Certificate and key bytes, and the optional signer strings. */
 export function checkSignatureOptions(where: string, options: PdfSignatureOptions): void {

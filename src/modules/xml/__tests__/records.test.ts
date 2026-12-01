@@ -1005,7 +1005,9 @@ describe("Xml.readRecords — holding one record, and sources", () => {
     const reading = Xml.readRecords(quiet, {
       tags: ["T"],
       signal: controller.signal,
-      onRecord: () => void calls++
+      onRecord: () => {
+        calls++;
+      }
     }).catch(e => e);
     await new Promise(resolve => setTimeout(resolve, 20));
     expect(calls).toBe(1);
@@ -1135,7 +1137,9 @@ describe("Xml.readRecords — holding one record, and sources", () => {
       Xml.readRecords(encoder.encode("<R><T/></R>"), {
         tags: ["T"],
         signal: records.signal,
-        onRecord: () => void calls++
+        onRecord: () => {
+          calls++;
+        }
       })
     ).rejects.toBeInstanceOf(AbortError);
     expect(calls).toBe(0);
@@ -1298,7 +1302,9 @@ describe("Xml.readRecords — holding one record, and sources", () => {
           controller.abort();
           return false;
         },
-        onRecord: () => void calls++
+        onRecord: () => {
+          calls++;
+        }
       })
     ).rejects.toBeInstanceOf(AbortError);
     expect(calls).toBe(0);

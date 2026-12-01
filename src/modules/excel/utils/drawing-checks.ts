@@ -316,7 +316,6 @@ const shapeOptionsSchema = s.object({
   name: s.string().optional()
 });
 const _shapeOptionsMatch: SchemaMatches<typeof shapeOptionsSchema, AddShapeOptions> = true;
-void _shapeOptionsMatch;
 
 /**
  * Check a shape's options: a geometry from the DrawingML preset vocabulary, hex colours, a line width the format can

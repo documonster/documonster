@@ -640,7 +640,6 @@ const generateOptionsSchema = s.object(
   { expected: "an options object" }
 );
 const _generateOptionsMatch: SchemaMatches<typeof generateOptionsSchema, CsvGenerateOptions> = true;
-void _generateOptionsMatch;
 
 /** The type a column definition names: itself, or the `type` of a `{ type }` object. */
 function columnType(def: unknown): unknown {
