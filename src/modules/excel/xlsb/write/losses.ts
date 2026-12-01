@@ -31,7 +31,7 @@
  * to report it. `writeStyles` now applies it at font index 0.
  */
 import type { WorkbookModel } from "@excel/core/workbook.browser";
-import { findKeptSheetSettings } from "@excel/utils/sheet-settings-checks";
+import { addCountedLoss, addKeptSheetSettingLosses } from "@excel/utils/write-losses";
 import { filterCriteriaRecords } from "@excel/xlsb/filter-criteria";
 import type { CellLike } from "@excel/xlsb/write/types";
 
@@ -148,7 +148,7 @@ export function worksheetLosses(worksheet: unknown): readonly string[] {
   const sheet = worksheet as SheetLike;
   const losses: string[] = [];
   for (const feature of SHEET_FEATURES) {
-    add(losses, feature.name, Number(feature.of(sheet) ?? 0));
+    addCountedLoss(losses, feature.name, Number(feature.of(sheet) ?? 0));
   }
   // Page-setup fields outside the subset whose `BrtPageSetup` layout the corpus establishes. Compared
   // against the value the writer produces anyway, so a default-constructed `pageSetup` is silent.
@@ -158,11 +158,7 @@ export function worksheetLosses(worksheet: unknown): readonly string[] {
       losses.push(`page setup ${field}`);
     }
   }
-  // A setting a reader kept as read because it is outside the format's vocabulary: BIFF12 stores these as codes and
-  // numbers, so there is no record to put the text in.
-  for (const { path, value } of findKeptSheetSettings(worksheet as object)) {
-    losses.push(`${path} ${JSON.stringify(value)}, kept as read from a file`);
-  }
+  addKeptSheetSettingLosses(losses, worksheet as object);
   return losses;
 }
 
@@ -172,16 +168,10 @@ export function workbookLosses(model: WorkbookModel): readonly string[] {
   const book = model as unknown as Record<string, unknown>;
   // One `BrtBookView` is written, so a *second* workbook view has nowhere to go. The first one's
   // geometry, tab ratio, active sheet and visibility are all expressed.
-  add(
+  addCountedLoss(
     losses,
     "additional workbook view",
     Math.max(0, ((book.views as readonly unknown[] | undefined)?.length ?? 0) - 1)
   );
   return losses;
-}
-
-function add(losses: string[], name: string, count: number): void {
-  if (count > 0) {
-    losses.push(count === 1 ? name : `${name} (${count})`);
-  }
 }

@@ -314,6 +314,11 @@ export interface PageSetup {
   fitToWidth: number;
   fitToHeight: number;
   scale: number;
+  /**
+   * How many copies to print (`copies` in XLSX, `iCopies` in XLS and XLSB, `NumberofCopies` in SpreadsheetML).
+   * Absent means one, the schema's default.
+   */
+  copies?: number;
   pageOrder: PageSetupOrder;
   blackAndWhite: boolean;
   draft: boolean;
@@ -1174,6 +1179,11 @@ export interface Cfvo {
 
 export interface ConditionalFormattingBaseRule {
   priority?: number;
+  /**
+   * Stop evaluating rules of lower priority for a cell this rule applies to (`stopIfTrue` in XLSX, `fStopIfTrue` in
+   * XLSB and in an `.xls` `CFEx`). Absent means `false`.
+   */
+  stopIfTrue?: boolean;
   style?: Partial<Style>;
 }
 

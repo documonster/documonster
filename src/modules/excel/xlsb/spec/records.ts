@@ -443,6 +443,14 @@ const UNSCOPED_RECORDS: readonly BiffRecordSpec[] = [
   { id: 0x0216, name: "BrtBookProtection" },
   { id: 0x02a5, name: "BrtBookProtectionIso" },
   { id: 0x0165, name: "BrtSupSelf" },
+  // The other supporting links and what follows them (MS-XLSB 2.4.784, 2.4.781, 2.4.783, 2.4.780, 2.4.700). Named here
+  // so the workbook reader recognises them: without an entry it never saw one, every `BrtExternSheet` entry resolved
+  // against `BrtSupSelf`, and a reference into another workbook was read as one into this workbook.
+  { id: 0x0163, name: "BrtSupBookSrc" },
+  { id: 0x0166, name: "BrtSupSame" },
+  { id: 0x0167, name: "BrtSupTabs" },
+  { id: 0x0169, name: "BrtPlaceholderName" },
+  { id: 0x029b, name: "BrtSupAddin" },
   {
     id: 0x016a,
     name: "BrtExternSheet",

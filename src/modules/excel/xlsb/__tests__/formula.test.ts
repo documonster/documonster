@@ -579,7 +579,7 @@ describe("a formula the encoder refuses", () => {
     // two silent losses reported as one.
     const source = Workbook.create();
     const sheet = Workbook.addWorksheet(source, "S1");
-    Cell.setValue(sheet, "A1", { formula: "NoSuchNameAnywhere+1", result: 1 });
+    Cell.setValue(sheet, "A1", { formula: "'[Book2.xlsx]Sheet1'!A1+1", result: 1 });
     Cell.setStyle(sheet, "A1", { numFmt: "0.00%", font: { bold: true } });
 
     const reopened = Workbook.create();
@@ -595,7 +595,7 @@ describe("a formula the encoder refuses", () => {
   it("still reports the cell and the reason", async () => {
     const source = Workbook.create();
     Cell.setValue(Workbook.addWorksheet(source, "S1"), "A1", {
-      formula: "NoSuchNameAnywhere+1",
+      formula: "'[Book2.xlsx]Sheet1'!A1+1",
       result: 1
     });
     await expect(Workbook.toBuffer(source, { format: "xlsb" })).rejects.toThrow(/S1!A1: formula/);

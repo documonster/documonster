@@ -140,7 +140,7 @@ async function describeFile(
   modified: Date
 ): Promise<string> {
   const head = await readHead(resolved, HEAD_SAMPLE_BYTES);
-  const kind = await detectKind(resolved, head);
+  const kind = await legacyWorkbookKind(resolved, await detectKind(resolved, head), size, config);
 
   const lines = [
     `# File: ${displayPath}`,
@@ -170,6 +170,35 @@ async function describeFile(
 }
 
 /**
+ * Recognise an Excel 97–2003 workbook, which the magic bytes alone cannot.
+ *
+ * What Excel opens as `.xls` is three different things: BIFF8 in a CFB container (which an encrypted OOXML
+ * document also is), an HTML table export and an Excel 2003 XML spreadsheet (both plain text). So the
+ * candidate is confirmed by reading it — the reader detects all three from the content — rather than taken
+ * from the name. A CFB is always tried; a text file only under a `.xls` name, since an arbitrary HTML page
+ * also reads as a table and calling it a workbook would mislead.
+ */
+async function legacyWorkbookKind(
+  resolved: string,
+  kind: FileKind,
+  size: number,
+  config: ServerConfig
+): Promise<FileKind> {
+  const candidate =
+    kind === "cfb" || (kind !== "excel" && path.extname(resolved).toLowerCase() === ".xls");
+  if (!candidate || size > config.maxFileSize) {
+    return kind;
+  }
+  try {
+    const wb = await Workbook.readFile(resolved);
+    return Workbook.listWorksheets(wb).length > 0 ? "excel" : kind;
+  } catch {
+    // Encrypted, a .doc/.ppt, or not a workbook at all: the detected kind stands.
+    return kind;
+  }
+}
+
+/**
  * Warn when the extension claims a format the bytes contradict.
  *
  * This is the payoff for checking magic bytes first. A `.xlsx` that is really a
@@ -195,6 +224,9 @@ const CLAIMED_BY_EXTENSION: Readonly<Record<string, FileKind>> = {
   // Also a ZIP, and also a workbook — the difference is that its parts are BIFF12 records rather than
   // XML, which the reader detects from the package rather than from this name.
   ".xlsb": "excel",
+  // A BIFF8 compound file, an HTML table export or an Excel 2003 XML spreadsheet; all three are
+  // confirmed by reading them (`legacyWorkbookKind`), so the claim is checked against the content.
+  ".xls": "excel",
   ".docx": "word",
   ".docm": "word",
   ".dotx": "word",
@@ -239,9 +271,9 @@ async function describeKind(
       ];
     case "cfb":
       return [
-        "This is a CFB/OLE2 container. That means either a legacy binary Office file (.doc/.xls,",
-        "which this toolkit does not read) or a password-encrypted OOXML document (which it does,",
-        "given the password). Ask the user which, rather than guessing."
+        "This is a CFB/OLE2 container that did not open as a workbook. That means a legacy .doc or",
+        ".ppt (which this toolkit does not read), or a password-encrypted .xls or OOXML document",
+        "(which it does, given the password). Ask the user which, rather than guessing."
       ];
     default:
       return [];

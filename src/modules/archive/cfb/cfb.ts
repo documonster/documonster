@@ -11,15 +11,12 @@
  *   - https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-cfb
  */
 
-import { CFB_SIGNATURE, isCfb } from "@archive/cfb/signature";
-import { ArchiveError } from "@archive/core/errors";
+import { CfbError, ENDOFCHAIN, FREESECT, readCfbDirectory } from "@archive/cfb/directory";
+import { isCfb } from "@archive/cfb/signature";
 
 export { isCfb };
 
-/** A compound file that is malformed, or a stream past the size a read allows. */
-export class CfbError extends ArchiveError {
-  override name = "CfbError";
-}
+export { CfbError };
 
 /** Options for {@link readCfb}. */
 export interface CfbReadOptions {
@@ -35,6 +32,9 @@ export interface CfbReadOptions {
    */
   readonly views?: boolean;
 }
+
+/** `CfbReadOptions.maxStreamSize`'s default: 256 MiB. */
+const DEFAULT_MAX_STREAM_SIZE = 256 * 1024 * 1024;
 
 /** A stream entry extracted from/written to a CFB file. */
 export interface CfbEntry {
@@ -53,9 +53,6 @@ export interface CfbEntry {
   readonly path?: readonly string[];
 }
 
-/** Special sector values. */
-const ENDOFCHAIN = 0xfffffffe;
-const FREESECT = 0xffffffff;
 const _FATSECT = 0xfffffffd;
 
 /**
@@ -67,93 +64,16 @@ const _FATSECT = 0xfffffffd;
  * @returns Array of named stream entries.
  */
 export function readCfb(buffer: Uint8Array, options: CfbReadOptions = {}): CfbEntry[] {
-  if (buffer.length < 512) {
-    throw new CfbError("CFB: file too small");
-  }
-
-  // Verify signature
-  for (let i = 0; i < 8; i++) {
-    if (buffer[i] !== CFB_SIGNATURE[i]) {
-      throw new CfbError("CFB: invalid signature");
-    }
-  }
-
-  const view = new DataView(buffer.buffer, buffer.byteOffset, buffer.byteLength);
-
-  // Header fields
-  const majorVersion = view.getUint16(26, true);
-  const sectorSize = majorVersion === 4 ? 4096 : 512;
+  const {
+    sectorSize,
+    miniStreamCutoff,
+    firstMiniFatSector,
+    miniFatSectorCount,
+    fat,
+    entries: dirEntries
+  } = readCfbDirectory(buffer, options.maxStreamSize ?? DEFAULT_MAX_STREAM_SIZE);
   const miniSectorSize = 64;
-  const miniStreamCutoff = view.getUint32(56, true); // usually 4096
-
-  const fatSectorCount = view.getUint32(44, true);
-  const firstDirectorySector = view.getUint32(48, true);
-  const firstMiniFatSector = view.getUint32(60, true);
-  const miniFatSectorCount = view.getUint32(64, true);
-  const firstDifatSector = view.getUint32(68, true);
-  const difatSectorCount = view.getUint32(72, true);
-
-  // Helper: sector offset in file
   const sectorOffset = (sector: number) => (sector + 1) * sectorSize;
-
-  // The header's counts bound the walk below, but are not trusted to: an 11 KB file claiming two hundred million
-  // DIFAT sectors in a chain that named itself ran for seconds and two gigabytes before failing with `Invalid array
-  // length`. What is read is held to what the file holds instead — a DIFAT chain that comes back to a sector it has
-  // been through is a loop, and a file of N sectors has at most N FAT sectors — so a count that is merely wrong,
-  // over tables that are whole, still reads.
-  const fileSectors = Math.max(0, Math.floor(buffer.length / sectorSize) - 1);
-
-  // Read DIFAT: first 109 entries in header, then chained
-  const difat: number[] = [];
-  for (let i = 0; i < 109 && difat.length < fatSectorCount; i++) {
-    const val = view.getUint32(76 + i * 4, true);
-    if (val !== FREESECT && val !== ENDOFCHAIN) {
-      difat.push(val);
-    }
-  }
-  // Follow DIFAT chain
-  const difatVisited = new Uint8Array(fileSectors);
-  let difatSector = firstDifatSector;
-  for (
-    let i = 0;
-    i < difatSectorCount && difatSector !== ENDOFCHAIN && difat.length < fatSectorCount;
-    i++
-  ) {
-    const off = sectorOffset(difatSector);
-    if (off + sectorSize > buffer.length) {
-      throw new CfbError(`CFB: DIFAT sector ${difatSector} lies outside the file`);
-    }
-    if (difatVisited[difatSector] === 1) {
-      throw new CfbError(`CFB: the DIFAT chain comes back to sector ${difatSector}`);
-    }
-    difatVisited[difatSector] = 1;
-    const entriesPerSector = sectorSize / 4 - 1; // last 4 bytes = next DIFAT sector
-    for (let j = 0; j < entriesPerSector && difat.length < fatSectorCount; j++) {
-      const val = view.getUint32(off + j * 4, true);
-      if (val !== FREESECT && val !== ENDOFCHAIN) {
-        difat.push(val);
-      }
-    }
-    difatSector = view.getUint32(off + entriesPerSector * 4, true);
-  }
-  if (difat.length > fileSectors) {
-    throw new CfbError(
-      `CFB: the DIFAT lists ${difat.length} FAT sectors; the file holds ${fileSectors}`
-    );
-  }
-
-  // Build FAT (sector allocation table). Every FAT sector must lie inside the file, so the table is never longer
-  // than the file can index — a header claiming more FAT sectors than exist is malformed, not a reason to allocate.
-  const fat: number[] = [];
-  for (const fatSec of difat) {
-    const off = sectorOffset(fatSec);
-    if (off + sectorSize > buffer.length) {
-      throw new CfbError(`CFB: FAT sector ${fatSec} lies outside the file`);
-    }
-    for (let i = 0; i < sectorSize / 4; i++) {
-      fat.push(view.getUint32(off + i * 4, true));
-    }
-  }
 
   // Read sector chain. A sector seen twice stops a cycle, and only sectors inside the file are read, so a chain is
   // never longer than the file; `maxStreamSize` bounds it below that. `limit` is how much of it the caller keeps:
@@ -162,7 +82,7 @@ export function readCfb(buffer: Uint8Array, options: CfbReadOptions = {}): CfbEn
   // One allocation and one copy per run of consecutive sectors — a stream is usually written in consecutive
   // sectors, so mostly one `set`. The sectors a chain has visited are marked with the chain's number in one array
   // for the whole file, so a file of many small streams pays for the marks once.
-  const MAX_CHAIN_BYTES = options.maxStreamSize ?? 256 * 1024 * 1024;
+  const MAX_CHAIN_BYTES = options.maxStreamSize ?? DEFAULT_MAX_STREAM_SIZE;
   const visitedBy = new Uint32Array(fat.length);
   let chain = 0;
   const readChain = (startSector: number, limit = Infinity): Uint8Array => {
@@ -209,41 +129,6 @@ export function readCfb(buffer: Uint8Array, options: CfbReadOptions = {}): CfbEn
     }
     return result;
   };
-
-  // Read directory entries
-  const dirData = readChain(firstDirectorySector);
-  const dirView = new DataView(dirData.buffer, dirData.byteOffset, dirData.byteLength);
-  const dirEntrySize = 128;
-  const numDirEntries = Math.floor(dirData.length / dirEntrySize);
-
-  interface DirEntry {
-    name: string;
-    type: number; // 0=unknown, 1=storage, 2=stream, 5=root
-    startSector: number;
-    size: number;
-  }
-
-  const dirEntries: DirEntry[] = [];
-  for (let i = 0; i < numDirEntries; i++) {
-    const off = i * dirEntrySize;
-    const nameSize = dirView.getUint16(off + 64, true); // bytes (including null terminator)
-    const type = dirView.getUint8(off + 66);
-    const startSector = dirView.getUint32(off + 116, true);
-    const size =
-      majorVersion === 4
-        ? Number(dirView.getBigUint64(off + 120, true))
-        : dirView.getUint32(off + 120, true);
-
-    // Decode UTF-16LE name (nameSize includes null terminator). The name field is 64 bytes: a larger size read on into
-    // the entry's other fields, and past the last entry out of the directory (a bare `RangeError`).
-    let name = "";
-    const nameLen = Math.min(Math.max(0, nameSize - 2), 62); // exclude null terminator
-    for (let j = 0; j < nameLen; j += 2) {
-      name += String.fromCharCode(dirView.getUint16(off + j, true));
-    }
-
-    dirEntries.push({ name, type, startSector, size });
-  }
 
   // Build mini-FAT if needed
   const miniFat: number[] = [];

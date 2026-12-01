@@ -14,9 +14,10 @@
 
 import { extractAll } from "@archive/unzip/extract";
 import { Cell, ConditionalFormatting, DefinedNames, Workbook, Worksheet } from "@excel";
-import { iterateInterpretableRecords } from "@excel/xlsb/binary";
+import { encodeBiffRecords, iterateInterpretableRecords } from "@excel/xlsb/binary";
 import { decodePtg, encodePtg, type PtgContext } from "@excel/xlsb/formula/ptg";
-import { recordSpec } from "@excel/xlsb/spec/records";
+import { readWorkbookPart } from "@excel/xlsb/read/parts";
+import { recordSpec, requireRecordSpec } from "@excel/xlsb/spec/records";
 import { parse } from "@formula/syntax/parser";
 import { printAst } from "@formula/syntax/print";
 import { tokenize } from "@formula/syntax/tokenizer";
@@ -371,5 +372,74 @@ describe("the bytes a template is written with", () => {
       "BrtBeginCFRule"
     );
     expect(absolute[0]).toContain("25 00 00 00 00 01 00 00 00 00 00 01 00");
+  });
+});
+
+describe("references into another workbook", () => {
+  const external: PtgContext = {
+    sheetNames: ["Own"],
+    externSheets: [
+      { first: 0, last: 0 },
+      { first: 0, last: 0, supportingLink: 1 },
+      { first: 1, last: 1, supportingLink: 1 }
+    ],
+    supportingLinks: [
+      { kind: "self" },
+      { kind: "external", ordinal: 1, sheetNames: ["Sheet1", "My Sheet"] }
+    ]
+  };
+  const text = (tokens: Uint8Array): string => {
+    const decoded = decodePtg(tokens, external, "t");
+    if ("sharedRow" in decoded) {
+      throw new Error("decoded as PtgExp");
+    }
+    return printAst(decoded);
+  };
+
+  it("prints a PtgRef3d through an external link as Excel shows it", () => {
+    expect(text(token(0x3a, [1, 2], [0, 4], [0, 2]))).toBe("[1]Sheet1!$A$1");
+    expect(text(token(0x3b, [2, 2], [0, 4], [1, 4], [0, 2], [1, 2]))).toBe(
+      "'[1]My Sheet'!$A$1:$B$2"
+    );
+    // This workbook's own sheets are unaffected.
+    expect(text(token(0x3a, [0, 2], [0, 4], [0, 2]))).toBe("Own!$A$1");
+  });
+
+  it("refuses by name a link whose sheets the file does not name", () => {
+    expect(() =>
+      decodePtg(
+        token(0x3a, [0, 2], [0, 4], [0, 2]),
+        {
+          externSheets: [{ first: 0, last: 0, supportingLink: 0 }],
+          supportingLinks: [{ kind: "external" }]
+        },
+        "t"
+      )
+    ).toThrow(/another workbook/);
+  });
+
+  it("reads the link's ordinal and sheet names from BrtSupBookSrc and BrtSupTabs", () => {
+    const wide = (text: string) => token(0, [text.length, 4]).subarray(1);
+    const utf16 = (text: string) => Uint8Array.from([...text].flatMap(ch => [ch.charCodeAt(0), 0]));
+    const str = (text: string) => new Uint8Array([...wide(text), ...utf16(text)]);
+    const bytes = encodeBiffRecords([
+      { id: requireRecordSpec("BrtSupSelf").id },
+      { id: requireRecordSpec("BrtSupBookSrc").id, payload: str("rId1") },
+      {
+        id: requireRecordSpec("BrtSupTabs").id,
+        payload: new Uint8Array([...token(0, [2, 4]).subarray(1), ...str("Data"), ...str("More")])
+      },
+      {
+        id: requireRecordSpec("BrtExternSheet").id,
+        payload: Uint8Array.from([
+          ...token(0, [2, 4]).subarray(1),
+          ...token(0, [0, 4], [0, 4], [0, 4]).subarray(1),
+          ...token(0, [1, 4], [1, 4], [1, 4]).subarray(1)
+        ])
+      }
+    ]);
+    const { formulaContext } = readWorkbookPart(bytes, "xl/workbook.bin");
+    const decoded = decodePtg(token(0x3a, [1, 2], [1, 4], [1, 2]), formulaContext, "t");
+    expect("sharedRow" in decoded ? undefined : printAst(decoded)).toBe("[1]More!$B$2");
   });
 });

@@ -1,6 +1,8 @@
+import { Archive } from "@archive";
 import { ExcelUnsupportedFeatureError } from "@excel/errors";
 import { Workbook, Worksheet } from "@excel/index";
 import { Encryptor } from "@excel/utils/encryptor";
+import { legacyPasswordHash } from "@excel/utils/legacy-password";
 import { buildSheetProtection, verifySheetPassword } from "@excel/utils/sheet-protection";
 import { scheduleMacrotask } from "@utils/yield";
 import { describe, expect, it, vi } from "vitest";
@@ -119,5 +121,59 @@ describe("the protection password hash", () => {
       vi.restoreAllMocks();
     }
     expect(turns).toBeGreaterThan(5);
+  });
+});
+
+describe("legacy password verifier", () => {
+  it("hashes a password longer than 15 characters whole, as Excel does", () => {
+    // Read from the `.xls` Excel for Mac saved: the sheet protected with this password carries `CDA3`, and only the
+    // whole password unlocks it.
+    expect(legacyPasswordHash("abcdefghijklmnopqrst")).toBe("CDA3");
+    expect(legacyPasswordHash("abcdefghijklmno")).toBe("C6BC");
+    expect(legacyPasswordHash("x".repeat(255))).toBeDefined();
+    expect(legacyPasswordHash("x".repeat(256))).toBeUndefined();
+    // A character outside ASCII hashes by the typing machine's code page: no one verifier opens it everywhere.
+    expect(legacyPasswordHash("pässwörd")).toBeUndefined();
+  });
+
+  it("compares a stored verifier as a number, whatever its case or padding", async () => {
+    const hash = legacyPasswordHash("s3cret")!;
+    for (const stored of [hash, hash.toLowerCase(), `0${hash}`.slice(-4)]) {
+      expect(await verifySheetPassword({ legacyPasswordHash: stored }, "s3cret"), stored).toBe(
+        true
+      );
+      expect(await verifySheetPassword({ legacyPasswordHash: stored }, "other"), stored).toBe(
+        false
+      );
+    }
+    // A short stored form (`1A`) is the number it spells, not text to match: the computed verifier always has its high
+    // bit set, so it matches no password rather than failing to parse.
+    expect(await verifySheetPassword({ legacyPasswordHash: "1A" }, "s3cret")).toBe(false);
+    expect(await verifySheetPassword({ legacyPasswordHash: "not hex" }, "s3cret")).toBe(false);
+
+    const wb = Workbook.create();
+    Workbook.addWorksheet(wb, "S");
+    wb.protection = { lockStructure: true, workbookPassword: hash.toLowerCase() } as never;
+    expect(await Workbook.verifyPassword(wb, "s3cret")).toBe(true);
+    expect(await Workbook.verifyPassword(wb, "other")).toBe(false);
+  });
+
+  it("is kept in the model, and written to XLSX only where there is no modern hash", async () => {
+    const wb = Workbook.create();
+    const hashed = Workbook.addWorksheet(wb, "Hashed");
+    await Worksheet.protect(hashed, "pw", { spinCount: 1 });
+    expect(hashed.sheetProtection?.legacyPasswordHash).toBe(legacyPasswordHash("pw"));
+    await Workbook.protect(wb, { password: "pw", spinCount: 1 });
+    expect(wb.protection?.workbookPassword).toBe(legacyPasswordHash("pw"));
+    const legacyOnly = Workbook.addWorksheet(wb, "Legacy");
+    legacyOnly.sheetProtection = { sheet: true, legacyPasswordHash: "CC1A" } as never;
+
+    const files = await Archive.unpackZip(await Workbook.toBuffer(wb));
+    const text = (path: string) => new TextDecoder().decode(files.get(path)!.data);
+    expect(text("xl/workbook.xml")).not.toContain("workbookPassword=");
+    expect(text("xl/workbook.xml")).toContain("workbookHashValue=");
+    expect(text("xl/worksheets/sheet1.xml")).not.toMatch(/ password=/);
+    expect(text("xl/worksheets/sheet1.xml")).toContain("hashValue=");
+    expect(text("xl/worksheets/sheet2.xml")).toContain('password="CC1A"');
   });
 });

@@ -84,7 +84,12 @@ describe("references to a table renamed by sanitisation", () => {
       expect(Table.list(sheet).map(table => Table.getName(table))).toEqual(["_T2"]);
       expect(Cell.getFormula(sheet, "F1")).toBe("SUM(_T2[x])");
       const again = Workbook.create();
-      await Workbook.read(again, await Workbook.toBuffer(reread, { format }));
+      // The patched XLSB loses the defined name `Total` on read, which a write would report and refuse; the formulas
+      // are what this is about.
+      await Workbook.read(
+        again,
+        await Workbook.toBuffer(reread, { format, unsupported: "ignore" })
+      );
       expect(Cell.getFormula(Workbook.getWorksheet(again, "S")!, "F1")).toBe("SUM(_T2[x])");
     }
   );

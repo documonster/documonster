@@ -64,12 +64,15 @@ export interface XlsxReadOptions {
    *
    * The distinction matters beyond wording: a limit that *fails* is a way to decline hostile input, while one that
    * truncates is a way to lose data quietly. This is the first, and there is no option for the second.
+   *
+   * Applied by every reader: XLSX, XLSB, and each kind of `.xls` (BIFF8, HTML and SpreadsheetML).
    */
   maxRows?: number;
   /**
    * Refuse a worksheet with more columns than this, by throwing `ExcelLimitExceededError`.
    *
-   * A guard, exactly as {@link maxRows} is — and its description was wrong in the same way.
+   * A guard, exactly as {@link maxRows} is — and its description was wrong in the same way. Applied by every reader,
+   * as `maxRows` is.
    */
   maxCols?: number;
   /**
@@ -84,6 +87,12 @@ export interface XlsxReadOptions {
    * 2 GiB, and the package may hold 10,000 parts; set them lower when reading
    * untrusted uploads, or `Infinity` to lift one. Every part is also checked against
    * its recorded CRC-32 unless `checkCrc32` is `false`.
+   *
+   * XLSB is a ZIP package too, and is held to the same limits. A BIFF8 `.xls` is an OLE compound file: its streams are
+   * held to them as parts are — `maxEntrySize` per stream, `maxTotalUncompressedSize` for all of them, `maxEntries`
+   * for their number — and `checkCrc32` does not apply, since a compound file records no checksums. An HTML or
+   * SpreadsheetML `.xls` is a single text file with no container, so none of these apply to it; `maxRows` and
+   * `maxCols` still do.
    */
   zip?: XlsxZipReadLimits;
   /**
@@ -91,7 +100,8 @@ export interface XlsxReadOptions {
    * compound file), or `Workbook.toBuffer(wb, { password })` wrote. The same option Word's `Document.read` takes. Without
    * it such a workbook is an `ExcelEncryptedError`; with a wrong one an `ExcelDecryptionError` (`reason:
    * "password"`). The decrypted package is bounded by `zip.maxTotalUncompressedSize`. An encrypted XLSX or XLSB is
-   * detected as an unencrypted one is; ignored for an unencrypted workbook.
+   * detected as an unencrypted one is; ignored for an unencrypted workbook. A `.xls` with a password to open (RC4 or
+   * RC4 CryptoAPI) takes it too, and without one is tried with Excel's default password before it is refused.
    */
   password?: string;
 }

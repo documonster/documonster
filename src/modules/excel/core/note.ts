@@ -90,3 +90,12 @@ export function noteFromModel(model: NoteModel): NoteData {
       : note;
   return { note: payload, author: model.author };
 }
+
+/**
+ * A note read from a file, in the form loading a {@link NoteModel} gives it: a single plain run is held as its text,
+ * anything else as its full configuration with the default box. A reader building a workbook through the cell API
+ * stores this, so its workbook is the one `Workbook.setModel` of the same notes would have made.
+ */
+export function noteAsRead(note: string | NoteConfig, author?: string): NoteData {
+  return noteFromModel(noteModel(noteCreate(note, author)));
+}

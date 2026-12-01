@@ -1,0 +1,15 @@
+<?xml version="1.0"?>
+<?mso-application progid="Excel.Sheet"?>
+<Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet" xmlns:x="urn:schemas-microsoft-com:office:excel" xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet">
+ <Worksheet ss:Name="A"><Table><Row><Cell><Data ss:Type="String">a</Data></Cell></Row></Table></Worksheet>
+ <Worksheet ss:Name="B"><Table><Row><Cell><Data ss:Type="String">a</Data></Cell></Row></Table>
+  <WorksheetOptions xmlns="urn:schemas-microsoft-com:office:excel"><PageSetup><Layout x:Orientation="Landscape"/></PageSetup></WorksheetOptions></Worksheet>
+ <Worksheet ss:Name="C"><Table><Row><Cell><Data ss:Type="String">a</Data></Cell></Row></Table>
+  <WorksheetOptions xmlns="urn:schemas-microsoft-com:office:excel">
+   <PageSetup><Layout x:Orientation="Portrait" x:CenterHorizontal="1" x:CenterVertical="1" x:StartPageNumber="3"/><Header x:Margin="0.2" x:Data="&amp;LLeft&amp;RRight"/><Footer x:Margin="0.25" x:Data="Page &amp;P of &amp;N"/><PageMargins x:Bottom="0.9" x:Left="0.6" x:Right="0.65" x:Top="0.8"/></PageSetup>
+   <FitToPage/>
+   <Print><FitWidth>2</FitWidth><FitHeight>3</FitHeight><ValidPrinterInfo/><PaperSizeIndex>5</PaperSizeIndex><Scale>85</Scale><HorizontalResolution>600</HorizontalResolution><VerticalResolution>300</VerticalResolution><Gridlines/><RowColHeadings/><BlackAndWhite/><DraftQuality/><LeftToRight/><CommentsLayout>SheetEnd</CommentsLayout><PrintErrors>Dash</PrintErrors><NumberofCopies>2</NumberofCopies></Print>
+  </WorksheetOptions></Worksheet>
+ <Worksheet ss:Name="D"><Table><Row><Cell><Data ss:Type="String">a</Data></Cell></Row></Table>
+  <WorksheetOptions xmlns="urn:schemas-microsoft-com:office:excel"><Print><Scale>70</Scale><CommentsLayout>InPlace</CommentsLayout><PrintErrors>NA</PrintErrors></Print></WorksheetOptions></Worksheet>
+</Workbook>

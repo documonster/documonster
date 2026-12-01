@@ -36,6 +36,7 @@ import {
   rowSetStyle,
   rowValues
 } from "@excel/core/row";
+import { settleHyperlinks, spliceRowHyperlinks } from "@excel/core/sheet-hyperlinks";
 import { invalidateSharedCellStyle } from "@excel/core/style-sharing";
 import {
   autoFitRow,
@@ -45,7 +46,10 @@ import {
   getRowCount,
   insertRow,
   insertRows,
-  spliceRows
+  mergeRangeWithoutStyle,
+  planRowCellSpliceMerges,
+  spliceRows,
+  unmergeRange
 } from "@excel/core/worksheet";
 import {
   addRow,
@@ -334,10 +338,16 @@ export function splice(
  * Within row `row`, remove `count` cells starting at column `start` (1-based) and insert `inserts` in their place,
  * as `Array.prototype.splice` does: the cells to the right move left or right, each taking its value, style and
  * note with it, and an inserted cell starts unstyled. Other rows are not touched, and nothing that refers to the
- * moved cells (a formula, a defined name, a merge) is rewritten — for an edit references follow, use
- * `Column.splice`.
+ * moved cells (a formula, a defined name) is rewritten — for an edit references follow, use `Column.splice`.
  *
- * This is exceljs's `row.splice(start, count, ...values)`.
+ * Merges are treated as Excel's "insert/delete cells, shift right/left" treats them: a merge confined to this row
+ * and lying wholly within the cells that shift moves with them, one wholly within the removed cells is removed,
+ * and one left of `start` is untouched. A merge the edit would tear — one spanning other rows that the removed or
+ * shifted cells reach, or one the splice point cuts — is refused before anything changes.
+ *
+ * This is exceljs's `row.splice(start, count, ...values)`, which left merges where they were.
+ *
+ * @throws {ExcelMergeConflictError} when the edit would tear a merge.
  */
 export function spliceCells(
   ws: WorksheetData | StreamWorksheet,
@@ -351,7 +361,44 @@ export function spliceCells(
   checkNumber(where, "count", count, { min: 0, integer: true });
   inserts.forEach((value, i) => checkCellValue(value, { where, field: `inserts[${i}]` }));
   checkRowSpliceFits(ws, where, row, start, count, inserts.length);
-  rowSplice(editRowCells(ws, where, row), start, count, ...(inserts as CellValue[]));
+  // The handle and the row number checked, creating nothing, before the merges are read.
+  editRow(ws, where, row, false);
+  const writer = asStreamWorksheet(ws);
+  const sheet = ws as WorksheetData;
+  const plan = planRowCellSpliceMerges(
+    writer ? writer._mergeList() : Object.values(sheet._merges),
+    where,
+    row,
+    start,
+    count,
+    inserts.length
+  );
+  // The merges the edit reaches are released before their cells move, and the moved ones put back where they went.
+  for (const range of [...plan.removed, ...plan.moved]) {
+    if (writer) {
+      writer._unmerge(range);
+    } else {
+      unmergeRange(sheet, range);
+    }
+  }
+  const cells = editRowCells(ws, where, row);
+  if (writer === undefined) {
+    // The sheet's links within the row move with their cells — before the cells, so an inserted value bringing a link
+    // of its own puts it at its final place.
+    spliceRowHyperlinks(sheet, row, start, count, inserts.length);
+  }
+  rowSplice(cells, start, count, ...(inserts as CellValue[]));
+  for (const range of plan.moved) {
+    const moved = { ...range, left: range.left + plan.shift, right: range.right + plan.shift };
+    if (writer) {
+      writer._merge(moved, true);
+    } else {
+      mergeRangeWithoutStyle(sheet, moved);
+    }
+  }
+  if (writer === undefined) {
+    settleHyperlinks(sheet);
+  }
 }
 
 /**
@@ -696,10 +743,11 @@ export function setValues(
 ): void {
   checkRowValues("Row.setValues", values);
   checkBase("Row.setValues", options);
-  rowSetValues(
-    editRowCells(ws, "Row.setValues", row),
-    (options && Array.isArray(values) ? numberedValues(values, options.base) : values) as RowValues
-  );
+  const laid = (
+    options && Array.isArray(values) ? numberedValues(values, options.base) : values
+  ) as RowValues;
+  asStreamWorksheet(ws)?._checkRowValueLinks("values", row, laid);
+  rowSetValues(editRowCells(ws, "Row.setValues", row), laid);
 }
 
 /** A values `base` is `0` or `1`; anything else re-indexed the array to nowhere — a write cleared the row. */

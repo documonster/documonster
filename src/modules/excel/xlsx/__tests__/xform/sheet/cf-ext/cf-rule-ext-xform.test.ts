@@ -51,6 +51,8 @@ const expectations = [
     preparedModel: {
       type: "dataBar",
       x14Id: "x14-id",
+      minLength: 0,
+      maxLength: 100,
       cfvo: [
         { type: "num", value: 5 },
         { type: "num", value: 20 }

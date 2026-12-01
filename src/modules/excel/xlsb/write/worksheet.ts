@@ -248,9 +248,18 @@ export interface WriteWorksheetPartOptions {
   readonly hyperlinks?: readonly {
     readonly row: number;
     readonly column: number;
+    /** The bottom-right cell of a link over a range; a single cell when absent. */
+    readonly lastRow?: number;
+    readonly lastColumn?: number;
     readonly relationshipId: string;
     /** Set for a link within the workbook, which carries its destination here and has no relationship. */
     readonly location?: string;
+    /** The place inside an external destination, written in the location field beside the relationship id. */
+    readonly externalLocation?: string;
+    /** The link's screen tip. */
+    readonly tooltip?: string;
+    /** The display string a sheet-level link records. */
+    readonly display?: string;
   }[];
   /**
    * Relationship id of the VML holding the comment boxes.
@@ -634,9 +643,7 @@ export function worksheetEpilogueRecords(
   // After the data validations and before the print options, as `WORKSHEET` has it and as
   // `poi-hyperlink.xlsb` and `poi-testVarious.xlsb` both put it.
   //
-  // One record per cell. Excel writes one per *range*, and the model holds one destination per cell, so
-  // recovering the author's ranges would mean inventing a grouping it does not record — a run of
-  // identical single-cell links displays identically.
+  // One record per link: a cell a value's link names, or the range a sheet-level link covers.
   for (const link of hyperlinks) {
     records.push(
       record(
@@ -644,9 +651,9 @@ export function worksheetEpilogueRecords(
         concatUint8Arrays([
           encodeRange({
             firstRow: link.row,
-            lastRow: link.row,
+            lastRow: link.lastRow ?? link.row,
             firstColumn: link.column,
-            lastColumn: link.column
+            lastColumn: link.lastColumn ?? link.column
           }),
           encodeNullableWideString(link.relationshipId),
           // **Location is the destination for a link inside the workbook, and it used to be written empty.**
@@ -657,11 +664,11 @@ export function worksheetEpilogueRecords(
           // produced a link that navigated nowhere — the reason it went unnoticed is that both corpus files happen to
           // hold only external links, so "empty in both corpus files" was a true observation about a biased sample.
           //
-          // Tooltip and display stay empty: the display text is the cell's own value, and the model carries no
-          // tooltip for a hyperlink.
-          encodeWideString(link.location ?? ""),
-          encodeWideString(""),
-          encodeWideString("")
+          // Display is empty for a link a text cell carries — its text is the display — and what a sheet-level link
+          // records otherwise. The screen tip used to be written empty, so a tip did not survive XLSB.
+          encodeWideString(link.location ?? link.externalLocation ?? ""),
+          encodeWideString(link.tooltip ?? ""),
+          encodeWideString(link.display ?? "")
         ])
       )
     );

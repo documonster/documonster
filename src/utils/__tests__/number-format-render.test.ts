@@ -245,6 +245,21 @@ describe("renderNumberFormat", () => {
       expect(render("yyyy-mm-dd", 1)).toBe("1900-01-01");
       expect(render("dddd", 0, { date1904: true })).toBe("Friday");
     });
+
+    // Read from Excel for Mac: the 1904 system shows a negative serial as its magnitude with a minus
+    // sign, the 1900 system shows hashes.
+    it("signs a negative serial in the 1904 system and hashes it in the 1900 one", () => {
+      const d1904 = { date1904: true };
+      expect(render("h:mm", -0.5, d1904)).toBe("-12:00");
+      expect(render("h:mm", -1.25, d1904)).toBe("-6:00");
+      expect(render("[h]:mm", -1.25, d1904)).toBe("-30:00");
+      expect(render("mm:ss", -0.5, d1904)).toBe("-00:00");
+      expect(render("yyyy-mm-dd", -1.25, d1904)).toBe("-1904-01-02");
+      expect(render("yyyy-mm-dd h:mm", -0.5, d1904)).toBe("-1904-01-01 12:00");
+      expect(render("h:mm", -0.5)).toBe("########");
+      expect(render("[h]:mm", -1.25)).toBe("########");
+      expect(render("yyyy-mm-dd", -1.25)).toBe("########");
+    });
   });
 
   describe("sections", () => {

@@ -42,7 +42,9 @@ import {
   cellType,
   cellUnmerge,
   cellShownView,
-  checkCellValue
+  cellStoredValue,
+  checkCellValue,
+  ownValue
 } from "@excel/core/cell";
 import type { ColumnData, ColumnModel, ColumnDefn, ColumnView } from "@excel/core/column";
 import { columnDefn, columnToModel } from "@excel/core/column";
@@ -58,8 +60,10 @@ import type {
   LegacyControlModel
 } from "@excel/core/form-control";
 import { formCheckboxCreate, markCheckboxRemoved } from "@excel/core/form-control";
+import type { SheetHyperlink } from "@excel/core/hyperlink";
 import type { WorksheetImage, ImageModel, ImageModelInput } from "@excel/core/image";
 import { applyImageModel, imageClone, imageCreate, imageModel } from "@excel/core/image";
+import { addToMergeIndex, mergeOverlaps, removeFromMergeIndex } from "@excel/core/merge-index";
 import type { OpaqueRelationship } from "@excel/core/opaque-part";
 import {
   isPivotChartSource,
@@ -72,14 +76,14 @@ import { makePivotTable } from "@excel/core/pivot-table";
 import type { RangeData, RangeInput } from "@excel/core/range";
 import { rangeCreate, rangeExpand, rangeIntersects, rangeRange } from "@excel/core/range";
 import type { RowData, RowModel } from "@excel/core/row";
+import { rowCellCount, rowDimensions, rowFindCell, rowGetModel, rowHidden } from "@excel/core/row";
 import {
-  rowCellCount,
-  rowDimensions,
-  rowFindCell,
-  rowGetModel,
-  rowHidden,
-  rowValues
-} from "@excel/core/row";
+  copyRowHyperlinks,
+  dropRowsHyperlinks,
+  rowOnlyHyperlinks,
+  settleHyperlinks,
+  sheetHyperlinksModel
+} from "@excel/core/sheet-hyperlinks";
 import type { AddSparklineGroupOptions, SparklineGroup } from "@excel/core/sparkline";
 import { buildSparklineGroup } from "@excel/core/sparkline";
 // Chart runtime is imported directly (static). The chart modules depend only
@@ -183,6 +187,7 @@ import { getCellDisplayText } from "@excel/utils/cell-format";
 import type { DecodedRange } from "@excel/utils/col-cache";
 import { colCache } from "@excel/utils/col-cache";
 import { copyStyle } from "@excel/utils/copy-style";
+import { DeferredList } from "@excel/utils/deferred-list";
 import type { ExcelDisplayLocale } from "@excel/utils/display-locale";
 import { isExternalImage } from "@excel/utils/drawing-utils";
 import { applyMergeBorders, collectMergeBorders } from "@excel/utils/merge-borders";
@@ -246,6 +251,12 @@ export interface WorksheetModel {
   retainedComments?: readonly unknown[];
   /** Hyperlinks a *streamed* sheet kept, with the relationship ids its part already names — see `retainedComments`. */
   retainedHyperlinks?: readonly unknown[];
+  /**
+   * The links the sheet holds beside its values: over a range, or over a cell whose value is not text or a formula.
+   * A link over a text or formula cell is carried by that cell's value instead — see `core/hyperlink.ts`. Absent when
+   * there are none.
+   */
+  hyperlinks?: SheetHyperlink[];
   id: number;
   name: string;
   dataValidations: DataValidationModel;
@@ -583,6 +594,7 @@ function withLineEdit(
   const wb = getSheetWorkbook(ws);
   if (count === inserted || !wb) {
     apply();
+    settleHyperlinks(ws);
     return;
   }
   const edit: LineEdit = {
@@ -592,7 +604,9 @@ function withLineEdit(
     deleted: count - overwritten,
     inserted: inserted - overwritten
   };
-  withReferenceEdit(wb, edit, apply, { overwritten });
+  withReferenceEdit(wb, edit, apply);
+  // The sheet's links followed their cells; one that came to overlap another is split — see `settleHyperlinks`.
+  settleHyperlinks(ws);
 }
 
 function _spliceColumnCells(
@@ -760,7 +774,15 @@ export function duplicateRow(
     }
   }
 
+  // The links within the source row, which the copies get as they get its values and single-row merges.
+  // Overwritten rows lose theirs first, as they lose their values.
+  const srcLinks = rowOnlyHyperlinks(ws, rowNum);
+  if (!insert) {
+    dropRowsHyperlinks(ws, rowNum + 1, rowNum + count);
+  }
+
   spliceRows(ws, rowNum + 1, insert ? 0 : count, ...inserts);
+  copyRowHyperlinks(ws, rowNum, count, srcLinks);
 
   // now copy styles...
   for (let i = 0; i < count; i++) {
@@ -929,12 +951,22 @@ function _spliceRowCells(
   _spliceMerges(ws, "row", start, count, nInserts);
 }
 
+/**
+ * The row's stored values, for a copy or a move whose links the sheet moves itself (`rewriteSheetHyperlinks`,
+ * `copyRowHyperlinks`) — so a value does not bring the link a reader sees on it a second time.
+ */
 function rowValuesForStructuralCopy(row: RowData): CellValue[] {
-  const values = rowValues(row);
+  const values: CellValue[] = [];
   row.cells.forEach(cell => {
-    if (cell?._formulaGhostOwner !== undefined) {
-      values[cellCol(cell)] = null;
+    if (cell === undefined || cellType(cell) === Enums.ValueType.Null) {
+      return;
     }
+    // A merged cell holds nothing of its own — reading it answers with its master's value — so a copy of it is empty,
+    // as in Excel; copying the answer repeated the master's value, and any link it carries, across the copy.
+    values[cellCol(cell)] =
+      cell._formulaGhostOwner !== undefined || cellType(cell) === Enums.ValueType.Merge
+        ? null
+        : ownValue(cellStoredValue(cell));
   });
   return values;
 }
@@ -954,12 +986,10 @@ function _mergeCellsInternal(
   dimensions: RangeData,
   ignoreStyle?: boolean
 ): void {
-  // check cells aren't already merged
-  Object.values(ws._merges).forEach((merge: RangeData) => {
-    if (rangeIntersects(merge, dimensions)) {
-      throw new ExcelMergeConflictError();
-    }
-  });
+  // check cells aren't already merged — through a row-band index, so n merges cost n lookups rather than n² checks
+  if (mergeOverlaps(ws._merges, dimensions, rangeIntersects)) {
+    throw new ExcelMergeConflictError();
+  }
 
   const { top, left, bottom, right } = dimensions;
 
@@ -989,6 +1019,7 @@ function _mergeCellsInternal(
 
   // index merge
   ws._merges[master.address] = dimensions;
+  addToMergeIndex(ws._merges, master.address, dimensions);
 }
 
 function _unMergeMaster(ws: WorksheetData, master: CellData): void {
@@ -1001,7 +1032,71 @@ function _unMergeMaster(ws: WorksheetData, master: CellData): void {
       }
     }
     delete ws._merges[master.address];
+    removeFromMergeIndex(ws._merges, master.address, merge);
   }
+}
+
+/** What a cell splice of one row does to the merges it reaches: see {@link planRowCellSpliceMerges}. */
+export interface RowCellSpliceMerges {
+  /** Merges lying entirely within the removed cells: they go with them. */
+  readonly removed: RangeData[];
+  /** Merges confined to the row and lying entirely within the cells that shift: they move with them. */
+  readonly moved: RangeData[];
+  /** How far the moved merges move. */
+  readonly shift: number;
+}
+
+/**
+ * Decide what a cell splice of row `row` (`count` cells removed at column `start`, `inserted` put in their place) does
+ * to the merges it reaches, before anything changes — as Excel's "insert/delete cells, shift left/right" does. A
+ * merge confined to the row and lying wholly within the removed cells is removed; one wholly within the cells that
+ * shift moves with them; one left of `start` is untouched. Any other merge the edit reaches — one spanning other
+ * rows, or one the splice point or the end of the removed cells cuts — would be torn, and the edit is refused with
+ * {@link ExcelMergeConflictError}, as Excel refuses it.
+ */
+export function planRowCellSpliceMerges(
+  merges: Iterable<RangeData>,
+  where: string,
+  row: number,
+  start: number,
+  count: number,
+  inserted: number
+): RowCellSpliceMerges {
+  const shift = inserted - count;
+  const plan = { removed: [] as RangeData[], moved: [] as RangeData[], shift };
+  if (count === 0 && inserted === 0) {
+    return plan;
+  }
+  const removedEnd = start + count - 1;
+  // An overwriting splice (as many inserted as removed) moves nothing: it reaches only the cells it replaces.
+  const reachEnd = shift === 0 ? removedEnd : Infinity;
+  for (const merge of merges) {
+    if (merge.top > row || merge.bottom < row || merge.right < start || merge.left > reachEnd) {
+      continue;
+    }
+    const oneRow = merge.top === row && merge.bottom === row;
+    if (oneRow && merge.left >= start && merge.right <= removedEnd) {
+      plan.removed.push(merge);
+    } else if (oneRow && shift !== 0 && merge.left > removedEnd) {
+      plan.moved.push(merge);
+    } else {
+      throw new ExcelMergeConflictError(
+        `${where}: the cells it would remove or shift on row ${row} cut across the merged range ` +
+          `${encodeCol(merge.left)}${merge.top}:${encodeCol(merge.right)}${merge.bottom}; unmerge it first`
+      );
+    }
+  }
+  return plan;
+}
+
+/** Unmerge the merge `range` (one of the sheet's own), leaving its cells as they are. */
+export function unmergeRange(ws: WorksheetData, range: RangeData): void {
+  _unMergeMaster(ws, getCell(ws, range.top, range.left));
+}
+
+/** Merge `range`, leaving every cell's own style as it is — for a range already checked. */
+export function mergeRangeWithoutStyle(ws: WorksheetData, range: RangeData): void {
+  _mergeCellsInternal(ws, range, true);
 }
 
 function _spliceMerges(
@@ -1011,76 +1106,52 @@ function _spliceMerges(
   count: number,
   nInserts: number
 ): void {
-  const nExpand = nInserts - count;
-  if (nExpand === 0 && count === 0) {
-    return;
-  }
-  const nKeep = start + count;
+  // A splice that removes and inserts nothing still rebuilds the merges' cell references below: the caller released
+  // them all before moving cells, and returning early here left every merge without its merged cells.
   const isRow = axis === "row";
+  const deleteEnd = start + count - 1;
 
   const newMerges: Record<string, RangeData> = {};
 
+  // A splice is its deletion followed by its insertion at the same place, and a merge is carried through both in
+  // turn. Folding the two into one net shift moved a merge below the splice as if nothing had been removed and
+  // stretched one spanning it, so an overwriting splice (`Row.duplicate`) left merges overlapping.
   for (const merge of Object.values(ws._merges)) {
-    const { top, left, bottom, right } = merge;
-    // For row axis: lo=top, hi=bottom. For col axis: lo=left, hi=right.
-    const lo = isRow ? top : left;
-    const hi = isRow ? bottom : right;
+    let lo = isRow ? merge.top : merge.left;
+    let hi = isRow ? merge.bottom : merge.right;
 
-    if (nExpand <= 0 && count > 0) {
-      // Deleting rows/columns
-      const deleteEnd = nKeep - 1;
+    if (count > 0) {
       if (lo > deleteEnd) {
-        // Entirely after deleted range — shift
-        const newRange = isRow
-          ? rangeCreate(top + nExpand, left, bottom + nExpand, right)
-          : rangeCreate(top, left + nExpand, bottom, right + nExpand);
-        newMerges[colCache.encodeAddress(newRange.top, newRange.left)] = newRange;
-      } else if (hi < start) {
-        // Entirely before deleted range — unchanged
-        newMerges[colCache.encodeAddress(top, left)] = merge;
-      } else if (lo >= start && hi <= deleteEnd) {
-        // Entirely within deleted range — remove
-      } else {
-        // Spans splice boundary — shrink
-        let newTop = top;
-        let newLeft = left;
-        let newBottom = bottom;
-        let newRight = right;
-        if (isRow) {
-          newTop = top < start ? top : start;
-          newBottom = Math.max(newTop, bottom + nExpand);
-        } else {
-          newLeft = left < start ? left : start;
-          newRight = Math.max(newLeft, right + nExpand);
+        lo -= count;
+        hi -= count;
+      } else if (hi >= start) {
+        if (lo >= start && hi <= deleteEnd) {
+          // Entirely within the deleted lines.
+          continue;
         }
-        const newRange = rangeCreate(newTop, newLeft, newBottom, newRight);
-        if (newTop === newBottom && newLeft === newRight) {
-          // Degenerate 1x1 merge — remove instead of keeping
-        } else {
-          newMerges[colCache.encodeAddress(newRange.top, newRange.left)] = newRange;
-        }
-      }
-    } else {
-      // Inserting rows/columns: shift items at/after nKeep
-      if (lo >= nKeep) {
-        // Entirely at or after splice — shift
-        const newRange = isRow
-          ? rangeCreate(top + nExpand, left, bottom + nExpand, right)
-          : rangeCreate(top, left + nExpand, bottom, right + nExpand);
-        newMerges[colCache.encodeAddress(newRange.top, newRange.left)] = newRange;
-      } else if (hi < nKeep) {
-        // Entirely before splice — unchanged
-        newMerges[colCache.encodeAddress(top, left)] = merge;
-      } else {
-        // Spans splice boundary — stretch
-        if (isRow) {
-          merge.bottom = bottom + nExpand;
-        } else {
-          merge.right = right + nExpand;
-        }
-        newMerges[colCache.encodeAddress(top, left)] = merge;
+        // Spans a boundary of the deleted lines: it keeps the lines that remain.
+        hi = hi > deleteEnd ? hi - count : start - 1;
+        lo = Math.min(lo, start);
       }
     }
+    if (nInserts > 0) {
+      if (lo >= start) {
+        lo += nInserts;
+        hi += nInserts;
+      } else if (hi >= start) {
+        // The insertion lands inside the merge, which stretches over it.
+        hi += nInserts;
+      }
+    }
+
+    const newRange = isRow
+      ? rangeCreate(lo, merge.left, hi, merge.right)
+      : rangeCreate(merge.top, lo, merge.bottom, hi);
+    if (newRange.top === newRange.bottom && newRange.left === newRange.right) {
+      // Degenerate 1x1 merge — remove instead of keeping
+      continue;
+    }
+    newMerges[colCache.encodeAddress(newRange.top, newRange.left)] = newRange;
   }
 
   ws._merges = newMerges;
@@ -3012,7 +3083,6 @@ export function addJSON(
   }
 
   let rowNum = startRow;
-
   // Write header row
   if (!o.skipHeader) {
     headers.forEach((h, colIdx) => {
@@ -3239,6 +3309,19 @@ export function getMergedRegions(ws: WorksheetData): ReadonlyArray<{
  * apply a changed copy with `Worksheet.setModel`.
  */
 export function getSheetModel(ws: WorksheetData): WorksheetModel {
+  return buildSheetModel(ws, false);
+}
+
+/**
+ * {@link getSheetModel} with its `rows` a {@link DeferredList}: each row's model is built as the list is walked and
+ * dropped after it, so walking the model never holds every row's at once. For hashing a large sheet — see
+ * `getWorkbookModelForHash`; nothing else may take it, as `rows` is not the array its type says.
+ */
+export function getSheetModelDeferringRows(ws: WorksheetData): WorksheetModel {
+  return buildSheetModel(ws, true);
+}
+
+function buildSheetModel(ws: WorksheetData, deferRows: boolean): WorksheetModel {
   checkWorksheet(ws);
   const model: WorksheetModel = {
     id: ws.id,
@@ -3263,6 +3346,7 @@ export function getSheetModel(ws: WorksheetData): WorksheetModel {
     retainedComments: ws._retainedComments,
     // Hyperlinks a streamed sheet retained, for the same reason — see `hyperlinksFromModel`.
     retainedHyperlinks: ws._retainedHyperlinks,
+    hyperlinks: sheetHyperlinksModel(ws),
     // Carried so the writer can put the same records back — see `styledBlankRanges` above.
     styledBlankRanges: getStyledBlankRanges(ws),
     dataValidations: ws.dataValidations.model,
@@ -3326,18 +3410,33 @@ export function getSheetModel(ws: WorksheetData): WorksheetModel {
 
   // ==========================================================
   // Rows
-  const rows: RowModel[] = (model.rows = []);
-  const dimensions: RangeData = (model.dimensions = rangeCreate());
+  const dimensions: RangeData = rangeCreate();
   // **`_rows` may be gone.** A streaming worksheet releases it at `commit()` — the rows have been serialised and
   // handed to the ZIP, which is the property that writer exists for — and the workbook-level pass still needs the
   // rest of the model afterwards. So an absent row store means "no rows to describe", not a broken worksheet.
-  (ws._rows ?? []).forEach(row => {
-    const rowModel = row && rowGetModel(row);
-    if (rowModel) {
+  const rowModels = function* (): Generator<RowModel> {
+    for (const row of ws._rows ?? []) {
+      const rowModel = row && rowGetModel(row);
+      if (rowModel) {
+        yield rowModel;
+      }
+    }
+  };
+  if (deferRows) {
+    // The dimensions are a pass of their own, each row's model dropped as soon as it has been measured.
+    for (const rowModel of rowModels()) {
+      rangeExpand(dimensions, rowModel.number, rowModel.min, rowModel.number, rowModel.max);
+    }
+    model.rows = new DeferredList(rowModels) as unknown as RowModel[];
+  } else {
+    const rows: RowModel[] = [];
+    for (const rowModel of rowModels()) {
       rangeExpand(dimensions, rowModel.number, rowModel.min, rowModel.number, rowModel.max);
       rows.push(rowModel);
     }
-  });
+    model.rows = rows;
+  }
+  model.dimensions = dimensions;
 
   // ==========================================================
   // Merges

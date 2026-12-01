@@ -1,4 +1,5 @@
 import { Encryptor } from "@excel/utils/encryptor";
+import { legacyPasswordHash } from "@excel/utils/legacy-password";
 import { uint8ArrayToBase64 } from "@utils/utils";
 
 // =============================================================================
@@ -17,6 +18,8 @@ export interface WorkbookProtectionHash {
   hashValue?: string;
   saltValue?: string;
   spinCount?: number;
+  /** The legacy 16-bit verifier (`workbookPassword`), the only form a `.xls` carries — see `legacyPasswordHash`. */
+  workbookPassword?: string;
 }
 
 /**
@@ -58,6 +61,10 @@ export async function buildWorkbookProtection(
       protection.saltValue,
       protection.spinCount
     );
+    const legacy = legacyPasswordHash(password);
+    if (legacy !== undefined) {
+      protection.workbookPassword = legacy;
+    }
   }
 
   return protection;

@@ -4,6 +4,7 @@ import { createDataValidations } from "@excel/core/data-validations";
 import { formCheckboxFromModel } from "@excel/core/form-control";
 import { imageCreate } from "@excel/core/image";
 import { rowCreate } from "@excel/core/row";
+import { setSheetHyperlinksModel } from "@excel/core/sheet-hyperlinks";
 /**
  * Applying a worksheet model — the load half of `getSheetModel` / `setSheetModel`.
  *
@@ -46,6 +47,8 @@ export function setSheetModel(ws: WorksheetData, value: WorksheetModel): void {
   assignSheetName(ws, value.name);
   ws.state = value.state;
   ws._columns = columnFromModel(ws, value.cols ?? []);
+  // The model is the sheet's links too: its cells' `{ text, hyperlink }` models give the sheet theirs as they load.
+  ws._hyperlinks = undefined;
   _parseRows(ws, value);
   // Before the merges and tables, which give cells objects: one inside a rectangle is a styled blank of the model's.
   setStyledBlankRanges(
@@ -56,6 +59,8 @@ export function setSheetModel(ws: WorksheetData, value: WorksheetModel): void {
   markStoredSpills(ws);
 
   _parseMergeCells(ws, value);
+  // After the cells, whose own links win over a model link at the same cell.
+  setSheetHyperlinksModel(ws, value.hyperlinks);
   ws.dataValidations = createDataValidations(value.dataValidations, ws);
   ws.properties = value.properties;
   ws.pageSetup = value.pageSetup;

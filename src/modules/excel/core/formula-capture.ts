@@ -15,7 +15,7 @@
  */
 
 import type { CellData } from "@excel/core/cell";
-import { cellFormula, cellGetValue, cellResult, cellType } from "@excel/core/cell";
+import { cellGetValue, cellStoredType } from "@excel/core/cell";
 import { definedNamesGetAllEntries } from "@excel/core/defined-names";
 import { Enums } from "@excel/core/enums";
 import type { WorkbookData } from "@excel/core/workbook-core";
@@ -182,7 +182,8 @@ function buildCellSnapshot(
   date1904: boolean,
   functions: RegisteredFunctions | undefined
 ): CellSnapshot | null {
-  const type = cellType(cell);
+  // The stored type: a linked formula is a formula cell to the engine like any other — its link is the sheet's.
+  const type = cellStoredType(cell);
 
   // Skip truly empty cells
   if (type === Enums.ValueType.Null) {
@@ -223,11 +224,14 @@ function buildFormulaCellSnapshot(
   functions: RegisteredFunctions | undefined
 ): CellSnapshot | null {
   const model = cell._value.model;
-  const formula = cellFormula(cell); // triggers shared formula translation for slaves
+  // The stored value's, which translates a shared formula for a slave — and which a linked formula has too, where the
+  // `{ formula, hyperlink }` box a reader sees does not.
+  const formula = cell._value.formula;
+  const result = cell._value.result;
 
   if (formula == null) {
     // Formula cell with no parseable formula — capture the cached result
-    const cachedResult = convertFormulaResult(cellResult(cell), date1904);
+    const cachedResult = convertFormulaResult(result, date1904);
     return {
       row,
       col,
@@ -248,7 +252,7 @@ function buildFormulaCellSnapshot(
   const evaluated = evaluation?.formula ?? formula;
 
   // Capture the cached result from the XLSX
-  const cachedResult = convertFormulaResult(cellResult(cell), date1904);
+  const cachedResult = convertFormulaResult(result, date1904);
 
   return {
     row,

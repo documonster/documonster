@@ -11,6 +11,7 @@
  * What genuinely differs stays in the variants: `toBuffer` returns a `Buffer` on Node and a
  * `Uint8Array` in a browser, the stream types are each platform's own, and file-path IO is Node-only.
  */
+import { isCfb } from "@archive/cfb/signature";
 import type { EncryptOptions } from "@archive/office-crypto/agile";
 import type { UnrecognizedValue } from "@excel/core/unrecognized-values";
 import { keptSettingsReport } from "@excel/core/unrecognized-values";
@@ -18,13 +19,19 @@ import type { WorkbookData } from "@excel/core/workbook-core";
 import { createOptionsSchema } from "@excel/core/workbook-create-options";
 import type { WorkbookCreateOptions } from "@excel/core/workbook-create-options";
 import type { WorkbookFormat } from "@excel/core/workbook-format";
-import { isArrayBufferLike, xlsbReadOptions } from "@excel/core/workbook-format";
+import {
+  isArrayBufferLike,
+  parseXlsBytes,
+  xlsKind,
+  xlsbReadOptions
+} from "@excel/core/workbook-format";
 import type { XlsxStreamOptions } from "@excel/core/xlsx-stream";
 import { ExcelArgumentError } from "@excel/errors";
 import type {} from "@excel/utils/arguments";
 import { argumentChecks, argumentFailure, checkSchema } from "@excel/utils/arguments";
 import { decryptionOf, openWorkbookPackage } from "@excel/utils/container-errors";
 import type { WorkbookDecryption } from "@excel/utils/container-errors";
+import { SNIFF_PREFIX_BYTES, sniffTextWorkbook } from "@excel/xls/text/detect";
 import type {
   XlsxParseStream,
   XlsxReadOptions,
@@ -47,7 +54,7 @@ export interface WorkbookReadOptions extends XlsxReadOptions {
   /** Force a format instead of detecting one. */
   readonly format?: WorkbookFormat;
   /**
-   * What to do about content the XLSB reader could not recover.
+   * What to do about content the XLSB or `.xls` reader could not recover.
    *
    * `"ignore"` (the default) reads the workbook without it. `"error"` refuses and names what was lost, on
    * the thrown error's `items`. Ignored when reading XLSX.
@@ -84,7 +91,7 @@ export interface WorkbookReadOptions extends XlsxReadOptions {
    */
   readonly blankCells?: "keep" | "collapse";
   /**
-   * What to do with a formula cell's expression when reading XLSB.
+   * What to do with a formula cell's expression when reading XLSB or a BIFF8 `.xls`.
    *
    * A formula cell in XLSB carries two independent things: the value Excel last computed, and the token stream that
    * computed it. The value always decodes. The token stream is the hard part of the format, and the part where this
@@ -96,11 +103,13 @@ export interface WorkbookReadOptions extends XlsxReadOptions {
    * - `"cached"` does not decode expressions at all: every formula cell becomes its cached value. Choose it to pull
    *   numbers out of a large workbook without paying for token decoding, or when Excel's computed value is worth more
    *   to you than an expression reconstructed by this library.
-   * - `"error"` throws `XlsbFormulaDecodeError` on the first expression that fails, naming the sheet and the addresses.
+   * - `"error"` throws `XlsbFormulaDecodeError` (`XlsFormulaDecodeError` for a `.xls`) on the first expression that
+   *   fails, naming the sheet and the addresses.
    *   Choose it when a dropped formula makes the result wrong rather than merely poorer — a pipeline that recalculates
    *   the workbook would otherwise silently inherit a constant where a computation belonged.
    *
-   * Ignored when reading XLSX, where a formula is stored as the text a caller would get back anyway.
+   * Ignored when reading XLSX and the text `.xls` formats, where a formula is stored as the text a caller would get
+   * back anyway.
    */
   readonly formulas?: "preserve" | "cached" | "error";
 }
@@ -120,24 +129,27 @@ export interface WorkbookWriteOptions extends XlsxWriteOptions {
   /** Format to write. Defaults to `"xlsx"`, or to the extension for `writeFile`. */
   readonly format?: WorkbookFormat;
   /**
-   * What to do about content the XLSB writer cannot express.
+   * What to do about content the XLSB or `.xls` writer cannot express.
    *
    * `"error"` (the default) refuses the write and names what would be lost, on the thrown error's
-   * `items`. `"ignore"` writes the workbook without it. Ignored when writing XLSX, which expresses
-   * everything this library models.
+   * `items`. `"ignore"` writes the workbook without it. Every writer, XLSX included, also reports what the read
+   * that produced the workbook dropped — a chart or control a `.xls` reader could not carry, for instance — suffixed
+   * `(dropped when read)`, so a workbook that already lost content is not written as though it were complete.
    */
   readonly unsupported?: "error" | "ignore";
   /**
    * Encrypt the workbook with this password (1 to 255 characters) — Agile Encryption in an OLE compound file, what
    * Excel writes for "Encrypt with Password", for XLSX and XLSB alike; `Workbook.read(bytes, { password })` reads it
-   * back. The same option Word's `Document.toBuffer` takes. The encryption code is loaded only for a write given one, and
+   * back. The same option Word's `Document.toBuffer` takes. A `.xls` is encrypted the way Excel encrypts one — RC4
+   * CryptoAPI, record by record, which takes no {@link encryption} settings. The encryption code is loaded only for a
+   * write given one, and
    * the package is assembled in memory before it is encrypted — `writeStream` and `toStream` included. Not
    * `Workbook.protect`'s password, which only locks the workbook's structure.
    */
   readonly password?: string;
   /**
    * How {@link password} encrypts: key size, hash algorithm, spin count. Default: AES-256, SHA-512 and 100,000
-   * iterations, as Office writes. Only with `password`.
+   * iterations, as Office writes. Only with `password`, and not for a `.xls`, whose encryption has no settings.
    */
   readonly encryption?: EncryptOptions;
 }
@@ -185,6 +197,17 @@ export interface WorkbookReadReport {
    * to know anyway can look here.
    */
   readonly unknownRecords: ReadonlyMap<number, number>;
+  /**
+   * Elements a text `.xls` (an HTML table export or SpreadsheetML 2003) holds that its reader does not interpret,
+   * counted by name — the text formats' counterpart of `unknownRecords`, and likewise not losses. Empty for XLSX,
+   * XLSB and BIFF8 `.xls`.
+   */
+  readonly unknownElements: ReadonlyMap<string, number>;
+  /**
+   * The text encoding a text `.xls` (HTML or SpreadsheetML) was decoded from — `"utf-8"`, `"windows-1252"`, `"gbk"`,
+   * … — as declared or detected. Absent for the binary and ZIP formats, which carry no text encoding.
+   */
+  readonly encoding?: string;
   /**
    * Settings the file states with a value outside what the setting takes, one entry each:
    * `{ sheet: "S", path: "pageSetup.orientation", value: "sideways" }` — the shape the
@@ -241,7 +264,7 @@ function limit(min: number) {
     .optional();
 }
 
-const format = () => s.literal("xlsx", "xlsb").optional();
+const format = () => s.literal("xlsx", "xlsb", "xls").optional();
 const flag = () => s.boolean().optional();
 
 const zipReadLimitsSchema = s.object({
@@ -371,7 +394,7 @@ export function checkIoOptions(
     direction === "stream" ? streamOptionsSchema : writeOptionsSchema,
     options
   );
-  const { password, encryption } = options as WorkbookWriteOptions;
+  const { password, encryption, format } = options as WorkbookWriteOptions;
   if (encryption !== undefined && password === undefined) {
     throw argumentFailure(
       where,
@@ -379,6 +402,10 @@ export function checkIoOptions(
       "set only with options.password",
       encryption
     );
+  }
+  if (encryption !== undefined && format === "xls") {
+    // A `.xls` is encrypted with RC4 CryptoAPI, which has no key size, hash or spin count to choose.
+    throw argumentFailure(where, "options.encryption", 'omitted for format "xls"', encryption);
   }
 }
 
@@ -507,10 +534,11 @@ export async function readWorkbookWithDiagnostics(
   const raw = platform.normalizeBytes(data, options?.base64);
   // An encrypted workbook is decrypted first, so its package's format is the one detected.
   const bytes = raw && (await openWorkbookPackage(raw, workbookDecryption(options)));
-  if (
-    bytes !== undefined &&
-    platform.resolveReadFormat(bytes, options?.format, options?.zip) === "xlsb"
-  ) {
+  const format =
+    bytes === undefined
+      ? undefined
+      : platform.resolveReadFormat(bytes, options?.format, options?.zip);
+  if (bytes !== undefined && format === "xlsb") {
     // Loaded here rather than injected by the caller, and on demand rather than statically. The two
     // platform variants passed in the *same* two functions — they are not platform-specific — and a
     // static import of them in either made the whole binary reader eager for every `Workbook.read`
@@ -522,7 +550,34 @@ export async function readWorkbookWithDiagnostics(
     const parsed = await parseXlsbPackage(bytes, "<buffer>", xlsbReadOptions(options));
     commitXlsbRead(wb, parsed);
     wb.sourceFilePath = undefined;
-    return { workbook: wb, ...parsed.diagnostics, unrecognizedValues: keptSettingsReport(wb) };
+    return {
+      workbook: wb,
+      ...parsed.diagnostics,
+      unknownElements: new Map(),
+      unrecognizedValues: keptSettingsReport(wb)
+    };
+  }
+  if (bytes !== undefined && format === "xls" && xlsKind(bytes) !== undefined) {
+    // All three `.xls` readers parse to a model and commit the same way; a BIFF8 read has the XLSB reader's full
+    // report, a text read its encoding, its losses and the elements it passed over.
+    const { adoptWorkbookContents } = await import("@excel/core/model-load");
+    const parsed = await parseXlsBytes(bytes, "<buffer>", {
+      ...xlsbReadOptions(options),
+      ...(options?.password === undefined ? {} : { password: options.password })
+    });
+    adoptWorkbookContents(wb, parsed.workbook);
+    wb.sourceFilePath = undefined;
+    const report = { workbook: wb, unrecognizedValues: keptSettingsReport(wb) };
+    return parsed.kind === "biff"
+      ? { ...report, ...parsed.diagnostics, unknownElements: new Map() }
+      : {
+          ...report,
+          ...parsed.diagnostics,
+          unreadRecords: new Map(),
+          undecodedFormulas: [],
+          sharedFormulaCells: [],
+          unknownRecords: new Map()
+        };
   }
   const workbook = await platform.read(wb, bytes ?? data, options);
   return {
@@ -538,6 +593,7 @@ export async function readWorkbookWithDiagnostics(
     undecodedFormulas: [],
     sharedFormulaCells: [],
     unknownRecords: new Map(),
+    unknownElements: new Map(),
     unrecognizedValues: keptSettingsReport(workbook)
   };
 }
@@ -572,15 +628,125 @@ export async function readWorkbookStream(
 ): Promise<WorkbookData> {
   checkReadStreamInput("Workbook.readStream", stream);
   checkIoOptions("Workbook.readStream", options, "read");
-  if (options?.format === "xlsb") {
+  if (options?.format === "xlsb" || options?.format === "xls") {
     const { streamToUint8Array } = await import("@stream/core/stream-helpers");
     const bytes = await streamToUint8Array(
       stream as AsyncIterable<Uint8Array> | ReadableStream<Uint8Array> | Iterable<Uint8Array>
     );
     return platform.read(wb, bytes, options);
   }
+  const routed = await routeWorkbookStream(stream);
+  if (routed.whole !== undefined) {
+    return platform.read(wb, routed.whole, options);
+  }
   const { readXlsxStreamInto } = await import("@excel/xlsx/read/stream");
-  return readXlsxStreamInto(wb, stream as never, options);
+  return readXlsxStreamInto(wb, routed.stream as never, options);
+}
+
+/**
+ * A stream read without a `format`, looked at before a reader is chosen: its first bytes (up to the text sniffer's
+ * prefix) are read, and a compound file — a `.xls`, or an encrypted package — or an HTML / SpreadsheetML `.xls` is
+ * collected whole (`whole`), since neither can be read as it arrives. Anything else is handed on as a stream that
+ * replays the bytes looked at, so an XLSX is still read as it streams. A Node-style stream that is not async-iterable
+ * cannot be looked into without consuming it and is handed on as it is.
+ */
+async function routeWorkbookStream(
+  stream: unknown
+): Promise<{ whole: Uint8Array; stream?: undefined } | { whole?: undefined; stream: unknown }> {
+  const [{ isAsyncIterable, isReadableStream }, { readableStreamToAsyncIterable }] =
+    await Promise.all([import("@stream/core/type-guards"), import("@stream/core/stream-helpers")]);
+  const source: AsyncIterable<unknown> | Iterable<unknown> | undefined = isReadableStream(stream)
+    ? readableStreamToAsyncIterable(stream)
+    : isAsyncIterable(stream)
+      ? stream
+      : typeof (stream as Iterable<unknown>)[Symbol.iterator] === "function"
+        ? (stream as Iterable<unknown>)
+        : undefined;
+  if (source === undefined) {
+    return { stream };
+  }
+  const iterator =
+    Symbol.asyncIterator in source
+      ? (source as AsyncIterable<unknown>)[Symbol.asyncIterator]()
+      : (source as Iterable<unknown>)[Symbol.iterator]();
+  const head: unknown[] = [];
+  let headLength = 0;
+  let ended = false;
+  let textChunk = false;
+  while (headLength < SNIFF_PREFIX_BYTES) {
+    const next = await iterator.next();
+    if (next.done) {
+      ended = true;
+      break;
+    }
+    head.push(next.value);
+    if (!(next.value instanceof Uint8Array)) {
+      // Text, or a chunk shape the XLSX reader decides about: not a binary `.xls` prefix to look at.
+      textChunk = true;
+      break;
+    }
+    headLength += next.value.byteLength;
+  }
+  const prefix = textChunk ? undefined : concatChunks(head as Uint8Array[], headLength);
+  if (prefix !== undefined && (isCfb(prefix) || sniffTextWorkbook(prefix) !== undefined)) {
+    const chunks = [prefix];
+    let length = prefix.byteLength;
+    try {
+      while (!ended) {
+        const next = await iterator.next();
+        if (next.done) {
+          ended = true;
+          break;
+        }
+        const chunk = next.value instanceof Uint8Array ? next.value : undefined;
+        if (chunk === undefined) {
+          throw new ExcelArgumentError(
+            "stream",
+            "Workbook.readStream: a .xls stream must yield byte chunks, got a chunk that is not a Uint8Array"
+          );
+        }
+        chunks.push(chunk);
+        length += chunk.byteLength;
+      }
+    } finally {
+      if (!ended) {
+        await iterator.return?.();
+      }
+    }
+    return { whole: concatChunks(chunks, length) };
+  }
+  async function* replay(): AsyncGenerator<unknown> {
+    // Released however the reader stops — finished, failed or abandoned — as a `for await` over the source would be.
+    try {
+      yield* head;
+      while (!ended) {
+        const next = await iterator.next();
+        if (next.done) {
+          ended = true;
+          return;
+        }
+        yield next.value;
+      }
+    } finally {
+      if (!ended) {
+        await iterator.return?.();
+      }
+    }
+  }
+  return { stream: replay() };
+}
+
+function concatChunks(chunks: readonly Uint8Array[], length: number): Uint8Array {
+  if (chunks.length === 1) {
+    return chunks[0]!;
+  }
+  const out = new Uint8Array(length);
+  let offset = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return out;
 }
 
 /** The decryption a buffered read's options ask for, its errors naming the format read. */
@@ -590,6 +756,6 @@ export function workbookDecryption(
 ): WorkbookDecryption {
   return {
     ...decryptionOf(options, source),
-    format: options?.format === "xlsb" ? "XLSB" : "XLSX"
+    format: options?.format === "xlsb" ? "XLSB" : options?.format === "xls" ? "XLS" : "XLSX"
   };
 }

@@ -24,12 +24,19 @@ import type { DefinedNameModel } from "@excel/core/defined-names";
 import { definedNamesModel } from "@excel/core/defined-names";
 import type { OpaqueDrop, OpaquePart } from "@excel/core/opaque-part";
 import type { PivotTable } from "@excel/core/pivot-table";
+import type { RowModel } from "@excel/core/row";
 import { sheetsInTabOrder } from "@excel/core/sheet-order";
-import { restateRenamedTableReferences } from "@excel/core/table-references";
+import {
+  renamedTableKeys,
+  restateRenamedTableReferences,
+  restateRowModel
+} from "@excel/core/table-references";
+import type { DroppedWhenRead } from "@excel/core/unsupported";
 import type { NamedStyleEntry, WorkbookData } from "@excel/core/workbook-core";
 import { checkWorkbook, getWorksheets } from "@excel/core/workbook-core";
 import type { WorksheetModel } from "@excel/core/worksheet";
-import { getSheetModel } from "@excel/core/worksheet";
+import { getSheetModel, getSheetModelDeferringRows } from "@excel/core/worksheet";
+import type { WorksheetData } from "@excel/core/worksheet-core";
 import type {
   CalculationProperties,
   Font,
@@ -38,6 +45,7 @@ import type {
   WorkbookProperties,
   WorkbookView
 } from "@excel/types";
+import type { DeferredList } from "@excel/utils/deferred-list";
 import type { RelationshipModel } from "@excel/xlsx/xform/core/relationship-xform";
 import type { ChartsheetModel } from "@excel/xlsx/xform/sheet/chartsheet-xform";
 
@@ -111,8 +119,13 @@ export interface WorkbookModel {
   defaultStyle?: Partial<Style>;
   /** @internal The Normal style's format preserved from the original file. */
   normalStyle?: Partial<Style>;
-  /** @internal What the read that produced this model could not carry into it — see `WorkbookCore._readLost`. */
+  /**
+   * @internal What the read that produced this model could not carry into it — see `WorkbookCore._readLost`. Exported
+   * by `getWorkbookModel` so a clone keeps it; absent from a hand-built model, which therefore clears it.
+   */
   readLost?: readonly string[];
+  /** @internal What that read dropped, per sheet — see `WorkbookCore._droppedWhenRead`. */
+  droppedWhenRead?: readonly DroppedWhenRead[];
   /** Workbook-level named cell styles (OOXML cellStyles), in definition order. */
   cellStyles?: NamedStyleEntry[];
   /** Differential formats (`<dxfs>`) as read, in index order — see `WorkbookCore._dxfs`. */
@@ -318,9 +331,35 @@ export function getWorkbookModel(wb: WorkbookData): WorkbookModel {
   return model;
 }
 
-function buildWorkbookModel(wb: WorkbookData): WorkbookModel {
+/**
+ * {@link getWorkbookModel} with every sheet's `rows` deferred ({@link getSheetModelDeferringRows}), for
+ * `modelHash`: it hashes to what `getWorkbookModel` hashes to, while a walk holds one row's model at a time rather
+ * than the whole workbook's — which, on a sheet of 65,536 × 20 cells, the XLSB reader paid on top of the workbook it
+ * had just read, to remember what it read. Nothing but the hash may take it: `rows` is not the array its type says.
+ */
+export function getWorkbookModelForHash(wb: WorkbookData): WorkbookModel {
+  checkWorkbook(wb);
+  const model = buildWorkbookModel(wb, getSheetModelDeferringRows);
+  // Restates everything but the deferred rows, which are restated here as each is built.
+  restateRenamedTableReferences(model);
+  const tables = renamedTableKeys(model);
+  if (tables.size > 0) {
+    model.worksheets = model.worksheets.map(sheet => ({
+      ...sheet,
+      rows: (sheet.rows as unknown as DeferredList<RowModel>).map(row =>
+        restateRowModel(row, tables)
+      ) as unknown as RowModel[]
+    }));
+  }
+  return model;
+}
+
+function buildWorkbookModel(
+  wb: WorkbookData,
+  sheetModel: (worksheet: WorksheetData) => WorksheetModel = getSheetModel
+): WorkbookModel {
   // Built once and used for both `worksheets` and `sheets`, which used to call `getSheetModel` on every sheet twice.
-  const worksheetModels = getWorksheets(wb).map(worksheet => getSheetModel(worksheet));
+  const worksheetModels = getWorksheets(wb).map(worksheet => sheetModel(worksheet));
   return {
     creator: wb.creator || "Unknown",
     lastModifiedBy: wb.lastModifiedBy || "Unknown",
@@ -371,6 +410,8 @@ function buildWorkbookModel(wb: WorkbookData): WorkbookModel {
     defaultFont: wb._defaultFont,
     defaultStyle: wb._defaultStyle,
     normalStyle: wb._normalStyle,
+    readLost: wb._readLost,
+    droppedWhenRead: wb._droppedWhenRead,
     cellStyles: wb._cellStyles ? [...wb._cellStyles.values()] : undefined,
     dxfs: wb._dxfs,
     externalLinks: wb.externalLinks,

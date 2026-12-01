@@ -13,6 +13,7 @@
  * self-checking or carries a value that could not be a coincidence — noted per record. Nothing here
  * is a field this library interprets; it is the floor a reader is entitled to assume is present.
  */
+import { formatLegacyPasswordHash, parseLegacyPasswordHash } from "@excel/utils/legacy-password";
 import { encodeWideString, XlsbReader } from "@excel/xlsb/binary";
 import { BinaryWriter, concatUint8Arrays } from "@utils/binary";
 import { base64ToUint8Array, uint8ArrayToBase64 } from "@utils/utils.base";
@@ -170,8 +171,13 @@ export interface WorkbookViewLike {
  * preceding `BrtBookProtectionIso` — see `bookProtectionIso`.
  */
 export function bookProtection(protection: BookProtectionLike): Uint8Array {
+  // `protpwdBook` is 0 when `BrtBookProtectionIso` carries the hash; otherwise the legacy verifier, if any.
   return new BinaryWriter()
-    .writeUint16(0)
+    .writeUint16(
+      bookProtectionIso(protection) === undefined
+        ? (parseLegacyPasswordHash(protection.workbookPassword) ?? 0)
+        : 0
+    )
     .writeUint16(0)
     .writeUint16(bookProtectionFlags(protection))
     .toUint8Array();
@@ -198,10 +204,11 @@ export function readBookProtection(
 ): BookProtectionLike | undefined {
   try {
     const reader = new XlsbReader(payload, 0, part);
-    reader.readUint16(); // protpwdBook
+    const workbookPassword = formatLegacyPasswordHash(reader.readUint16());
     reader.readUint16(); // protpwdRev
     const flags = reader.readUint16();
     const protection = {
+      ...(workbookPassword === undefined ? {} : { workbookPassword }),
       ...((flags & (1 << 0)) !== 0 ? { lockStructure: true } : {}),
       ...((flags & (1 << 1)) !== 0 ? { lockWindows: true } : {}),
       ...((flags & (1 << 2)) !== 0 ? { lockRevision: true } : {})
@@ -224,6 +231,8 @@ export interface BookProtectionLike {
   readonly saltValue?: string;
   readonly algorithmName?: string;
   readonly spinCount?: number;
+  /** The legacy 16-bit verifier (`protpwdBook`), four hex digits as XLSX's `workbookPassword` holds it. */
+  readonly workbookPassword?: string;
 }
 
 /** A window dimension the record can hold, in twips. */
@@ -523,10 +532,14 @@ const PNN_TOP_LEFT = 3;
  */
 export function sheetProtection(protection?: SheetProtectionLike): Uint8Array {
   const writer = new BinaryWriter();
-  // The password *verifier*, and it is 0 here in both cases. Without a password there is nothing to
-  // verify; *with* one, MS-XLSB requires this field to be 0 because the real hash travels in the
-  // preceding `BrtSheetProtectionIso` — see `sheetProtectionIso`.
-  writer.writeUint16(0);
+  // The legacy password verifier. MS-XLSB requires 0 when a `BrtSheetProtectionIso` precedes this record (the real
+  // hash travels there — see `sheetProtectionIso`); otherwise it is the model's legacy verifier, which is all a sheet
+  // read from a `.xls` or an Excel 2003 file holds.
+  writer.writeUint16(
+    sheetProtectionIso(protection) === undefined
+      ? (parseLegacyPasswordHash(protection?.legacyPasswordHash) ?? 0)
+      : 0
+  );
   for (const value of sheetProtectionPermissions(protection)) {
     writer.writeUint32(value);
   }
@@ -770,7 +783,7 @@ export function readSheetProtection(
 ): SheetProtectionLike | undefined {
   try {
     const reader = new XlsbReader(payload, 0, part);
-    reader.readUint16(); // protpwd — a verifier this reader does not attempt to reverse.
+    const legacy = formatLegacyPasswordHash(reader.readUint16());
     if (reader.readUint32() === 0) {
       // `fLocked` is 0, so every field after it is undefined by the specification and MUST be ignored.
       // Returning a protection object here would report an unprotected sheet as configured.
@@ -793,7 +806,8 @@ export function readSheetProtection(
       sort: next(),
       autoFilter: next(),
       pivotTables: next(),
-      selectUnlockedCells: next()
+      selectUnlockedCells: next(),
+      ...(legacy === undefined ? {} : { legacyPasswordHash: legacy })
     };
   } catch {
     return undefined;
@@ -823,6 +837,8 @@ export interface SheetProtectionLike {
   readonly saltValue?: string;
   readonly algorithmName?: string;
   readonly spinCount?: number;
+  /** The legacy 16-bit verifier (`protpwd`), four hex digits as XLSX's `password` holds it. */
+  readonly legacyPasswordHash?: string;
 }
 
 /**

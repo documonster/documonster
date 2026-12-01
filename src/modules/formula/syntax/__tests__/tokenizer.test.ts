@@ -520,6 +520,26 @@ describe("tokenizer — whitespace and intersection", () => {
     // intersection emitted), or at most whitespace is silently dropped.
     expect(toks.some(t => t.type === TokenType.Intersect)).toBe(false);
   });
+
+  it("emits Intersect before a whole-row range, the one reference that starts with a digit", () => {
+    expect(typesOf(tokenize("A:A 3:3"))).toEqual([
+      TokenType.ColRange,
+      TokenType.Intersect,
+      TokenType.RowRange
+    ]);
+    expect(typesOf(tokenize("V80 78:65"))).toEqual([
+      TokenType.CellRef,
+      TokenType.Intersect,
+      TokenType.RowRange
+    ]);
+    expect(typesOf(tokenize("A1 $3:$5"))).toEqual([
+      TokenType.CellRef,
+      TokenType.Intersect,
+      TokenType.RowRange
+    ]);
+    // A number after a reference is still not a reference.
+    expect(tokenize("A1 3").some(t => t.type === TokenType.Intersect)).toBe(false);
+  });
 });
 
 describe("tokenizer — external refs and unknown characters", () => {

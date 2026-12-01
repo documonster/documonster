@@ -60,7 +60,7 @@ import { MANDATORY_FILL_PATTERNS, encodeFill, mandatoryFill, readFill } from "@e
 import { defaultFont, encodeFont, readFont, unmodelledFlagsOf } from "@excel/xlsb/font";
 import { requireRecordSpec, recordSpec } from "@excel/xlsb/spec/records";
 import type { StyleFacets } from "@excel/xlsb/write/types";
-import { defaultNumFormats } from "@excel/xlsx/defaultnumformats";
+import { builtinNumberFormat, builtinNumberFormatId } from "@excel/xlsx/defaultnumformats";
 import { BinaryWriter, concatUint8Arrays } from "@utils/binary";
 import { excelNameKey } from "@utils/name-key";
 
@@ -71,21 +71,6 @@ import { excelNameKey } from "@utils/name-key";
  * would silently redefine `General`.
  */
 const FIRST_CUSTOM_FORMAT_ID = 164;
-
-/**
- * The reserved identifier for a built-in number format code, or `undefined` for a custom one.
- *
- * A built-in format needs no `BrtFmt`: the identifier alone names it. Every format string used to become a
- * custom entry from 164 up, so a plain date cell carried a `BrtFmt` declaring `mm-dd-yy` where Excel writes
- * `iFmt = 14` and nothing else. Both display the same date, and only one of them is what Excel writes.
- *
- * The table is the XLSX module's, because there is one set of reserved identifiers and two readers of it.
- */
-const BUILT_IN_FORMAT_IDS: ReadonlyMap<string, number> = new Map(
-  Object.entries(defaultNumFormats)
-    .filter((entry): entry is [string, { f: string }] => typeof entry[1].f === "string")
-    .map(([id, format]) => [format.f, Number(id)])
-);
 
 /** The built-in date format Excel gives a date cell that asks for no format of its own. */
 export const DEFAULT_DATE_FORMAT = "mm-dd-yy";
@@ -181,14 +166,6 @@ export interface StyleTable {
    * could be parsed and then not resolved to anything.
    */
   readonly fontTable: readonly (Partial<Font> | undefined)[];
-}
-
-/** The built-in format string for an id, or `undefined` when there is none. */
-export function builtinNumberFormat(id: number): string | undefined {
-  const format = defaultNumFormats[id];
-  // The locale-specific entries carry no `f`. Falling back to undefined rather than picking one
-  // is deliberate: guessing a locale would produce a format the file never specified.
-  return format?.f;
 }
 
 /**
@@ -852,7 +829,7 @@ export function writeStyles(
   for (const [index, entry] of custom) {
     // Two cells with the same format string but different fonts are two XFs and one `BrtFmt`.
     // A built-in code resolves to its reserved identifier and contributes no `BrtFmt`.
-    const builtIn = BUILT_IN_FORMAT_IDS.get(entry.numberFormat);
+    const builtIn = builtinNumberFormatId(entry.numberFormat);
     if (builtIn !== undefined) {
       formatIdByIndex.set(index, builtIn);
       continue;
@@ -871,7 +848,7 @@ export function writeStyles(
     if (
       code !== undefined &&
       code !== "General" &&
-      !BUILT_IN_FORMAT_IDS.has(code) &&
+      builtinNumberFormatId(code) === undefined &&
       !idByFormat.has(code)
     ) {
       idByFormat.set(code, FIRST_CUSTOM_FORMAT_ID + idByFormat.size);
@@ -884,7 +861,7 @@ export function writeStyles(
     declare(numFmtCode(dxf.numFmt));
   }
   const formatIdOf = (code: string): number =>
-    code === "General" ? 0 : (BUILT_IN_FORMAT_IDS.get(code) ?? idByFormat.get(code) ?? 0);
+    code === "General" ? 0 : (builtinNumberFormatId(code) ?? idByFormat.get(code) ?? 0);
   const formatIdOfFacets = (facets: InternedFormat | undefined): number =>
     facets?.numberFormat !== undefined
       ? formatIdOf(facets.numberFormat)
@@ -973,7 +950,7 @@ export function writeStyles(
       formatId:
         named.numFmt === undefined
           ? (keptNumFmtId(named) ?? 0)
-          : (BUILT_IN_FORMAT_IDS.get(named.numFmt) ?? idByFormat.get(named.numFmt) ?? 0),
+          : (builtinNumberFormatId(named.numFmt) ?? idByFormat.get(named.numFmt) ?? 0),
       fontIndex: table.fontIndex(named.font),
       fillIndex: table.fillIndex(named.fill),
       borderIndex: table.borderIndex(named.border)

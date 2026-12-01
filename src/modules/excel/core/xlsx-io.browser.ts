@@ -3,7 +3,9 @@ import {
   resolveReadFormat,
   normalizeBytes,
   readXlsbInto,
+  readXlsInto,
   writeBytesToStream,
+  writeXlsBytes,
   writeXlsbBytes,
   writeXlsbToStream
 } from "@excel/core/workbook-format";
@@ -93,6 +95,10 @@ async function packageBytes(
   wb: WorkbookData,
   options: WorkbookWriteOptions | undefined
 ): Promise<Uint8Array> {
+  if (options?.format === "xls") {
+    // A `.xls` is encrypted record by record (RC4 CryptoAPI) by its own writer, not wrapped as a package.
+    return writeXlsBytes(wb, options);
+  }
   const bytes =
     options?.format === "xlsb"
       ? await writeXlsbBytes(wb, options)
@@ -154,6 +160,9 @@ async function readInto(
   // An encrypted workbook is decrypted with `options.password` first, so its package's format is the one detected.
   const bytes = raw && (await openWorkbookPackage(raw, workbookDecryption(options)));
   const format = resolveReadFormat(bytes, options?.format, options?.zip);
+  if (format === "xls" && bytes) {
+    return readXlsInto(wb, bytes, undefined, options);
+  }
   if (format === "xlsb" && bytes) {
     return readXlsbInto(wb, bytes, undefined, options);
   }
@@ -301,8 +310,9 @@ export async function writeStream(
   const { sink, finished } = isWebWritable(stream)
     ? await workbookSink("Workbook.writeStream", stream)
     : nodeSink("Workbook.writeStream", stream);
-  if (options?.password !== undefined) {
-    // An encrypted package is one encrypted stream with its size up front: assembled, encrypted, then written.
+  if (options?.password !== undefined || options?.format === "xls") {
+    // An encrypted package is one encrypted stream with its size up front: assembled, encrypted, then written. A
+    // `.xls` is written whole too: its globals record the offset of every sheet, so they are finished last.
     await writeBytesToStream(sink, await packageBytes(wb, options));
   } else if (options?.format === "xlsb") {
     // Streamed part by part through the same writer the buffered path uses — see the Node twin for why the
@@ -356,8 +366,9 @@ export function toStream(
 ): XlsxReadable {
   checkWorkbook(wb);
   checkIoOptions("Workbook.toStream", options, "stream");
-  if (options?.password !== undefined) {
-    // An encrypted package is assembled and encrypted before its first byte can be handed out.
+  if (options?.password !== undefined || options?.format === "xls") {
+    // An encrypted package is assembled and encrypted before its first byte can be handed out, and a `.xls` is
+    // assembled whole, its globals recording every sheet's offset.
     return createXlsxByteStream(
       async sink => writeBytesToStream(sink, await packageBytes(wb, options)),
       options

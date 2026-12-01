@@ -24,6 +24,7 @@
  * against a new sample, which `INFERRED_VALUES` registers and `spec.test.ts` pins.
  */
 import type { Font } from "@excel/types";
+import { inferFontCharset } from "@excel/utils/font-charset";
 import { encodeWideString, readWideString, XlsbReader } from "@excel/xlsb/binary";
 import { encodeColor, readColor } from "@excel/xlsb/color";
 import { INFERRED_VALUES } from "@excel/xlsb/spec/records";
@@ -65,7 +66,7 @@ const WEIGHT_REGULAR = 400;
  * Note the two unused bits at 0 and 2: the six flags are *not* contiguous, so a table built by counting
  * attributes in order would place every one of them wrongly from `fStrikeout` on.
  */
-const FONT_FLAGS = {
+export const FONT_FLAGS = {
   italic: 0x0002,
   strike: 0x0008,
   outline: 0x0010,
@@ -155,8 +156,9 @@ export function readFont(payload: Uint8Array, part: string): Partial<Font> | und
   if (family !== 0) {
     font.family = family;
   }
-  if (charset !== 0) {
-    font.charset = charset;
+  const readCharset = fontCharsetRead(charset, font.name);
+  if (readCharset !== undefined) {
+    font.charset = readCharset;
   }
   if (Object.keys(color).length > 0) {
     font.color = color;
@@ -218,7 +220,7 @@ export function encodeFont(font: Partial<Font>): Uint8Array {
       .writeUint16(VERTICAL_ALIGN[font.vertAlign ?? "none"])
       .writeUint8(underlineValue(font.underline))
       .writeUint8(font.family ?? 0)
-      .writeUint8(font.charset ?? 0)
+      .writeUint8(fontCharsetWritten(font))
       .writeUint8(0)
       .toUint8Array(),
     encodeColor(font.color),
@@ -247,15 +249,37 @@ export function encodeFont(font: Partial<Font>): Uint8Array {
  * Theme slot 1 is `lt1`/text-1 — near-black — which is what "no colour specified" has always rendered as.
  */
 export function defaultFont(override?: Partial<Font>): Uint8Array {
-  return encodeFont({
-    name: "Calibri",
-    size: 11,
-    family: 2,
-    scheme: "minor",
-    color: { theme: 1 },
-    ...override
-  });
+  return encodeFont({ ...DEFAULT_FONT, ...override });
 }
+
+/**
+ * The charset byte a BIFF font record carries for a model font: its own, else the one its typeface implies (134 for
+ * 宋体, as Excel writes it and the XLSX writer states it), else 0. Shared by the XLSB and `.xls` writers.
+ */
+export function fontCharsetWritten(font: Partial<Font>): number {
+  return font.charset ?? (font.name === undefined ? undefined : inferFontCharset(font.name)) ?? 0;
+}
+
+/**
+ * The model charset of a BIFF font record's byte — the inverse of {@link fontCharsetWritten}, so a round trip neither
+ * adds a charset nor drops one. The byte is always present, and 0 is what a font stating none is written as; it is
+ * kept only where the typeface would have implied another, which makes it a statement rather than a default.
+ */
+export function fontCharsetRead(charset: number, name: string | undefined): number | undefined {
+  if (charset !== 0) {
+    return charset;
+  }
+  return name !== undefined && inferFontCharset(name) !== undefined ? 0 : undefined;
+}
+
+/** The workbook's default font when the model states none — the XLSX writer's, and the BIFF8 writer's too. */
+export const DEFAULT_FONT: Readonly<Partial<Font>> = {
+  name: "Calibri",
+  size: 11,
+  family: 2,
+  scheme: "minor",
+  color: { theme: 1 }
+};
 
 /**
  * The `Underline` enumeration value for a model underline.

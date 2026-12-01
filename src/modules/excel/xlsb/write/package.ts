@@ -32,6 +32,7 @@ import type {
 } from "@excel/core/opaque-part";
 import type { PivotTable } from "@excel/core/pivot-table";
 import { sheetsInTabOrder } from "@excel/core/sheet-order";
+import { readLossItems } from "@excel/core/unsupported";
 import type { WorkbookModel } from "@excel/core/workbook.browser";
 import {
   STREAMED_BACKGROUND_REL_ID,
@@ -864,7 +865,7 @@ export async function writeXlsbPackage(
   // drawing behind with nothing referencing it.
   const opaque = reachableOpaqueParts(model, sheetParts);
   const opaqueParts = opaque.parts;
-  unsupported.push(...opaque.drops);
+  unsupported.push(...opaque.drops, ...readLossItems(model));
   // The theme, which a `{ theme: n }` colour resolves through. An XLSB *read* keeps it as an opaque part
   // — so it survived a same-format round trip and nothing noticed — but an XLSX read **models** it, and
   // this writer looked only at the opaque set. So every XLSX→XLSB conversion produced a package whose
@@ -1446,7 +1447,7 @@ export async function writeXlsbPackage(
       sheetRels.push({
         Id: link.relationshipId,
         Type: RelType.Hyperlink,
-        Target: link.target,
+        Target: link.relationshipTarget ?? link.target,
         TargetMode: "External"
       });
     }

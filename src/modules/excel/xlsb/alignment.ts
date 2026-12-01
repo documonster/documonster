@@ -38,7 +38,7 @@ export const XF_ATTRIBUTE_MASK_OFFSET = 14;
  * "alignment not specified", which this array cannot index and does not need to: the model spells the
  * absence of a choice by omitting the field, and `general` at 0 is what Excel writes for it.
  */
-const HORIZONTAL: readonly (Alignment["horizontal"] | undefined)[] = [
+export const HORIZONTAL_ALIGNMENT: readonly (Alignment["horizontal"] | undefined)[] = [
   undefined, // general — the absence of a choice, which the model spells by omitting the field
   "left",
   "center",
@@ -55,7 +55,7 @@ const HORIZONTAL: readonly (Alignment["horizontal"] | undefined)[] = [
  * The five values were first established by reading Excel's own output, with a comment saying so. The
  * enumeration is published and says the same thing, so the inference is now a citation.
  */
-const VERTICAL: readonly (Alignment["vertical"] | undefined)[] = [
+export const VERTICAL_ALIGNMENT: readonly (Alignment["vertical"] | undefined)[] = [
   "top",
   "middle",
   undefined, // bottom — Excel's default, so the model omits it rather than restating it
@@ -70,7 +70,11 @@ const VERTICAL: readonly (Alignment["vertical"] | undefined)[] = [
  * values are unexercised by any sample here — but they are published rather than guessed, which is the
  * difference between an unobserved value and an inferred one.
  */
-const READING_ORDER: readonly (Alignment["readingOrder"] | undefined)[] = [undefined, "ltr", "rtl"];
+export const READING_ORDER: readonly (Alignment["readingOrder"] | undefined)[] = [
+  undefined,
+  "ltr",
+  "rtl"
+];
 
 /**
  * The two bytes of alignment and protection bits — MS-XLSB 2.4.876.
@@ -108,6 +112,26 @@ export const ATTRIBUTE_MASK = {
 /** The rotation `trot` uses for vertically stacked text, which is not an angle. */
 const STACKED_ROTATION = 255;
 
+/** `alc` for a model horizontal alignment: `general` (0) for an absent or unknown one. Shared with BIFF8's `XF`. */
+export function horizontalAlignmentValue(horizontal: Alignment["horizontal"] | undefined): number {
+  return horizontal === undefined ? 0 : Math.max(HORIZONTAL_ALIGNMENT.indexOf(horizontal), 0);
+}
+
+/**
+ * `alcV` for a model vertical alignment. Bottom is the default and the model omits it, so an absent, explicit or
+ * unknown vertical encodes as 2 — not as 0, which is `top`. Defaulting the wrong way silently moves every cell's text.
+ */
+export function verticalAlignmentValue(vertical: Alignment["vertical"] | undefined): number {
+  // The table holds no `bottom` (the reader omits it), so a model that states it explicitly must not fall to `top`.
+  const value = vertical === undefined ? -1 : VERTICAL_ALIGNMENT.indexOf(vertical);
+  return value < 0 ? 2 : value;
+}
+
+/** `iReadingOrder` for a model reading order: context (0) for an absent one. */
+export function readingOrderValue(readingOrder: Alignment["readingOrder"] | undefined): number {
+  return readingOrder === undefined ? 0 : Math.max(READING_ORDER.indexOf(readingOrder), 0);
+}
+
 /** Read the alignment a `BrtXF` declares, or `undefined` when it declares only defaults. */
 export function readAlignment(payload: Uint8Array): Partial<Alignment> | undefined {
   if (payload.length <= XF_ATTRIBUTE_MASK_OFFSET) {
@@ -119,11 +143,11 @@ export function readAlignment(payload: Uint8Array): Partial<Alignment> | undefin
   const more = payload[XF_PROTECTION_OFFSET]!;
 
   const alignment: Partial<Alignment> = {};
-  const horizontal = HORIZONTAL[bits & 0x07];
+  const horizontal = HORIZONTAL_ALIGNMENT[bits & 0x07];
   if (horizontal !== undefined) {
     alignment.horizontal = horizontal;
   }
-  const vertical = VERTICAL[(bits >> 3) & 0x07];
+  const vertical = VERTICAL_ALIGNMENT[(bits >> 3) & 0x07];
   if (vertical !== undefined) {
     alignment.vertical = vertical;
   }
@@ -173,18 +197,8 @@ export function encodeAlignmentAndProtection(
   overrides: number
 ): Uint8Array {
   let bits = 0;
-  const horizontal = alignment?.horizontal;
-  if (horizontal !== undefined) {
-    const value = HORIZONTAL.indexOf(horizontal);
-    if (value > 0) {
-      bits |= value;
-    }
-  }
-  // Bottom is the default and the model omits it, so an absent vertical must encode as 2 — not
-  // as 0, which is `top`. Defaulting the wrong way silently moves every cell's text.
-  const vertical = alignment?.vertical;
-  const verticalValue = vertical === undefined ? 2 : Math.max(VERTICAL.indexOf(vertical), 0);
-  bits |= verticalValue << 3;
+  bits |= horizontalAlignmentValue(alignment?.horizontal);
+  bits |= verticalAlignmentValue(alignment?.vertical) << 3;
   if (alignment?.wrapText === true) {
     bits |= WRAP;
   }
@@ -193,13 +207,7 @@ export function encodeAlignmentAndProtection(
   if (alignment?.shrinkToFit === true) {
     more |= SHRINK_TO_FIT;
   }
-  const readingOrder = alignment?.readingOrder;
-  if (readingOrder !== undefined) {
-    const value = READING_ORDER.indexOf(readingOrder);
-    if (value > 0) {
-      more |= value << 2;
-    }
-  }
+  more |= readingOrderValue(alignment?.readingOrder) << 2;
   // Locked unless explicitly unlocked, which is what every corpus format carries.
   if (protection?.locked !== false) {
     more |= LOCKED;

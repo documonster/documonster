@@ -45,6 +45,7 @@ import {
 } from "@excel/core/worksheet-core";
 import { ExcelArgumentError, ExcelStreamStateError } from "@excel/errors";
 import { checkComment, checkNote } from "@excel/surface/argument-checks";
+import { asStreamWorksheet } from "@excel/surface/stream-targets";
 import type {
   Alignment,
   Borders,
@@ -88,6 +89,12 @@ export function getCellValue(c: CellData): CellValue {
 export function setCellValue(c: CellData, value: CellValueInput): void {
   checkCellHandle(c);
   checkRowOpen("set a cell value", c.row);
+  asStreamWorksheet(c.row.worksheet)?._checkValueLink(
+    "value",
+    c.row.number,
+    c.column.number,
+    value
+  );
   cellSetValue(c, value);
 }
 /** A read-only view of a streamed cell: its address, value, type and formatting. */

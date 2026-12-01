@@ -121,12 +121,12 @@ try {
 
 不是本库能读取的工作簿、且原因不是密码或读取限制的字节，每个读取器都报告为 `ExcelPackageError`，其 `reason` 说明发现了什么：
 
-| `reason`            | 含义                                                                          |
-| ------------------- | ----------------------------------------------------------------------------- |
-| `"legacy-format"`   | 未加密的 OLE 复合文件：旧式 `.xls`（BIFF），不支持读取                        |
-| `"damaged"`         | 无法完整读取的 ZIP 包：被截断、记录损坏，或某个部件未通过 CRC-32 校验         |
-| `"not-a-workbook"`  | 根本不是 ZIP 包，或包里没有工作簿部件                                         |
-| `"format-mismatch"` | 与所读格式相反：XLSB 被当作 XLSX 读取（`format`，或文件名为 `.xlsx`），或反之 |
+| `reason`            | 含义                                                                                  |
+| ------------------- | ------------------------------------------------------------------------------------- |
+| `"legacy-format"`   | 不含工作簿的 OLE 复合文件（`.doc`、`.ppt`），或交给 `Stream.WorkbookReader` 的 `.xls` |
+| `"damaged"`         | 无法完整读取的 ZIP 包：被截断、记录损坏，或某个部件未通过 CRC-32 校验                 |
+| `"not-a-workbook"`  | 根本不是 ZIP 包，或包里没有工作簿部件                                                 |
+| `"format-mismatch"` | 与要求的格式不符：XLSB 被当作 XLSX 读取、`.xls` 被当作二者之一读取，或反之            |
 
 ```javascript
 import {
@@ -143,7 +143,7 @@ try {
   if (error instanceof ExcelEncryptedError || error instanceof ExcelDecryptionError) {
     // 有密码保护
   } else if (error instanceof ExcelPackageError && error.reason === "legacy-format") {
-    // .xls：请用户另存为 .xlsx
+    // 不是工作簿：.doc 或 .ppt，或交给 Stream.WorkbookReader 的 .xls
   } else if (error instanceof ExcelLimitExceededError) {
     // error.limit 指出是哪个选项，例如 "maxRows"
   }
@@ -683,6 +683,47 @@ Cell.getNote(worksheet, "D1"); // "Reviewed"
 Cell.getNoteAuthor(worksheet, "D1"); // "Alice"
 Cell.removeNote(worksheet, "D1"); // true
 ```
+
+### 超链接
+
+超链接是加在单元格或区域上的标注，不改变其下的值，与 Excel 一致：带链接的数字仍是数字，带链接的日期仍是日期。
+用 `target` 指向工作簿之外（URL、`mailto:` 或文件路径），或用 `location` 指向工作簿之内（`"Sheet2!A1"`、定义名称），
+可选 `tooltip` 作为屏幕提示：
+
+```typescript
+import { Cell, Hyperlink } from "documonster/excel";
+
+Cell.setValue(worksheet, "B2", 42);
+Hyperlink.add(worksheet, "B2", { target: "https://example.com", tooltip: "Open the site" });
+Hyperlink.add(worksheet, "A5:C5", { location: "Summary!A1" }); // 一个链接覆盖整个区域
+
+Cell.getValue(worksheet, "B2"); // 42
+Cell.getHyperlink(worksheet, "B5"); // "#Summary!A1" —— 区域内任一单元格
+Hyperlink.find(worksheet, "B5"); // { ref: "A5:C5", location: "Summary!A1" }
+Hyperlink.get(worksheet, "A5:C5"); // 同一个链接，按区域取
+Hyperlink.list(worksheet); // 工作表上的全部链接（副本）
+Hyperlink.remove(worksheet, "B2"); // true —— B2 仍是 42
+```
+
+单个文本或公式单元格上的链接就是单元格值形式，`Cell.setValue` 接受、`Cell.getValue` 返回：
+
+```typescript
+Cell.setValue(worksheet, "A1", {
+  text: "Docs",
+  hyperlink: "https://example.com",
+  tooltip: "Read me"
+});
+Cell.setValue(worksheet, "A2", { text: "Back to top", hyperlink: "#Sheet1!A1" });
+Cell.getValue(worksheet, "A1"); // { text: "Docs", hyperlink: "https://example.com", tooltip: "Read me" }
+```
+
+`Hyperlink.*` 对两种形式一视同仁；所有读取器（XLSX、XLSB、`.xls`、HTML、SpreadsheetML）和写入器（XLSX、XLSB、`.xls`、
+两种流式写入器 —— `Hyperlink.add` 接受 `Stream.WorksheetWriter`）都会保留它们，包括区域和屏幕提示。插入和删除行列时链接
+随单元格移动；链接自身的位置是文本，与 Excel 一样不会被改写。
+
+值改变时链接保留 —— 在带链接的单元格上设置新文本或数字，单元格仍带链接，与在 Excel 中覆盖输入一致 —— 去掉链接用
+`Hyperlink.remove`。一个单元格只有一个链接：自带链接的值会替换单元格原有的链接；位于带链接区域内时，该区域让出这个单元格。
+同时给出 `target` 和 `location` 表示外部文件中的某个位置（`other.xlsx` 与 `Sheet1!A1`）；这样的链接保存在值旁，并按两部分写回。
 
 ### 自动适应列宽
 
@@ -1629,8 +1670,8 @@ token 映射，文本一侧由 `documonster/formula` 负责：`Formula.tokenize`
 格式会被去重，因此五十个共享同一格式的单元格只产生一条记录。
 
 **超链接。** `BrtHLink` 携带一个区域和一个关系 id；目标是工作表自己 `.rels` 里 `TargetMode="External"`
-的一条，两半缺一不可。布局出自 MS-XLSB 2.4.693，并由语料中两个带超链接的文件印证。唯一有损的情形是
-**无标签的链接** —— 单元格模型只在文本非空时才把值判定为超链接，所以读回时会把目标当作标签，并上报。
+的一条，两半缺一不可。布局出自 MS-XLSB 2.4.693，并由语料中两个带超链接的文件印证。记录按其所指区域读取，不改变
+其下的值（见[超链接](#超链接)），所以数字或空单元格上的链接不会被换成 URL 文本。
 
 **图片** —— `xl/media/` 里的字节、`xl/drawings/drawingN.xml` 里的位置、工作表自己的 `.rels`。这些
 全都是 XLSX 携带的同一份 XML，由同一套代码产出；只有引用是二进制的：一条十二字节的 `BrtDrawing`，
@@ -2424,6 +2465,43 @@ gate 在缓存缺失时跳过，因此没取语料的贡献者不会被阻塞。
 
 最后这一点是本模块的整体立场：尚未确立的布局会被记录为尚未确立。猜测一个偏移会产生一个彼此一致、
 却与 Excel 不一致的 reader 和 writer，而任何往返测试都检测不到，因为双方共享同一个错误。
+
+## Excel 97–2003 工作簿（`.xls`）
+
+`.xls` 同样只是一个格式选择。读取时会识别 Excel 自己以该扩展名打开的三种文件：
+
+- 真正的 Excel 97–2003 工作簿（OLE 复合文件中的 BIFF8），包括设置了打开密码的（RC4 与 RC4 CryptoAPI，传入 `password`）；
+- HTML 表格导出——完整页面，或只有 `<table>`、`<thead>`、`<tr>` 开头的片段，按其声明的字符集解码；
+- Excel 2003 XML 电子表格（SpreadsheetML）。
+
+写出为 BIFF8，因此收到的 `.xls` 模板可以填好后原样以 `.xls` 发回：
+
+```javascript
+import { Cell, Workbook } from "documonster/excel";
+
+const workbook = await Workbook.readFile("rfp-template.xls");
+Cell.setValue(Workbook.getWorksheet(workbook, "Form"), "B4", "Acme Ltd.");
+await Workbook.writeFile(workbook, "rfp-answer.xls"); // 由扩展名选择 BIFF8
+
+const bytes = await Workbook.toBuffer(workbook, { format: "xls" });
+const again = await Workbook.read(bytes); // 与 XLSX、XLSB 一样自动识别
+```
+
+读写覆盖：值、公式及其缓存结果、富文本、单元格样式与填充色、数字格式、列宽、行高、合并单元格、隐藏与深度隐藏的工作表、隐藏的
+行列、定义名称、打印区域与标题、数据验证（包括来源为隐藏表上定义名称的列表）、条件格式（"单元格值"与"公式"规则、色阶、数据条、图标集）、自动筛选、批注、超链接、冻结窗格、
+标签颜色、页眉页脚、保护和文档属性；图片可读取。`{ password }` 可读写带打开密码的 `.xls`（RC4 CryptoAPI，即 Excel 的写法；
+RC4 也可读取）。写出的文件按 Excel 自己的方式声明版本，Excel 打开时不会询问是否重算，而是静默重算。
+
+`.xls` 写入器不写的内容（图片、表格、数据透视表、图表、迷你图，以及 `.xls` 无法容纳的条件格式规则——前 N 项、高于平均值、文本、日期等）由写入器报告，并与 XLSB 一样默认拒绝
+写入，除非传入 `{ unsupported: "ignore" }`；读取时跳过的内容见 `Workbook.readWithDiagnostics`（HTML 与 SpreadsheetML 列在 `lost` 中，读取所用的文本编码见 `encoding`，未解释的元素见 `unknownElements`）。保护密码写为 BIFF8 保存的旧式 16 位验证码
+（`legacyPasswordHash`，由 `protect` 计算、各读取器保留）；只知道 SHA-512 哈希的密码（从 Excel 保存的 XLSX 读入的工作表）无法写出，
+会被报告；含 ASCII 以外字符的密码同样如此，因为其验证码取决于输入它的机器的代码页（超过 15 个字符的密码与 Excel 一样整体计算）。网格上限为 65,536 行 × 256 列。
+
+HTML 单元格按 Excel 的方式判断类型，但依据文件自身声明的约定，而不是猜测的区域设置。首先遵循 Excel 的 `x:num` / `x:str` /
+`mso-number-format` 提示；否则，带千分位（`3,200.00`）、货币（`$`、`€`、`USD` 等）、百分号、括号或尾随负号的数字都会转为数字，
+并使用 Excel 对应的格式。小数点默认为 `.`，除非页面的 `x:DecimalSeparator`、`lang` 或该列自身的值（如 `12,5`）表明是 `,`。
+ISO 日期和时间转为日期；日月顺序不明的日期（`03/11/2026`）依据页面 `lang` 或同列证据（`13/02/2026` 表明日在前）确定顺序，
+无法确定的列保持为文本并在 `lost` 中报告。可解析的 `=…` 转为公式。Excel 会损坏的值——前导零（`007`）或超过 15 位有效数字——保持为文本。
 
 ## 流式 API
 

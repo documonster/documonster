@@ -1,0 +1,129 @@
+<?xml version="1.0"?>
+<?mso-application progid="Excel.Sheet"?>
+<Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet"
+ xmlns:o="urn:schemas-microsoft-com:office:office"
+ xmlns:x="urn:schemas-microsoft-com:office:excel"
+ xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet"
+ xmlns:html="http://www.w3.org/TR/REC-html40">
+ <DocumentProperties xmlns="urn:schemas-microsoft-com:office:office">
+  <Author>Fixture Author</Author>
+  <LastAuthor>Someone Else</LastAuthor>
+  <Created>2024-01-15T09:30:00Z</Created>
+  <Title>Fixture Title</Title>
+  <Version>16.00</Version>
+ </DocumentProperties>
+ <ExcelWorkbook xmlns="urn:schemas-microsoft-com:office:excel">
+  <WindowHeight>12000</WindowHeight>
+  <ActiveSheet>0</ActiveSheet>
+  <ProtectStructure>False</ProtectStructure>
+ </ExcelWorkbook>
+ <Styles>
+  <Style ss:ID="Default" ss:Name="Normal">
+   <Alignment ss:Vertical="Bottom"/>
+   <Borders/>
+   <Font ss:FontName="Calibri" x:Family="Swiss" ss:Size="11" ss:Color="#000000"/>
+   <Interior/>
+   <NumberFormat/>
+   <Protection/>
+  </Style>
+  <Style ss:ID="sHead">
+   <Font ss:FontName="Calibri" ss:Size="11" ss:Color="#FF0000" ss:Bold="1"/>
+   <Interior ss:Color="#FFFF00" ss:Pattern="Solid"/>
+  </Style>
+  <Style ss:ID="sText"><NumberFormat ss:Format="@"/></Style>
+  <Style ss:ID="sAmount">
+   <Borders>
+    <Border ss:Position="Top" ss:LineStyle="Continuous" ss:Weight="1"/>
+    <Border ss:Position="Bottom" ss:LineStyle="Double" ss:Weight="3" ss:Color="#0000FF"/>
+   </Borders>
+   <NumberFormat ss:Format="Standard"/>
+  </Style>
+  <Style ss:ID="sDate"><NumberFormat ss:Format="Short Date"/></Style>
+  <Style ss:ID="sPct" ss:Parent="sDate">
+   <Alignment ss:Horizontal="Center" ss:Vertical="Top" ss:WrapText="1"/>
+   <Interior ss:Color="#C0C0C0" ss:Pattern="Gray25" ss:PatternColor="#808080"/>
+   <NumberFormat ss:Format="Percent"/>
+  </Style>
+ </Styles>
+ <Names>
+  <NamedRange ss:Name="Amounts" ss:RefersTo="=Data!R2C2:R3C2"/>
+  <NamedRange ss:Name="Rate" ss:RefersTo="=0.2" ss:Hidden="1"/>
+ </Names>
+ <Worksheet ss:Name="Data">
+  <Table ss:ExpandedColumnCount="6" ss:ExpandedRowCount="12" x:FullColumns="1" x:FullRows="1" ss:DefaultRowHeight="15">
+   <Column ss:Width="105"/>
+   <Column ss:Index="3" ss:Width="60" ss:Span="1"/>
+   <Column ss:Index="6" ss:Hidden="1" ss:AutoFitWidth="0"/>
+   <Row>
+    <Cell ss:StyleID="sHead"><Data ss:Type="String">Name</Data><Comment ss:Author="Me"><ss:Data xmlns="http://www.w3.org/TR/REC-html40"><B><Font html:Face="Tahoma" x:CharSet="1" html:Size="9" html:Color="#000000">Me:</Font></B><Font html:Face="Tahoma" html:Size="9">a note</Font></ss:Data></Comment></Cell>
+    <Cell><Data ss:Type="String">Amount</Data></Cell>
+   </Row>
+   <Row ss:Height="30">
+    <Cell ss:StyleID="sText"><Data ss:Type="String">0012</Data></Cell>
+    <Cell ss:StyleID="sAmount"><Data ss:Type="Number">1234.5</Data></Cell>
+    <Cell ss:StyleID="sDate"><Data ss:Type="DateTime">2024-01-15T00:00:00.000</Data></Cell>
+    <Cell><Data ss:Type="Boolean">1</Data></Cell>
+    <Cell><Data ss:Type="Error">#DIV/0!</Data></Cell>
+   </Row>
+   <Row>
+    <Cell ss:Index="2" ss:Formula="=SUM(R[-1]C,R[-1]C)"><Data ss:Type="Number">2469</Data></Cell>
+    <Cell ss:Formula="=Other!RC[-2]*2"><Data ss:Type="Number">84</Data></Cell>
+    <Cell ss:Formula="=ROUND(R2C2,0)+SUM(C2)"><Data ss:Type="Number">1</Data></Cell>
+   </Row>
+   <Row>
+    <Cell><ss:Data ss:Type="String" xmlns="http://www.w3.org/TR/REC-html40"><B>bold</B><Font> plain</Font></ss:Data></Cell>
+   </Row>
+   <Row>
+    <Cell ss:HRef="https://example.com/" ss:HRefScreenTip="tip"><Data ss:Type="String">site</Data></Cell>
+   </Row>
+   <Row>
+    <Cell ss:MergeAcross="2" ss:MergeDown="1"><Data ss:Type="String">merged</Data></Cell>
+    <Cell><Data ss:Type="String">after merge</Data></Cell>
+   </Row>
+   <Row ss:Index="8">
+    <Cell ss:StyleID="sPct"><Data ss:Type="Number">0.25</Data></Cell>
+   </Row>
+   <Row ss:Hidden="1"/>
+  </Table>
+  <WorksheetOptions xmlns="urn:schemas-microsoft-com:office:excel">
+   <Selected/>
+   <FreezePanes/>
+   <FrozenNoSplit/>
+   <SplitHorizontal>1</SplitHorizontal>
+   <TopRowBottomPane>1</TopRowBottomPane>
+   <SplitVertical>1</SplitVertical>
+   <LeftColumnRightPane>1</LeftColumnRightPane>
+   <ActivePane>0</ActivePane>
+   <TabColorIndex>10</TabColorIndex>
+   <ProtectObjects>False</ProtectObjects>
+  </WorksheetOptions>
+  <DataValidation xmlns="urn:schemas-microsoft-com:office:excel">
+   <Range>R10C4:R12C4</Range>
+   <Type>List</Type>
+   <Value>&quot;a,b,c&quot;</Value>
+   <InputMessage>choose</InputMessage>
+   <ErrorMessage>pick one</ErrorMessage>
+  </DataValidation>
+  <DataValidation xmlns="urn:schemas-microsoft-com:office:excel">
+   <Range>R10C5</Range>
+   <Type>Whole</Type>
+   <Min>1</Min>
+   <Max>10</Max>
+  </DataValidation>
+  <ConditionalFormatting xmlns="urn:schemas-microsoft-com:office:excel">
+   <Range>R1C1</Range>
+   <Condition><Qualifier>Greater</Qualifier><Value1>1</Value1></Condition>
+  </ConditionalFormatting>
+ </Worksheet>
+ <Worksheet ss:Name="Other">
+  <Names>
+   <NamedRange ss:Name="Local" ss:RefersTo="=Other!R1C1"/>
+  </Names>
+  <Table>
+   <Row><Cell><Data ss:Type="Number">42</Data></Cell></Row>
+  </Table>
+  <WorksheetOptions xmlns="urn:schemas-microsoft-com:office:excel">
+   <Visible>SheetHidden</Visible>
+  </WorksheetOptions>
+ </Worksheet>
+</Workbook>

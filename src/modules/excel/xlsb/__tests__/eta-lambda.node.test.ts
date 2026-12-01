@@ -170,21 +170,29 @@ describe("eta-reduced lambdas: Excel's XLSB", () => {
   );
 
   it("does not read a function name as a function where none can be passed", async () => {
+    // `NA` here is a name the workbook does not define — not `_xleta.NA` — and is written as Excel writes one: an
+    // empty defined name the formula points at, read back as the same `NA`.
+    const formulas = [
+      "COS(NA)",
+      "_xlfn.BYROW(SUM,_xlfn.LAMBDA(_xlpm.x,_xlpm.x))",
+      "_xlfn.GROUPBY(B1:B3,C1:C3,MAX,SUM)"
+    ];
     const workbook = Workbook.create();
     const sheet = Workbook.addWorksheet(workbook, "S");
-    Cell.setValue(sheet, "A1", { formula: "COS(NA)", result: { error: "#NAME?" } });
-    // `NA` here is a name the workbook does not define, which XLSB cannot encode — not `_xleta.NA`.
-    await expect(Workbook.toBuffer(workbook, { format: "xlsb" })).rejects.toThrow(/the name NA/);
-  });
-
-  it("does not read a function name as a function outside the argument a LAMBDA goes in", async () => {
-    for (const formula of ["BYROW(SUM,LAMBDA(x,x))", "GROUPBY(B1:B3,C1:C3,MAX,SUM)"]) {
-      const workbook = Workbook.create();
-      const sheet = Workbook.addWorksheet(workbook, "S");
-      Cell.setValue(sheet, "A1", { formula, result: 0 });
-      await expect(Workbook.toBuffer(workbook, { format: "xlsb" }), formula).rejects.toThrow(
-        /the name SUM/
-      );
-    }
+    formulas.forEach((formula, index) => {
+      Cell.setValue(sheet, `A${index + 1}`, { formula, result: { error: "#NAME?" } });
+    });
+    const back = await Workbook.read(await Workbook.toBuffer(workbook, { format: "xlsb" }));
+    const read = Workbook.getWorksheet(back, "S")!;
+    expect(
+      formulas.map(
+        (_, index) => (Cell.getValue(read, `A${index + 1}`) as { formula: string }).formula
+      )
+    ).toEqual([
+      "COS(NA)",
+      "_xlfn.BYROW(SUM,_xlfn.LAMBDA(_xlpm.x,_xlpm.x))",
+      // `MAX` is in the argument `GROUPBY` takes a function in; `SUM`, after it, is not.
+      "_xlfn.GROUPBY(B1:B3,C1:C3,_xleta.MAX,SUM)"
+    ]);
   });
 });

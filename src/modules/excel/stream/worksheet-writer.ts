@@ -1,10 +1,25 @@
 import { anchorCreate, anchorModel } from "@excel/core/anchor";
 import type { CellData } from "@excel/core/cell";
-import { cellMerge, checkRowList, checkRowValues } from "@excel/core/cell";
+import {
+  cellHyperlink,
+  cellIsHyperlink,
+  cellMerge,
+  cellUnmerge,
+  checkRowList,
+  checkRowValues
+} from "@excel/core/cell";
 import type { ColumnData, ColumnDefn } from "@excel/core/column";
 import { columnToModel } from "@excel/core/column";
 import type { DataValidationsData } from "@excel/core/data-validations";
 import { createDataValidations } from "@excel/core/data-validations";
+import type { LinkIndex, SheetHyperlink } from "@excel/core/hyperlink";
+import {
+  createLinkIndex,
+  linkBounds,
+  linkDestination,
+  linkIndexAdd,
+  linkIndexFind
+} from "@excel/core/hyperlink";
 import type { RangeData } from "@excel/core/range";
 import { rangeCreate, rangeIntersects, rangeRange } from "@excel/core/range";
 import type { RowData } from "@excel/core/row";
@@ -20,6 +35,7 @@ import {
 } from "@excel/core/worksheet";
 import { checkColumnNumber } from "@excel/core/worksheet-core";
 import {
+  ExcelArgumentError,
   ExcelStreamStateError,
   ExcelImageError,
   ExcelInvalidAddressError,
@@ -298,6 +314,8 @@ class WorksheetWriter<TWorkbook = WorkbookWriterLike> {
    * @internal
    */
   readonly _retainedHyperlinks: HyperlinkLike[] = [];
+  /** The ref of every link this sheet will write — added, or carried by a committed cell's value — by where it lies. */
+  private readonly _linkIndex: LinkIndex<string> = createLinkIndex();
   /** Shared formulas being written cell by cell in XLSB, kept across rows — see `sheetRowsFromModel`. */
   private readonly _unsharedFormulas = new Map<string, string>();
   /** Array ranges written in XLSB, kept across rows so a later master inside one is reported. */
@@ -915,6 +933,137 @@ class WorksheetWriter<TWorkbook = WorkbookWriterLike> {
     }
   }
 
+  /** @internal The ref of a link this sheet already writes over a cell of `ref`, when there is one. */
+  _linkedRef(ref: string): string | undefined {
+    return linkIndexFind(this._linkIndex, linkBounds(ref));
+  }
+
+  /**
+   * @internal The address of a cell inside `ref`, in a row not yet written, whose value carries a hyperlink of its
+   * own — which a link over `ref` would cover a second time.
+   */
+  _pendingValueLinkIn(ref: string): string | undefined {
+    const bounds = linkBounds(ref);
+    for (const row of this._rows ?? []) {
+      if (row === undefined || row.number < bounds.top || row.number > bounds.bottom) {
+        continue;
+      }
+      for (let c = bounds.left; c <= Math.min(bounds.right, row.cells.length); c++) {
+        const cell = row.cells[c - 1];
+        if (cell !== undefined && cellIsHyperlink(cell) && cellHyperlink(cell)) {
+          return cell.address;
+        }
+      }
+    }
+    return undefined;
+  }
+
+  /**
+   * @internal Refuse `value` for the cell at `(row, col)` when it brings a hyperlink of its own inside a link
+   * `Hyperlink.add` gave the sheet: a streamed cell cannot be taken out of a link, and the cell would be written under
+   * two. Every value write checks this before it changes anything, so the refusal comes where the value is given rather
+   * than when the row is written.
+   */
+  _checkValueLink(field: string, row: number, col: number, value: unknown): void {
+    if (
+      typeof value !== "object" ||
+      value === null ||
+      typeof (value as { hyperlink?: unknown }).hyperlink !== "string" ||
+      (value as { hyperlink: string }).hyperlink === ""
+    ) {
+      return;
+    }
+    const address = colCache.encodeAddress(row, col);
+    const taken = this._linkedRef(address);
+    if (taken !== undefined) {
+      throw new ExcelArgumentError(
+        field,
+        `worksheet "${this.name}": cell ${address} carries a hyperlink of its own inside the link over ${taken}; ` +
+          "a streamed cell cannot be taken out of a link, so give it no hyperlink or add the range link around it"
+      );
+    }
+  }
+
+  /** @internal {@link _checkValueLink} for every value `values` would give row `rowNumber`, as `Row.setValues` does. */
+  _checkRowValueLinks(field: string, rowNumber: number, values: RowValues): void {
+    if (this._linkIndex.bands.size === 0 && this._linkIndex.tall.length === 0) {
+      return;
+    }
+    // The values are laid out on a scratch row, which resolves column keys as the real write will.
+    const scratch = rowCreate(this._asWorksheet, rowNumber);
+    rowSetValues(scratch, values);
+    for (const cell of scratch.cells) {
+      if (cell !== undefined && cellIsHyperlink(cell) && cellHyperlink(cell)) {
+        this._checkValueLink(field, rowNumber, cell.column.number, {
+          hyperlink: cellHyperlink(cell)
+        });
+      }
+    }
+  }
+
+  /**
+   * The links the cells of `row` carry on their values, claimed as the row is written. Each value write has refused a
+   * link inside a range link already ({@link _checkValueLink}); asking again here keeps one that reached the row some
+   * other way from being written under two links.
+   */
+  private _claimValueLinks(row: RowData): void {
+    const claimed: string[] = [];
+    for (const cell of row.cells) {
+      if (cell !== undefined && cellIsHyperlink(cell) && cellHyperlink(cell)) {
+        this._checkValueLink("value", row.number, cell.column.number, {
+          hyperlink: cellHyperlink(cell)
+        });
+        claimed.push(cell.address);
+      }
+    }
+    for (const address of claimed) {
+      linkIndexAdd(this._linkIndex, linkBounds(address), address);
+    }
+  }
+
+  /**
+   * @internal A link `Hyperlink.add` gives the sheet, with its `ref` already checked and normalised. Written with the
+   * sheet's other links when it is committed: XLSX as a `<hyperlink>` element and its relationship, XLSB as a
+   * `BrtHLink` record — the same holders a link a cell value carries reaches.
+   */
+  _addHyperlink(link: SheetHyperlink): void {
+    linkIndexAdd(this._linkIndex, linkBounds(link.ref), link.ref);
+    if (this._xlsb !== undefined) {
+      const bounds = linkBounds(link.ref);
+      const spans = bounds.bottom !== bounds.top || bounds.right !== bounds.left;
+      const external = this._retainedHyperlinks.filter(
+        entry => entry.location === undefined
+      ).length;
+      this._retainedHyperlinks.push({
+        row: bounds.top - 1,
+        column: bounds.left - 1,
+        ...(spans ? { lastRow: bounds.bottom - 1, lastColumn: bounds.right - 1 } : {}),
+        target: linkDestination(link),
+        ...(link.location === undefined
+          ? { relationshipId: streamedHyperlinkRelId(external) }
+          : link.target === undefined
+            ? { location: link.location }
+            : {
+                relationshipId: streamedHyperlinkRelId(external),
+                relationshipTarget: link.target,
+                externalLocation: link.location
+              }),
+        ...(link.tooltip === undefined ? {} : { tooltip: link.tooltip }),
+        ...(link.display === undefined ? {} : { display: link.display })
+      });
+      return;
+    }
+    const inside = link.target !== undefined && link.location !== undefined;
+    this._sheetRelsWriter.addHyperlink({
+      address: link.ref,
+      ...(inside
+        ? { target: link.target!, location: link.location }
+        : { target: linkDestination(link) }),
+      ...(link.tooltip === undefined ? {} : { tooltip: link.tooltip }),
+      ...(link.display === undefined ? {} : { display: link.display })
+    });
+  }
+
   /** The image `imageId` of the workbook, refused when there is none — a picture that names none was dropped. */
   private _checkImage(where: string, imageId: unknown): void {
     if (
@@ -983,6 +1132,7 @@ class WorksheetWriter<TWorkbook = WorkbookWriterLike> {
   addRow(value: RowValues): RowData {
     this._checkOpen("add a row");
     checkRowValues("WorksheetWriter.addRow", value, "value");
+    this._checkAppendedLinks("value", [value]);
     return this._addCheckedRow(value);
   }
 
@@ -990,13 +1140,21 @@ class WorksheetWriter<TWorkbook = WorkbookWriterLike> {
     this._checkOpen("add a row");
     // Every row is checked before the first is added, so a refused value adds nothing.
     checkRowList("WorksheetWriter.addRows", values);
+    this._checkAppendedLinks("values", values);
     return values.map(value => this._addCheckedRow(value));
   }
 
   /** @internal `Row.add` / `Row.addMany`, which have checked `values` with the same rules under their own name. */
   _appendCheckedRows(values: readonly RowValues[]): RowData[] {
     this._checkOpen("add a row");
+    this._checkAppendedLinks("values", values);
     return values.map(value => this._addCheckedRow(value));
+  }
+
+  /** {@link _checkRowValueLinks} for rows about to be appended, before the first of them is. */
+  private _checkAppendedLinks(field: string, values: readonly RowValues[]): void {
+    const first = this._nextRow;
+    values.forEach((value, i) => this._checkRowValueLinks(field, first + i, value));
   }
 
   private _addCheckedRow(value: RowValues): RowData {
@@ -1078,6 +1236,28 @@ class WorksheetWriter<TWorkbook = WorkbookWriterLike> {
 
     // index merge
     this._merges.push(dimensions);
+  }
+
+  /** @internal The merges added so far. */
+  _mergeList(): readonly RangeData[] {
+    return this._merges;
+  }
+
+  /** @internal Unmerge `range`, one of {@link _mergeList}, leaving its cells as they are. */
+  _unmerge(range: RangeData): void {
+    const at = this._merges.indexOf(range);
+    if (at < 0) {
+      return;
+    }
+    this._merges.splice(at, 1);
+    for (let i = range.top; i <= range.bottom; i++) {
+      for (let j = range.left; j <= range.right; j++) {
+        const cell = this.findCell(i, j);
+        if (cell !== undefined) {
+          cellUnmerge(cell);
+        }
+      }
+    }
   }
 
   /**
@@ -1647,6 +1827,7 @@ class WorksheetWriter<TWorkbook = WorkbookWriterLike> {
   }
 
   private _writeRow(row: RowData): void {
+    this._claimValueLinks(row);
     if (this._xlsb !== undefined) {
       this._writeRowXlsb(row);
       return;

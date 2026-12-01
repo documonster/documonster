@@ -44,7 +44,11 @@ import {
 import type { WorksheetData } from "@excel/core/worksheet-core";
 import { ExcelInvalidAddressError } from "@excel/errors";
 import type { StreamWorksheet } from "@excel/surface/stream-targets";
-import { checkStreamRowsHeld, checkStreamRowsOpen } from "@excel/surface/stream-targets";
+import {
+  asStreamWorksheet,
+  checkStreamRowsHeld,
+  checkStreamRowsOpen
+} from "@excel/surface/stream-targets";
 import type {
   Alignment,
   Borders,
@@ -342,6 +346,7 @@ export function setValues(
       const site = { where, field: `values[${i}][${j}]` };
       checkCellValue(row[j], site);
       checkSharedFormulaAt(ws as WorksheetData, top + i, left + j, row[j], site);
+      asStreamWorksheet(ws)?._checkValueLink(site.field, top + i, left + j, row[j]);
     }
   }
   for (let i = 0; i < values.length; i++) {

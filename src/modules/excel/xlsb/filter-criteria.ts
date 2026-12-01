@@ -36,7 +36,7 @@ export interface FilterCriteriaResult {
  * Note that this is neither the XML's alphabetical order nor an obvious one: `equal` is 2 while `lessThan`
  * is 1, and `notEqual` is 5 while `greaterThanOrEqual` is 6. A table is the only honest way to write it.
  */
-const CUSTOM_FILTER_OPERATOR: Readonly<Record<string, number>> = {
+export const CUSTOM_FILTER_OPERATOR: Readonly<Record<string, number>> = {
   lessThan: 0x01,
   equal: 0x02,
   lessThanOrEqual: 0x03,
@@ -149,15 +149,31 @@ function wideString(value: string): Uint8Array {
  * on how the source file declared its namespaces — matching on `name` would work for one and silently find
  * nothing for the other.
  */
-function childrenNamed(element: XmlElement, name: string): XmlElement[] {
+export function childrenNamed(element: XmlElement, name: string): XmlElement[] {
   return element.children.filter(
     (child): child is XmlElement => child.type === "element" && localName(child) === name
   );
 }
 
 /** The local part of a possibly-prefixed element name. */
-function localName(element: XmlElement): string {
+export function localName(element: XmlElement): string {
   return element.local ?? element.name;
+}
+
+/**
+ * The kept `<filterColumn>` fragment under one synthetic root, or `undefined` when it is not well-formed.
+ *
+ * The fragment has no single root, so it gets one here rather than using the parser's `fragment` mode: that mode
+ * returns the *first* element as the root and silently drops the rest, so a three-column filter would come out as a
+ * one-column filter with nothing to indicate it. `xmlns: true` is what populates `local`; without it a prefixed
+ * fragment matches nothing and yields an empty — but perfectly well-formed — filter. Shared with the BIFF8 writer.
+ */
+export function parseFilterCriteria(xml: string): XmlElement | undefined {
+  try {
+    return parseXml(`<a>${xml}</a>`, { xmlns: true }).root;
+  } catch {
+    return undefined;
+  }
 }
 
 /** An attribute read as a boolean the OOXML way: absent is false, `"1"`/`"true"` are true. */
@@ -434,17 +450,8 @@ export function filterCriteriaRecords(
 ): FilterCriteriaResult {
   const records: (readonly [string, Uint8Array | undefined])[] = [];
   const unsupported = new Set<string>();
-  // The fragment has no single root, so it gets one here rather than using the parser's `fragment` mode:
-  // that mode returns the *first* element as the root and silently drops the rest, so a three-column filter
-  // would come out as a one-column filter with nothing to indicate it.
-  //
-  // `xmlns: true` is what populates `local`. Without it the parser leaves that field undefined and the name
-  // keeps whatever prefix the source file used, so a prefixed fragment matches nothing and yields an empty
-  // — but perfectly well-formed — filter.
-  let root: XmlElement;
-  try {
-    root = parseXml(`<a>${xml}</a>`, { xmlns: true }).root;
-  } catch {
+  const root = parseFilterCriteria(xml);
+  if (root === undefined) {
     return { records: [], unsupported: ["filterColumn"] };
   }
   for (const column of childrenNamed(root, "filterColumn")) {

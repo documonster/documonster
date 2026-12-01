@@ -1,0 +1,13 @@
+<?xml version="1.0"?>
+<?mso-application progid="Excel.Sheet"?>
+<Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet" xmlns:x="urn:schemas-microsoft-com:office:excel" xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet">
+ <Worksheet ss:Name="Filtered"><Table>
+  <Row ss:Hidden="1"><Cell><Data ss:Type="String">above the filter</Data></Cell></Row>
+  <Row ss:Hidden="1"><Cell><Data ss:Type="String">header</Data></Cell></Row>
+  <Row ss:Hidden="1"><Cell><Data ss:Type="String">in the filter</Data></Cell></Row>
+  <Row><Cell><Data ss:Type="String">shown</Data></Cell></Row>
+  <Row ss:Hidden="1"><Cell><Data ss:Type="String">below the filter</Data></Cell></Row>
+ </Table>
+ <AutoFilter x:Range="R2C1:R4C1" xmlns="urn:schemas-microsoft-com:office:excel"></AutoFilter>
+ </Worksheet>
+</Workbook>

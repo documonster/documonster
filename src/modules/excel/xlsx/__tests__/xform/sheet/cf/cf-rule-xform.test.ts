@@ -1,6 +1,9 @@
+import { extractAll } from "@archive/unzip/extract";
+import { requireEntryText } from "@excel/__tests__/helpers/zip-text";
+import { ConditionalFormatting, Workbook } from "@excel/index";
 import { testXformHelper } from "@excel/xlsx/__tests__/xform/test-xform-helper";
 import { CfRuleXform } from "@excel/xlsx/xform/sheet/cf/cf-rule-xform";
-import { describe } from "vitest";
+import { describe, expect, it } from "vitest";
 
 const expectations = [
   {
@@ -270,4 +273,48 @@ const expectations = [
 
 describe("CfRuleXform", () => {
   testXformHelper(expectations);
+});
+
+// What Excel 16 writes for a data bar: lengths and `showValue` on the classic element, the lengths repeated in `x14`
+// (where a 0–100% bar is stated alone); it ignores any other `x14` lengths when it reads.
+describe("data bar lengths and showValue through a workbook", () => {
+  it.each([
+    [
+      { minLength: 5, maxLength: 80, showValue: false },
+      '<dataBar minLength="5" maxLength="80" showValue="0">',
+      '<x14:dataBar minLength="5" maxLength="80">',
+      [5, 80, false]
+    ],
+    [{}, "<dataBar>", "<x14:dataBar>", [undefined, undefined, undefined]],
+    [
+      { minLength: 0, maxLength: 100 },
+      "<dataBar>",
+      '<x14:dataBar minLength="0" maxLength="100">',
+      [0, 100, undefined]
+    ]
+  ])("%j", async (extra, classic, x14, expected) => {
+    const wb = Workbook.create();
+    const ws = Workbook.addWorksheet(wb, "S");
+    ConditionalFormatting.add(ws, {
+      ref: "A1:A5",
+      rules: [
+        {
+          type: "dataBar",
+          priority: 1,
+          cfvo: [{ type: "min" }, { type: "max" }],
+          ...extra
+        } as never
+      ]
+    });
+    const bytes = await Workbook.toBuffer(wb);
+    const xml = requireEntryText(await extractAll(bytes), "xl/worksheets/sheet1.xml");
+    expect(xml.match(/<dataBar[^>]*>/)?.[0]).toBe(classic);
+    expect(xml.match(/<x14:dataBar[^>]*>/)?.[0]).toBe(x14);
+    const back = Workbook.getWorksheet(await Workbook.read(bytes), "S")!;
+    const rule = ConditionalFormatting.list(back)[0]!.rules[0] as unknown as Record<
+      string,
+      unknown
+    >;
+    expect([rule.minLength, rule.maxLength, rule.showValue]).toEqual(expected);
+  });
 });

@@ -94,24 +94,6 @@ export function braceItemId(itemId: string): string {
 }
 
 // =============================================================================
-// UTF-16LE Encoding
-// =============================================================================
-
-/**
- * Encode a string as UTF-16LE bytes.
- * Required by ECMA-376 password hashing and OLE operations.
- */
-export function stringToUtf16LE(str: string): Uint8Array {
-  const buf = new Uint8Array(str.length * 2);
-  for (let i = 0; i < str.length; i++) {
-    const code = str.charCodeAt(i);
-    buf[i * 2] = code & 0xff;
-    buf[i * 2 + 1] = (code >> 8) & 0xff;
-  }
-  return buf;
-}
-
-// =============================================================================
 // Random Bytes
 // =============================================================================
 

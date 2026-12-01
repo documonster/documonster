@@ -15,18 +15,36 @@
  */
 
 import { extractAll } from "@archive/unzip/extract";
-import { cellGetValue, cellKeepNumFmtId, cellSetNote } from "@excel/core/cell";
+import { cellGetValue, cellKeepNumFmtId, cellSetComment } from "@excel/core/cell";
 import { dataValidationAdd } from "@excel/core/data-validations";
 // The public cell surface, on purpose: setting a value through it is what keeps dimensions,
 // row materialisation and shared-string bookkeeping consistent.
 import type { FormCheckboxModel, LegacyControlModel } from "@excel/core/form-control";
 import { formCheckboxFromModel } from "@excel/core/form-control";
+import { boundsRef } from "@excel/core/hyperlink";
 import { imageCreate } from "@excel/core/image";
-import { loadDefinedNamesModel, loadWorkbookModel } from "@excel/core/model-load";
+import { adoptWorkbookContents, loadDefinedNamesModel } from "@excel/core/model-load";
+import { noteAsRead } from "@excel/core/note";
 import type { OpaqueSourceRelationship } from "@excel/core/opaque-part";
 import { applyPrintName, isPrintName, type PrintSetup } from "@excel/core/print-names";
+import { attachHyperlink } from "@excel/core/sheet-hyperlinks";
+import { markStoredSpills } from "@excel/core/stored-spills";
+import { shareCellStyle } from "@excel/core/style-sharing";
 import { StyledBlankGrid, takeStyledBlanks } from "@excel/core/styled-blanks";
-import { adoptLoadedTotals, createTable, tableSetModel, type TableModel } from "@excel/core/table";
+import {
+  adoptLoadedTotals,
+  createTable,
+  sanitizeTableName,
+  tableName,
+  tableSetModel,
+  type TableModel
+} from "@excel/core/table";
+import {
+  createReadLosses,
+  dropFromSheet,
+  dropFromWorkbook,
+  reportKept
+} from "@excel/core/unsupported";
 import type { WorkbookData } from "@excel/core/workbook-core";
 import {
   registerWorkbookImage,
@@ -36,8 +54,8 @@ import {
   getWorksheets,
   isNormalCellStyleName
 } from "@excel/core/workbook-core";
-import type { WorkbookModel } from "@excel/core/workbook.browser";
-import { addWorksheet, createWorkbook, getWorkbookModel } from "@excel/core/workbook.browser";
+import { getWorkbookModelForHash } from "@excel/core/workbook-model";
+import { addWorksheet, createWorkbook } from "@excel/core/workbook.browser";
 import {
   addBackgroundImage,
   mergeCells,
@@ -48,7 +66,7 @@ import {
 import type { Worksheet } from "@excel/core/worksheet";
 import { getCell, setStyledBlankRanges, type WorksheetData } from "@excel/core/worksheet-core";
 import { ExcelPackageError, XlsbFormulaDecodeError, XlsbParseError } from "@excel/errors";
-import { getValue, setStyle, setValue } from "@excel/surface/cell";
+import { setStyle, setValue } from "@excel/surface/cell";
 import { setStyle as setColumnStyle, setWidth as setColumnWidth } from "@excel/surface/column";
 import { setHeight as setRowHeight, setStyle as setRowStyle } from "@excel/surface/row";
 import type { Style } from "@excel/types";
@@ -101,7 +119,7 @@ import { pairCtrlProps } from "@excel/xlsx/xform/drawing/ctrl-prop-pairing";
 import { parseXformStream } from "@excel/xlsx/xform/parse-xform";
 import { appendAll } from "@utils/array";
 import { excelNameKey } from "@utils/name-key";
-import { excelToDate } from "@utils/utils";
+import { excelToDateIfInRange } from "@utils/utils";
 import { XmlError } from "@xml/errors";
 
 /** What a read could not fully recover, for the caller to inspect. */
@@ -187,7 +205,8 @@ export async function readXlsbPackage(
 
 /** A package read but not yet applied to anything. */
 export interface ParsedXlsbPackage {
-  readonly model: WorkbookModel;
+  /** The workbook the file was read into, for `adoptWorkbookContents` to hand its contents to the caller's. */
+  readonly workbook: WorkbookData;
   readonly diagnostics: XlsbReadDiagnostics;
   /**
    * The package's own bytes, when the caller may want them back verbatim.
@@ -290,7 +309,7 @@ export async function parseXlsbPackage(
   // records they came from exactly, which is what the option's name promises and what `passthrough.node.test.ts` pins.
   const lossyRead = options.formulas === "cached";
   return {
-    model: getWorkbookModel(scratch),
+    workbook: scratch,
     diagnostics,
     ...(lossyRead ? {} : { source: bytes })
   };
@@ -298,7 +317,7 @@ export async function parseXlsbPackage(
 
 /** Apply a parsed package, replacing whatever the workbook held. */
 export function commitXlsbRead(workbook: WorkbookData, parsed: ParsedXlsbPackage): void {
-  loadWorkbookModel(workbook, parsed.model);
+  adoptWorkbookContents(workbook, parsed.workbook);
   // **The bytes this workbook arrived as, and what its model hashed to at that moment.**
   //
   // Kept so that writing it back *unchanged* can return the original package instead of rebuilding one. That is not
@@ -313,7 +332,10 @@ export function commitXlsbRead(workbook: WorkbookData, parsed: ParsedXlsbPackage
     (workbook as unknown as { _xlsbSource?: { bytes: Uint8Array; hash: Uint8Array } })._xlsbSource =
       {
         bytes: parsed.source,
-        hash: modelHash(parsed.model)
+        // Hashed from the workbook as committed, its rows built one at a time as the walk reaches them: a whole model
+        // built for the walk peaked at the size of a second workbook. It hashes as `getWorkbookModel` does, which is
+        // what a write compares against.
+        hash: modelHash(getWorkbookModelForHash(workbook))
       };
   }
 }
@@ -414,8 +436,13 @@ async function readInto(
     workbook.protection = bookProtection as never;
   }
 
-  /** Losses in the order they were found, as `Sheet!A1: reason` or `Sheet: reason`. */
-  const lost: string[] = [];
+  /**
+   * Losses in the order they were found, as `Sheet!A1: reason` or `Sheet: reason`. What is reported but kept
+   * (`reportKept`) is what a write carries back regardless, so recording it as dropped would make every later write of
+   * an ordinary Excel file refuse.
+   */
+  const losses = createReadLosses();
+  const lost = losses.lost;
 
   // **Through the same classification the XLSX reader uses.** A name arrives as the text Excel shows for its
   // definition — exactly what `<definedName>` holds in the XLSX form of the same workbook — so a reference, a
@@ -444,14 +471,18 @@ async function readInto(
       }))
   );
   for (const position of malformedSheets) {
-    lost.push(`sheet ${position}: the workbook's record for it could not be decoded`);
+    dropFromWorkbook(
+      losses,
+      `sheet ${position}: the workbook's record for it could not be decoded`
+    );
   }
   for (const name of undecodableNames) {
-    lost.push(`${name}: defined name whose definition could not be decoded`);
+    dropFromWorkbook(losses, `${name}: defined name whose definition could not be decoded`);
   }
-  // A name whose record defines nothing. It cannot enter the model, and a formula that names one keeps the name.
+  // A name whose record defines nothing. It cannot enter the model, and a formula that names one keeps the name —
+  // which is what Excel's own future-function placeholders (`_xlfn.CONCAT`) are, so nothing a write needs is gone.
   for (const name of undefinedNames) {
-    lost.push(`${name}: defined name with no definition`);
+    reportKept(losses, `${name}: defined name with no definition`);
   }
 
   // Before the sheets, so that a malformed properties part fails the read rather than half of it.
@@ -466,7 +497,8 @@ async function readInto(
     // What is left after the runs are read: an entry whose trailing bytes are not formatting runs — phonetic
     // data, or a record longer than the shape it declares. The text survives and whatever those bytes meant
     // does not, which is still worth naming.
-    lost.push(
+    dropFromWorkbook(
+      losses,
       `xl/sharedStrings.bin: unreadable trailing bytes on ${readStrings.richCount} string(s)`
     );
   }
@@ -501,12 +533,13 @@ async function readInto(
   if (styles !== undefined && styles.dxfs.length > 0) {
     workbook._dxfs = [...styles.dxfs];
   }
-  appendAll(
-    lost,
-    [...(styles?.dxfUnread ?? []), ...(styles?.danglingFormats ?? [])].map(
-      entry => `xl/styles.bin: ${entry}`
-    )
-  );
+  for (const entry of styles?.dxfUnread ?? []) {
+    dropFromWorkbook(losses, `xl/styles.bin: ${entry}`);
+  }
+  // A format naming a number format id the part does not define has no code to lose; the id is what is kept.
+  for (const entry of styles?.danglingFormats ?? []) {
+    reportKept(losses, `xl/styles.bin: ${entry}`);
+  }
   // Font index 0 is what an unstyled cell inherits, so it belongs to the workbook rather than to any
   // cell format. `writeStyles` reads it back from here; without it an XLSB round trip replaced the
   // author's default with Calibri 11.
@@ -521,6 +554,8 @@ async function readInto(
   const undecodedFormulas: string[] = [];
   const cachedOnlyFormulas: string[] = [];
   const sharedFormulaCells: string[] = [];
+  /** The sheet each of `sharedFormulaCells` is on. */
+  const sharedFormulaSheets: { id: number; name: string }[] = [];
 
   // Everything the reader did not interpret, preserved verbatim. The corpus makes the cost of not
   // doing this concrete: two workbooks carry `xl/vbaProject.bin`, one carries
@@ -728,7 +763,9 @@ async function readInto(
         // Modelled, so both writers author it again: preserving the original as well left a second table part
         // behind — a `.bin` one inside an XLSX conversion, beside the `table1.xml` written from the model.
         readTableParts.add(target!.toLowerCase());
-        tableContext.set(table.name, {
+        // Under the name the workbook stores it as (`_T2` for a file's `T2`), so a `PtgList` decodes to a reference
+        // naming the table the workbook holds.
+        tableContext.set(sanitizeTableName(table.name), {
           id: table.id,
           columns: table.columns.map(column => column.name),
           // The sheet the table is on — what a `PtgList`'s `ixti` names. Unused on the read side, where
@@ -767,6 +804,7 @@ async function readInto(
     const path = resolved?.path ?? `xl/worksheets/sheet${index + 1}.bin`;
     const part = findPart(entries, path);
     const worksheet = addWorksheet(workbook, name, { state: sheet.state });
+    const owner = { id: worksheet.id, name };
     // Attached to the sheet rather than to its position, so it travels with the sheet.
     const sheetRelationships =
       resolved === undefined ? undefined : inboundBySource.get(resolved.path);
@@ -794,7 +832,9 @@ async function readInto(
       // A caller editing this placeholder is the sharp edge: it is an ordinary worksheet on the public surface, and the
       // XLSB writer skips it, so cells written into it are discarded. That is the strongest argument for doing the
       // larger piece of work, and it is why this comment records the decision rather than only the mechanism.
-      lost.push(`${name}: chartsheet read as an empty worksheet`);
+      // Reported, not dropped: the chartsheet's part is preserved and written back (below), and an XLSX write
+      // reports the `.bin` sheet it cannot carry itself.
+      reportKept(losses, `${name}: chartsheet read as an empty worksheet`);
       // Marked so the writer does not give the placeholder a part of its own. The chartsheet's real part is preserved
       // and reachable; without this, writing the workbook back emitted both and left one declared sheet with two
       // relationship targets — see `WorksheetData._chartsheetPlaceholder`.
@@ -806,7 +846,7 @@ async function readInto(
       // and a whole worksheet's worth of content is missing. Reported so strict mode can refuse: a
       // structural loss this large reaching the caller unremarked, while a single undecodable cell
       // did not, was the wrong way round.
-      lost.push(`${name}: worksheet part is missing from the package`);
+      dropFromSheet(losses, owner, `${name}: worksheet part is missing from the package`);
     }
     if (!part || resolved?.isChartsheet === true) {
       // A sheet declared in the workbook with no part is a broken package, which the validator
@@ -862,22 +902,19 @@ async function readInto(
       cachedOnlyFormulas,
       read.cachedOnlyFormulas.map(address => `${name}!${address}`)
     );
-    appendAll(
-      lost,
-      read.undecodedFormulas.map(address => `${name}!${address}: formula expression`)
-    );
-    appendAll(
-      lost,
-      read.errorCells.map(address => `${name}!${address}: error value`)
-    );
-    appendAll(
-      lost,
-      read.unreadConditionalFormats.map(entry => `${name}!${entry} (conditional formatting rule)`)
-    );
+    for (const address of read.undecodedFormulas) {
+      dropFromSheet(losses, owner, `${name}!${address}: formula expression`);
+    }
+    for (const address of read.errorCells) {
+      dropFromSheet(losses, owner, `${name}!${address}: error value`);
+    }
+    for (const entry of read.unreadConditionalFormats) {
+      dropFromSheet(losses, owner, `${name}!${entry} (conditional formatting rule)`);
+    }
     // Counted rather than listed: a sheet whose every cell uses an unimplemented record would
     // otherwise produce one line per cell and bury the rest of the report.
     for (const [record, count] of read.unreadRecords) {
-      lost.push(`${name}: ${count} cell(s) in ${record}`);
+      dropFromSheet(losses, owner, `${name}: ${count} cell(s) in ${record}`);
     }
 
     // The drawing reference the sheet already carried. Kept on the worksheet so it travels with the
@@ -1074,6 +1111,8 @@ async function readInto(
         style: styleWithKeptFormat(styles, range.styleIndex)
       }))
     );
+    // The cached values of each dynamic array's stored spill are its own, not data blocking it — as a loaded sheet's.
+    markStoredSpills(worksheet);
 
     if (read.sparklineGroups.length > 0) {
       // Assigned onto the sheet so the next write emits them again. This is `_sparklineGroups`, the field
@@ -1216,7 +1255,11 @@ async function readInto(
               : resolveRelationshipTarget(vmlTarget!, imageRel.target, imageRel.targetMode);
           const imageBytes = imageTarget === undefined ? undefined : findPart(entries, imageTarget);
           if (imageBytes === undefined) {
-            lost.push(`${name}: header image, whose part the package does not contain`);
+            dropFromSheet(
+              losses,
+              owner,
+              `${name}: header image, whose part the package does not contain`
+            );
             continue;
           }
           const imageId = registerWorkbookImage(workbook, {
@@ -1257,7 +1300,11 @@ async function readInto(
         } as never);
         addBackgroundImage(worksheet, imageId as never);
       } else {
-        lost.push(`${name}: background image, whose part the package does not contain`);
+        dropFromSheet(
+          losses,
+          owner,
+          `${name}: background image, whose part the package does not contain`
+        );
       }
     }
 
@@ -1349,7 +1396,10 @@ async function readInto(
         adoptLoadedTotals(worksheet, model, model.tableRef ?? model.ref);
         const handle = createTable(worksheet, model);
         tableSetModel(handle, model);
-        (worksheet.tables as Record<string, unknown>)[model.name] = handle;
+        // Registered under the name it is stored as, with the workbook too, so a second table cannot take it.
+        const stored = tableName(handle);
+        (worksheet.tables as Record<string, unknown>)[stored] = handle;
+        workbook._tableNames.add(excelNameKey(stored));
       }
     }
 
@@ -1375,7 +1425,7 @@ async function readInto(
       // owns the default margins, protection and `editAs` block that Excel expects alongside the
       // text. Assigning `comment` directly would produce a note Excel renders without a box.
       const cell = getCell(worksheet, comment.ref);
-      cellSetNote(cell, { texts: [...comment.texts] });
+      cellSetComment(cell, noteAsRead({ texts: [...comment.texts] }));
     }
 
     // Hyperlinks. `BrtHLink` names a relationship, not a URL: the destination is a
@@ -1386,7 +1436,9 @@ async function readInto(
       for (const [index, link] of read.hyperlinks.entries()) {
         const target = hyperlinkTargets[index];
         if (target === undefined) {
-          lost.push(
+          dropFromSheet(
+            losses,
+            owner,
             `${name}!${encodeCol(link.ref.firstColumn)}${link.ref.firstRow + 1}: ` +
               (link.relId === ""
                 ? "hyperlink with no destination"
@@ -1394,28 +1446,20 @@ async function readInto(
           );
           continue;
         }
-        // A hyperlink applies to a *range*; the model holds one per cell. The cell's existing text is
-        // kept as the link's display text, which is what `Cell.getValue` returns for a hyperlink cell —
-        // replacing it with the URL would show the address where the label belongs.
-        for (let row = link.ref.firstRow; row <= link.ref.lastRow; row++) {
-          for (let column = link.ref.firstColumn; column <= link.ref.lastColumn; column++) {
-            const address = `${encodeCol(column)}${row + 1}`;
-            const existing = getValue(worksheet, address);
-            // The label is whatever the cell already said. When it said nothing the *destination* becomes
-            // the label, which is both what Excel displays for an unlabelled link and what the cell model
-            // requires: `Cell.setValue` only classifies a value as a hyperlink when it carries non-empty
-            // text, so `{ text: "", hyperlink }` is stored as a plain object and `getHyperlink` returns
-            // nothing. An earlier version wrote `String(existing ?? target)` instead, which stringified a
-            // *non-string* value — a link over a number came back labelled with that number, and one over
-            // an already-linked cell with the JSON of its own value.
-            const label = typeof existing === "string" && existing !== "" ? existing : target;
-            setValue(worksheet, address, {
-              text: label,
-              hyperlink: target,
-              ...(link.tooltip === "" ? {} : { tooltip: link.tooltip })
-            } as never);
-          }
-        }
+        // A link annotates a range and leaves the values under it alone. Attached through the rule every reader
+        // shares: on a single text or formula cell the value carries it, otherwise the sheet holds it beside the
+        // values — so a link over a number is not turned into text, and none is labelled with its own URL.
+        attachHyperlink(worksheet, {
+          ref: boundsRef({
+            top: link.ref.firstRow + 1,
+            left: link.ref.firstColumn + 1,
+            bottom: link.ref.lastRow + 1,
+            right: link.ref.lastColumn + 1
+          }),
+          ...target,
+          ...(link.tooltip === "" ? {} : { tooltip: link.tooltip }),
+          ...(link.display === "" ? {} : { display: link.display })
+        });
       }
     }
 
@@ -1472,7 +1516,12 @@ async function readInto(
     }
     // A setting outside the format's vocabulary is read as absent and kept as read, so that writing the sheet back
     // neither refuses a value the caller never set nor loses one the file had; `unrecognizedValues` reports it.
-    lost.push(...setAsideInvalidSheetSettings(name, worksheet));
+    for (const entry of setAsideInvalidSheetSettings(name, worksheet)) {
+      dropFromSheet(losses, owner, entry);
+    }
+    while (sharedFormulaSheets.length < sharedFormulaCells.length) {
+      sharedFormulaSheets.push(owner);
+    }
   }
 
   // Print areas and print titles, now that the sheets exist. They arrived as `_xlnm.*` defined names
@@ -1481,7 +1530,7 @@ async function readInto(
   for (const named of printNames) {
     const worksheet = readSheets[named.localSheetId ?? -1];
     if (worksheet === undefined) {
-      lost.push(`${named.name}: names a sheet the workbook does not have`);
+      dropFromWorkbook(losses, `${named.name}: names a sheet the workbook does not have`);
       continue;
     }
     const setup = (worksheet.pageSetup ?? {}) as PrintSetup;
@@ -1489,10 +1538,11 @@ async function readInto(
     worksheet.pageSetup = setup as never;
   }
 
-  appendAll(
-    lost,
-    sharedFormulaCells.map(address => `${address}: shared formula`)
-  );
+  sharedFormulaCells.forEach((address, index) => {
+    dropFromSheet(losses, sharedFormulaSheets[index]!, `${address}: shared formula`);
+  });
+  // What every later write reports again — see `WorkbookCore._droppedWhenRead`.
+  workbook._droppedWhenRead = losses.dropped;
   return {
     unreadRecords,
     unknownRecords,
@@ -1530,10 +1580,14 @@ function applyCell(
     // forwarding record in every cell an array's range covers — omitting them makes Excel crash rather than
     // repair — while XLSX carries only the cells the author actually filled. So an XLSB written from a model
     // whose array range has gaps contains cells the XLSX does not, and `parity.node.test.ts` names that case.
+    // A member's cached error is the record's `BErr`, read as its text and flagged — `{ error }` in the model, as
+    // for any other error cell. Taken as the value alone it read back as the four characters "#N/A".
     setValue(
       worksheet,
       address,
-      (asDateIfFormatted(cell.value, cell, styles, date1904) ?? cell.value) as never
+      (cell.isError === true && typeof cell.value === "string"
+        ? { error: cell.value }
+        : (asDateIfFormatted(cell.value, cell, styles, date1904) ?? cell.value)) as never
     );
     applyCellFormat(worksheet, address, cell, styles);
     return;
@@ -1546,7 +1600,10 @@ function applyCell(
     // read from XLSB and written back lost the sharing and kept only the numbers.
     setValue(worksheet, address, {
       sharedFormula: `${encodeCol(cell.sharedFormulaOrigin.column)}${cell.sharedFormulaOrigin.row + 1}`,
-      result: asDateIfFormatted(cell.value, cell, styles, date1904) ?? undefined
+      result:
+        cell.isError === true && typeof cell.value === "string"
+          ? { error: cell.value }
+          : (asDateIfFormatted(cell.value, cell, styles, date1904) ?? undefined)
     } as never);
     markStoredOrdinaryFormula(getCell(worksheet, address)._value.model);
     applyCellFormat(worksheet, address, cell, styles);
@@ -1632,7 +1689,7 @@ function asDateIfFormatted(
   date1904: boolean
 ): string | number | boolean | Date | null {
   return typeof value === "number" && formatsDate(cell, styles)
-    ? excelToDate(value, date1904)
+    ? excelToDateIfInRange(value, date1904)
     : value;
 }
 
@@ -1696,6 +1753,19 @@ function applyCellFormat(
     // The default format — see `styleAt`.
     return;
   }
+  // A cell inheriting nothing from its row or column takes its format whole, through one frozen object per format
+  // shared by every cell naming it — as the XLSX and `.xls` readers' cells do. `Cell.setStyle` copies at the public
+  // boundary, which cost an object per cell: about 140 bytes of retained heap each on a 1.3M-cell workbook. A cell
+  // under a styled row or column still merges, so the facets its format leaves unstated stay the row's.
+  const shared = sharedCellFormat(styles, cell);
+  if (shared === undefined) {
+    return;
+  }
+  const target = getCell(worksheet, address);
+  if (Object.keys(target.style).length === 0) {
+    shareCellStyle(target, shared);
+    return;
+  }
   const indexed = styleAt(styles, cell.styleIndex);
   const style = {
     ...indexed,
@@ -1711,6 +1781,40 @@ function applyCellFormat(
     }
   }
 }
+
+/**
+ * The whole style a cell naming format `cell.styleIndex` with `cell.numberFormat` has — what {@link applyCellFormat}
+ * gives a cell with nothing inherited — built once per format and number format, or `undefined` for none.
+ */
+function sharedCellFormat(
+  styles: StyleTable | undefined,
+  cell: ReadCell
+): Partial<Style> | undefined {
+  const table = styles ?? NO_STYLES;
+  let byIndex = sharedCellFormats.get(table);
+  if (byIndex === undefined) {
+    byIndex = new Map();
+    sharedCellFormats.set(table, byIndex);
+  }
+  const key = `${cell.styleIndex}\u0000${cell.numberFormat ?? ""}`;
+  if (!byIndex.has(key)) {
+    const style: Partial<Style> = {
+      ...styleAt(styles, cell.styleIndex),
+      ...(cell.numberFormat === undefined ? {} : { numFmt: cell.numberFormat })
+    };
+    const keptId =
+      cell.numberFormat === undefined ? keptFormatIdAt(styles, cell.styleIndex) : undefined;
+    if (keptId !== undefined) {
+      delete style.numFmt;
+      keepNumFmtId(style, keptId);
+    }
+    byIndex.set(key, Object.keys(style).length === 0 && keptId === undefined ? undefined : style);
+  }
+  return byIndex.get(key);
+}
+
+const sharedCellFormats = new WeakMap<object, Map<string, Partial<Style> | undefined>>();
+const NO_STYLES = {};
 
 /**
  * The built-in number-format id the cell format `index` names without a code — see `kept-num-fmt.ts` — or
@@ -2402,9 +2506,14 @@ function tableDataRows(
 function hyperlinkTarget(
   link: ReadHyperlink,
   targets: ReadonlyMap<string, string>
-): string | undefined {
+): { target: string; location?: string } | { location: string } | undefined {
   if (link.relId === "") {
-    return link.location === "" ? undefined : `#${link.location}`;
+    return link.location === "" ? undefined : { location: link.location };
   }
-  return targets.get(link.relId);
+  const target = targets.get(link.relId);
+  if (target === undefined) {
+    return undefined;
+  }
+  // A relationship and a location together are a place inside the external destination, kept apart as XLSX keeps them.
+  return link.location === "" ? { target } : { target, location: link.location };
 }

@@ -1,6 +1,13 @@
 import { Enums } from "@excel/core/enums";
 import type { LegacyControlModel } from "@excel/core/form-control";
 import { formCheckboxPlacement } from "@excel/core/form-control-placement";
+import type { SheetHyperlink } from "@excel/core/hyperlink";
+import {
+  carriesLinkOnValue,
+  linkDestination,
+  linkFromDestination,
+  normalizeLinkRef
+} from "@excel/core/hyperlink";
 import type { ImageModel } from "@excel/core/image";
 import { rangeCreate, rangeExpand } from "@excel/core/range";
 import { StyledBlankRuns, takeStyledBlanks } from "@excel/core/styled-blanks";
@@ -247,7 +254,23 @@ function mergeConditionalFormattings(
       const rule = extRule.x14Id ? ruleMap[extRule.x14Id] : undefined;
       if (rule) {
         // merge with matching rule
-        mergeRule(rule, extRule);
+        if (
+          rule.type === "dataBar" &&
+          (rule.minLength !== undefined || rule.maxLength !== undefined)
+        ) {
+          // The classic element stated lengths of its own, and Excel then ignores the `x14` ones.
+          const {
+            minLength: _min,
+            maxLength: _max,
+            ...rest
+          } = extRule as typeof extRule & {
+            minLength?: number;
+            maxLength?: number;
+          };
+          mergeRule(rule, rest as MergeableCfRule);
+        } else {
+          mergeRule(rule, extRule);
+        }
       } else if (cfMap[extCf.ref]) {
         // reuse existing cf ref
         cfMap[extCf.ref].rules.push(extRule);
@@ -278,8 +301,31 @@ interface ReconcileRowModel {
 
 /** What a sheet's `<hyperlinks>` and comments part say about one cell. */
 interface CellAnnotation {
-  hyperlink?: string;
+  hyperlink?: SheetHyperlink;
   comment?: unknown;
+}
+
+/**
+ * Whether a reconciled cell model's value carries a link — text or an ordinary formula, the rule `core/hyperlink.ts`
+ * states for every reader. Anything else keeps its value and the sheet keeps the link.
+ */
+function carriesLink(cell: ReconcileCellModel): boolean {
+  const model = cell as ReconcileCellModel & {
+    type?: number;
+    value?: unknown;
+    shareType?: string;
+    sharedFormula?: string;
+  };
+  switch (model.type) {
+    case Enums.ValueType.String:
+      return typeof model.value === "string" && model.value !== "";
+    case Enums.ValueType.RichText:
+      return true;
+    case Enums.ValueType.Formula:
+      return model.shareType === undefined && model.sharedFormula === undefined;
+    default:
+      return false;
+  }
 }
 
 /**
@@ -323,8 +369,9 @@ function addressRowNumber(address: string): number {
  */
 function attachAnnotations(
   rows: ReconcileRowModel[],
-  hyperlinks: ReadonlyMap<string, string>,
-  comments: ReadonlyMap<string, unknown>
+  hyperlinks: ReadonlyMap<string, SheetHyperlink>,
+  comments: ReadonlyMap<string, unknown>,
+  sheetLinks: SheetHyperlink[]
 ): void {
   const byRow = new Map<number, Map<string, CellAnnotation>>();
   function annotation(address: string): CellAnnotation | undefined {
@@ -373,16 +420,22 @@ function attachAnnotations(
       // First cell with the address wins, as before.
       inRow.delete(cell!.address!);
       if (entry.hyperlink !== undefined) {
-        attachHyperlink(cell, entry.hyperlink);
+        if (carriesLink(cell!)) {
+          attachHyperlink(cell, linkDestination(entry.hyperlink), entry.hyperlink.tooltip);
+        } else {
+          sheetLinks.push(entry.hyperlink);
+        }
       }
       if (entry.comment !== undefined) {
         cell!.comment = entry.comment;
       }
     }
     appendCommentCells(row, inRow);
+    keepUnmatchedLinks(inRow, sheetLinks);
   }
   // Rows that hold no `<c>` at all, only comments.
   for (const [number, inRow] of byRow) {
+    keepUnmatchedLinks(inRow, sheetLinks);
     const row: ReconcileRowModel = { number, cells: [] };
     appendCommentCells(row, inRow);
     if (row.cells!.length > 0) {
@@ -392,6 +445,18 @@ function attachAnnotations(
   }
   if (rowsAdded) {
     rows.sort((left, right) => left.number - right.number);
+  }
+}
+
+/** A link whose cell has no `<c>` is the sheet's: an empty cell does not need to be created to hold one. */
+function keepUnmatchedLinks(
+  inRow: ReadonlyMap<string, CellAnnotation>,
+  sheetLinks: SheetHyperlink[]
+): void {
+  for (const entry of inRow.values()) {
+    if (entry.hyperlink !== undefined) {
+      sheetLinks.push(entry.hyperlink);
+    }
   }
 }
 
@@ -714,6 +779,8 @@ class WorkSheetXform extends BaseXform {
     // A value a reader set aside goes back as it was read, wherever no one has set the field since.
     Object.assign(model, withKeptSheetSettings(model));
     options.merges = new Merges();
+    // The links the sheet holds beside its values; the cells' own are collected as the cells are prepared.
+    const sheetLinks: readonly SheetHyperlink[] = model.hyperlinks ?? [];
     model.hyperlinks = options.hyperlinks = [];
     model.comments = options.comments = [];
 
@@ -744,6 +811,25 @@ class WorkSheetXform extends BaseXform {
     this.map.cols.prepare(model.cols, options);
     options.columnStyleId = columnStyleLookup(model.cols);
     this.map.sheetData.prepare(model.rows, options);
+    if (sheetLinks.length > 0) {
+      // A cell whose value carries a link answers for itself; a second `<hyperlink>` for the same cell would be two.
+      const carried = new Set(model.hyperlinks.map(link => link.address));
+      for (const link of sheetLinks) {
+        if (!carried.has(link.ref)) {
+          const inside = link.target !== undefined && link.location !== undefined;
+          model.hyperlinks.push({
+            address: link.ref,
+            // A place inside an external destination keeps its two parts apart, as it was read: the relationship's
+            // `Target` and the element's `location`.
+            ...(inside
+              ? { target: link.target, location: link.location }
+              : { target: linkDestination(link) }),
+            ...(link.tooltip === undefined ? {} : { tooltip: link.tooltip }),
+            ...(link.display === undefined ? {} : { display: link.display })
+          });
+        }
+      }
+    }
     dropUnwrittenBlanks(model);
     this.map.conditionalFormatting.prepare(model.conditionalFormattings, options);
     // The workbook's date system, recorded on the *worksheet* model so that `render` — which runs on a
@@ -1873,17 +1959,46 @@ class WorkSheetXform extends BaseXform {
         commentsMap.set(comment.ref, comment);
       }
     }
-    const hyperlinkMap = new Map<string, string>();
+    // A link over one cell is matched to that cell, which carries it when it holds text or a formula; a link over a
+    // range, or a destination the part does not resolve, is not matched to anything. See `core/hyperlink.ts`.
+    const hyperlinkMap = new Map<string, SheetHyperlink>();
+    const sheetLinks: SheetHyperlink[] = [];
     for (const hyperlink of model.hyperlinks ?? []) {
+      let destination: { target: string; location?: string } | { location: string } | undefined;
       if (hyperlink.rId) {
-        // External link: resolve target from relationship
+        // External link: resolve target from relationship, with the place inside it kept apart when one is given —
+        // the two are written back the same way, and `target#location` as one string would not be.
         const rel = rels[hyperlink.rId];
         if (rel) {
-          hyperlinkMap.set(hyperlink.address, rel.Target);
+          destination =
+            hyperlink.location === undefined
+              ? { target: rel.Target }
+              : { target: rel.Target, location: hyperlink.location };
         }
       } else if (hyperlink.target) {
         // Internal link: target was restored from location attribute (with "#" prefix)
-        hyperlinkMap.set(hyperlink.address, hyperlink.target);
+        destination = linkFromDestination(hyperlink.target);
+      }
+      if (destination === undefined || typeof hyperlink.address !== "string") {
+        continue;
+      }
+      let ref: string;
+      try {
+        ref = normalizeLinkRef(hyperlink.address);
+      } catch {
+        continue;
+      }
+      const link: SheetHyperlink = {
+        ref,
+        ...destination,
+        ...(hyperlink.tooltip ? { tooltip: hyperlink.tooltip } : {}),
+        ...(hyperlink.display === undefined ? {} : { display: hyperlink.display })
+      };
+      if (!carriesLinkOnValue(link, "text")) {
+        // A range, or a place inside an external destination: the sheet's, whatever the cell holds.
+        sheetLinks.push(link);
+      } else {
+        hyperlinkMap.set(ref, link);
       }
     }
     // Attached after the cell pass, because a hyperlink's display text is the resolved value.
@@ -1943,7 +2058,7 @@ class WorkSheetXform extends BaseXform {
     // Found by the cross-container check in `verify-xlsb-corpus`, which is worth saying because an XLSX round trip
     // never showed it: a workbook this library *wrote* put values in those cells, so the comment always had one.
     if (hyperlinkMap.size > 0 || commentsMap.size > 0) {
-      attachAnnotations(model.rows as ReconcileRowModel[], hyperlinkMap, commentsMap);
+      attachAnnotations(model.rows as ReconcileRowModel[], hyperlinkMap, commentsMap, sheetLinks);
     }
     this.map.conditionalFormatting.reconcile(model.conditionalFormattings, options);
     // A `type: "date"` bound is a serial, so it needs the workbook's epoch just as a cell value does. Reconcile
@@ -2065,7 +2180,12 @@ class WorkSheetXform extends BaseXform {
     });
 
     delete model.relationships;
-    delete model.hyperlinks;
+    // What remains are the links the sheet holds beside its values — `WorksheetModel.hyperlinks`.
+    if (sheetLinks.length > 0) {
+      model.hyperlinks = sheetLinks;
+    } else {
+      delete model.hyperlinks;
+    }
     delete model.comments;
   }
 }

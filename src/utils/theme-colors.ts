@@ -651,3 +651,67 @@ function toHex2(n: number): string {
   const h = Math.max(0, Math.min(255, n)).toString(16).toUpperCase();
   return h.length < 2 ? "0" + h : h;
 }
+
+/**
+ * The legacy indexed-colour palette, entries 8–63: BIFF8's default palette ([MS-XLS] 2.5.161)
+ * and SpreadsheetML's default `indexedColors` (ECMA-376 §18.8.27). Indexes 0–7 repeat 8–15;
+ * 64 and 65 are the system foreground and background.
+ */
+export const LEGACY_INDEXED_PALETTE: readonly string[] = Object.freeze([
+  "000000",
+  "FFFFFF",
+  "FF0000",
+  "00FF00",
+  "0000FF",
+  "FFFF00",
+  "FF00FF",
+  "00FFFF",
+  "800000",
+  "008000",
+  "000080",
+  "808000",
+  "800080",
+  "008080",
+  "C0C0C0",
+  "808080",
+  "9999FF",
+  "993366",
+  "FFFFCC",
+  "CCFFFF",
+  "660066",
+  "FF8080",
+  "0066CC",
+  "CCCCFF",
+  "000080",
+  "FF00FF",
+  "FFFF00",
+  "00FFFF",
+  "800080",
+  "800000",
+  "008080",
+  "0000FF",
+  "00CCFF",
+  "CCFFFF",
+  "CCFFCC",
+  "FFFF99",
+  "99CCFF",
+  "FF99CC",
+  "CC99FF",
+  "FFCC99",
+  "3366FF",
+  "33CCCC",
+  "99CC00",
+  "FFCC00",
+  "FF9900",
+  "FF6600",
+  "666699",
+  "969696",
+  "003366",
+  "339966",
+  "003300",
+  "333300",
+  "993300",
+  "993366",
+  "333399",
+  "333333"
+]);

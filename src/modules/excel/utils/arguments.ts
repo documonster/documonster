@@ -227,7 +227,8 @@ const sheetProtectionShape = {
   algorithmName: s.string().optional(),
   hashValue: s.string().optional(),
   saltValue: s.string().optional(),
-  spinCount: coercedCount()
+  spinCount: coercedCount(),
+  legacyPasswordHash: s.string().optional()
 };
 const sheetProtectionSchema = s.object({
   ...sheetProtectionShape,

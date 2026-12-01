@@ -82,6 +82,18 @@ describe("BrtDVal flags", () => {
       (flagsOf({ type: "custom", operator: "greaterThan", formulae: ["A1>0"] }) >>> 20) & 0x0f
     ).toBe(0);
   });
+
+  it("reads fSuppressCombo back as a list's showDropDown", () => {
+    const payload = encodeValidation(
+      { ranges: ["A1"], rule: { type: "list", formulae: ['"a,b"'], showDropDown: true } as never },
+      {},
+      "test"
+    );
+    expect((new DataView(payload!.buffer, payload!.byteOffset).getUint32(0, true) >>> 9) & 1).toBe(
+      1
+    );
+    expect(readValidation(payload!, "test")?.rule).toMatchObject({ showDropDown: true });
+  });
 });
 
 describe("BrtDVal structure", () => {

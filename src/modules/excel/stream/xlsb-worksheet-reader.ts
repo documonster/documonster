@@ -41,7 +41,7 @@ import { showsDate } from "@excel/utils/kept-num-fmt";
 import { XlsbReader } from "@excel/xlsb/binary";
 import { errorTextOf } from "@excel/xlsb/error-values";
 import type { BinaryReader } from "@utils/binary";
-import { excelToDate } from "@utils/utils";
+import { excelToDateIfInRange } from "@utils/utils";
 
 /** The sheet's last column, zero-based. `encodeCol` refuses anything past it, and so does this reader. */
 const MAX_COLUMN_INDEX = 16_383;
@@ -268,7 +268,7 @@ function readWideString(reader: BinaryReader): string {
  * There is now one tokenizer for number formats (`@utils/number-format`), shared with display and `TEXT`.
  */
 function dated(value: number, isDate: boolean, context: XlsbRowContext): number | Date {
-  return isDate ? excelToDate(value, context.date1904) : value;
+  return isDate ? excelToDateIfInRange(value, context.date1904) : value;
 }
 
 /** The assembled row, through the core factory so it is the same shape the XML path yields. */

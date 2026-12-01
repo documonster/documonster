@@ -90,8 +90,8 @@ widened.`
 
 ## Spreadsheets
 - \`sheet_read\` — read a bounded window.
-- \`sheet_write\` — create an .xlsx or .xlsb from a spec, images included.
-- \`sheet_edit\` — patch an existing .xlsx or .xlsb; \`add_image\` places a picture.
+- \`sheet_write\` — create an .xlsx, .xlsb or .xls from a spec, images included.
+- \`sheet_edit\` — patch an existing .xlsx, .xlsb or .xls (kept in its format); \`add_image\` places a picture.
 - \`formula_evaluate\` — evaluate a formula against supplied values.
 
 ## Documents
@@ -138,7 +138,7 @@ widened.`
 - reading a password-protected document
 - PDF → Word, or any conversion with a PDF as the source
 - OCR: a scanned PDF page yields no text, and a scanned form has no fields
-- legacy binary .doc / .xls
+- legacy binary .doc (a legacy .xls *is* read and written: BIFF8, HTML and Excel 2003 XML)
 - pivot tables (the library supports them; no tool does yet)
 - an image in a Word **header or footer** placeholder — the template engine
   substitutes images in the body only

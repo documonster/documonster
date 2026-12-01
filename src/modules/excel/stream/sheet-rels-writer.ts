@@ -7,7 +7,22 @@ import { xmlEncode } from "@xml/encode";
 
 interface Hyperlink {
   address: string;
+  /** The destination in the single-string form: a URL, or `#` and a place in the workbook. */
   target: string;
+  /** The place inside an external `target`, written as the element's `location` beside its `r:id`. */
+  location?: string;
+  tooltip?: string;
+  display?: string;
+}
+
+/** A link as the sheet part's `<hyperlink>` writes it. */
+interface WrittenHyperlink {
+  rId?: string;
+  address: string;
+  target?: string;
+  location?: string;
+  tooltip?: string;
+  display?: string;
 }
 
 interface Relationship {
@@ -37,7 +52,7 @@ class SheetRelsWriter {
   id: number;
   count: number;
   /** @internal */
-  _hyperlinks: Array<{ rId?: string; address: string; target?: string }>;
+  _hyperlinks: WrittenHyperlink[];
   private _workbook: WorkbookWriterLike;
   private _stream?: StreamBuf;
   private _hyperlinksProxy?: HyperlinksProxy;
@@ -66,7 +81,7 @@ class SheetRelsWriter {
     return this._hyperlinks.length;
   }
 
-  each(fn: (hyperlink: { rId?: string; address: string; target?: string }) => void): void {
+  each(fn: (hyperlink: WrittenHyperlink) => void): void {
     return this._hyperlinks.forEach(fn);
   }
 
@@ -75,11 +90,20 @@ class SheetRelsWriter {
   }
 
   addHyperlink(hyperlink: Hyperlink): void {
+    // The screen tip and display string go on the `<hyperlink>` element; they used to be dropped here, so a tip
+    // written through the streaming writer did not reach the file.
+    const shown = {
+      ...(hyperlink.tooltip === undefined || hyperlink.tooltip === ""
+        ? {}
+        : { tooltip: hyperlink.tooltip }),
+      ...(hyperlink.display === undefined ? {} : { display: hyperlink.display })
+    };
     if (isInternalLink(hyperlink.target)) {
       // Internal link: no relationship needed, only store for sheet XML
       this._hyperlinks.push({
         address: hyperlink.address,
-        target: hyperlink.target
+        target: hyperlink.target,
+        ...shown
       });
       return;
     }
@@ -94,7 +118,9 @@ class SheetRelsWriter {
     // store sheet stuff for later
     this._hyperlinks.push({
       rId,
-      address: hyperlink.address
+      address: hyperlink.address,
+      ...(hyperlink.location === undefined ? {} : { location: hyperlink.location }),
+      ...shown
     });
   }
 

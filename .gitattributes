@@ -8,3 +8,9 @@
 # Binary files
 *.{png,jpg,jpeg,gif,ico,svg,woff,woff2,ttf,eot} binary
 *.{xlsx,xls,docx,doc,pdf,zip,gz} binary
+
+# Files Excel exported, kept byte for byte (their CRLF line ends are part of what the readers are tested against)
+src/modules/excel/xls/__tests__/data/text/*.mht -text
+src/modules/excel/xls/__tests__/data/text/*.xml -text
+src/modules/excel/xls/__tests__/data/text/*.html -text
+src/modules/excel/xls/__tests__/data/text/*.xls -text

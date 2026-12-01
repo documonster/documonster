@@ -26,6 +26,7 @@ describe("documonster/excel namespace surface", () => {
       "Form",
       "Format",
       "HeaderFooterImage",
+      "Hyperlink",
       "Image",
       "Note",
       "Pivot",

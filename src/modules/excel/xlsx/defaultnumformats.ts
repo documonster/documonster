@@ -182,3 +182,33 @@ const defaultNumFormats: { [key: number]: NumFormat } = {
 };
 
 export { defaultNumFormats };
+
+/** The built-in format string for an id, or `undefined` when there is none. */
+function builtinNumberFormat(id: number): string | undefined {
+  // The locale-specific entries carry no `f`. Falling back to undefined rather than picking one
+  // is deliberate: guessing a locale would produce a format the file never specified.
+  return defaultNumFormats[id]?.f;
+}
+
+let builtinIdsByCode: ReadonlyMap<string, number> | undefined;
+
+/**
+ * The reserved id of a built-in number format code, or `undefined` for a custom one.
+ *
+ * Should two ids ever share a code, the lowest wins: it is the one Excel itself writes for that
+ * code, and the order every reader of this table used to disagree about.
+ */
+function builtinNumberFormatId(code: string): number | undefined {
+  if (!builtinIdsByCode) {
+    const ids = new Map<string, number>();
+    for (const [id, format] of Object.entries(defaultNumFormats)) {
+      if (format.f !== undefined && !ids.has(format.f)) {
+        ids.set(format.f, Number(id));
+      }
+    }
+    builtinIdsByCode = ids;
+  }
+  return builtinIdsByCode.get(code);
+}
+
+export { builtinNumberFormat, builtinNumberFormatId };

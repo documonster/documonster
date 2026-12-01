@@ -5,11 +5,14 @@ import {
   cellOwnStyle,
   cellResult,
   cellSetValue,
+  cellStoredValue,
   checkCellValue,
   setFacetShared
 } from "@excel/core/cell";
 import { definedNamesHasName } from "@excel/core/defined-names";
 import { checkTable, checkTableColumn } from "@excel/core/feature-handles";
+import type { SheetHyperlink } from "@excel/core/hyperlink";
+import { liftCellLink, placeCell } from "@excel/core/sheet-hyperlinks";
 import { sharedCellFacet } from "@excel/core/style-sharing";
 import { sanitizeTableName, tableNameProblem } from "@excel/core/table-name";
 import {
@@ -402,7 +405,10 @@ export function tableValidate(t: TableData): void {
 
 export function tableStore(t: TableData): void {
   checkTable(t);
-  // where the table needs to store table data, headers, footers in the sheet...
+  storeCells(t);
+}
+
+function storeCells(t: TableData): void {
   const layout = layoutOf(t.table);
   for (let j = 0; j < layout.width; j++) {
     const column = t.table.columns[j];
@@ -555,6 +561,8 @@ interface Moved {
   col: number;
   value: CellValue;
   style: Partial<Style> | undefined;
+  /** The sheet link over the source cell alone, which moves with it (`liftCellLink`). */
+  link: SheetHyperlink | undefined;
 }
 
 /**
@@ -580,6 +588,10 @@ function editTable(t: TableData, edit: () => void, plan: EditPlan = {}): void {
 }
 
 function relayout(t: TableData, before: Layout, after: Layout, plan: EditPlan): void {
+  relayoutCells(t, before, after, plan);
+}
+
+function relayoutCells(t: TableData, before: Layout, after: Layout, plan: EditPlan): void {
   const { worksheet } = t;
   const columns = t.table.columns;
   const rowSource = plan.rowSource ?? ((i: number) => i);
@@ -601,8 +613,9 @@ function relayout(t: TableData, before: Layout, after: Layout, plan: EditPlan): 
     moved.push({
       row,
       col,
-      value: source ? cellGetValue(source) : null,
-      style: source?.style
+      value: source ? cellStoredValue(source) : null,
+      style: source?.style,
+      link: liftCellLink(worksheet, fromRow, fromCol)
     });
   };
 
@@ -661,6 +674,12 @@ function relayout(t: TableData, before: Layout, after: Layout, plan: EditPlan): 
       });
     }
   }
+  // A header or totals cell is rewritten from the model, but one that moves takes its link with it as a moved cell does.
+  const edgeLinks = edgeStyles.map(({ row, col, from }) =>
+    from && (from[0] !== row || from[1] !== col)
+      ? { link: liftCellLink(worksheet, from[0], from[1]) }
+      : undefined
+  );
   const edgeSources = edgeStyles.map(({ row, col, from }) =>
     from && (from[0] !== row || from[1] !== col)
       ? findCell(worksheet, from[0], from[1])?.style
@@ -681,9 +700,9 @@ function relayout(t: TableData, before: Layout, after: Layout, plan: EditPlan): 
     }
   }
 
-  for (const { row, col, value, style } of moved) {
+  for (const { row, col, value, style, link } of moved) {
     const cell = cellAt(t, row, col);
-    cellSetValue(cell, value);
+    placeCell(worksheet, cell, value, link);
     cell.style = (copyStyle(style) as Partial<Style> | undefined) ?? {};
     cell._sharedStyle = false;
   }
@@ -701,14 +720,17 @@ function relayout(t: TableData, before: Layout, after: Layout, plan: EditPlan): 
       cell._sharedStyle = false;
     }
   });
-  for (let j = 0; j < after.width; j++) {
-    if (after.headerRow) {
-      cellSetValue(cellAt(t, headerRowOf(after), after.col + j), columns[j].name);
+  edgeStyles.forEach(({ row, col, column }, k) => {
+    const cell = cellAt(t, row, col);
+    const value =
+      row === headerRowOf(after) && after.headerRow ? column.name : totalsValue(t, column);
+    const moved = edgeLinks[k];
+    if (moved === undefined) {
+      cellSetValue(cell, value);
+    } else {
+      placeCell(worksheet, cell, value, moved.link);
     }
-    if (after.totalsRow) {
-      cellSetValue(cellAt(t, totalsRowOf(after), after.col + j), totalsValue(t, columns[j]));
-    }
-  }
+  });
 
   plan.restyled?.forEach((previous, column) => restyleColumn(t, after, column, previous));
 }
@@ -918,7 +940,7 @@ export function tableApplyModel(t: TableData, value: TableModel): void {
     }
   }
   t.table = candidate;
-  tableStore(t);
+  storeCells(t);
   if (tables && registeredAs !== undefined && registeredAs !== candidate.name) {
     delete tables[registeredAs];
     tables[candidate.name] = t;

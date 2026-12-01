@@ -354,8 +354,12 @@ export function xlsbSheetOptionsFromModel(
     hyperlinks: hyperlinksFromModel(model as never).map(link => ({
       row: link.row,
       column: link.column,
+      ...(link.lastRow === undefined ? {} : { lastRow: link.lastRow, lastColumn: link.lastColumn }),
       relationshipId: link.relationshipId ?? "",
-      ...(link.location === undefined ? {} : { location: link.location })
+      ...(link.location === undefined ? {} : { location: link.location }),
+      ...(link.externalLocation === undefined ? {} : { externalLocation: link.externalLocation }),
+      ...(link.tooltip === undefined ? {} : { tooltip: link.tooltip }),
+      ...(link.display === undefined ? {} : { display: link.display })
     })),
     date1904,
     rowBreaks: breaks.rows,

@@ -864,11 +864,8 @@ export function setValues(
   values.forEach((value, i) =>
     checkCellValue(value, { where: "Column.setValues", field: `values[${i}]` })
   );
-  columnSetValuesAt(
-    ws,
-    findColumnNumber(ws, col),
-    options ? numberedValues(values, options.base) : values
-  );
+  const colNumber = findColumnNumber(ws, col);
+  columnSetValuesAt(ws, colNumber, options ? numberedValues(values, options.base) : values);
 }
 
 // --- printing ---

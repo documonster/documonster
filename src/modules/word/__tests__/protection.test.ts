@@ -2,6 +2,7 @@
  * DOCX Module - Document Protection Tests
  */
 
+import { stringToUtf16Le } from "@utils/binary";
 import { describe, it, expect } from "vitest";
 
 import { Document, Security } from "../index";
@@ -42,8 +43,7 @@ describe("Document protection", () => {
       // same salt protectDocument used and compare.
       const digest = async (algorithm: string, data: Uint8Array): Promise<Uint8Array> =>
         new Uint8Array(await crypto.subtle.digest(algorithm, data.slice()));
-      const { stringToUtf16LE, base64ToBytes, bytesToBase64 } =
-        await import("../core/internal-utils");
+      const { base64ToBytes, bytesToBase64 } = await import("../core/internal-utils");
 
       const password = "swordfish";
       const algo = "SHA-512";
@@ -60,7 +60,7 @@ describe("Document protection", () => {
 
       // Independent reference implementation of the ISO/IEC 29500 hash.
       const saltBytes = base64ToBytes(dp.saltValue);
-      const pw = stringToUtf16LE(password);
+      const pw = stringToUtf16Le(password);
       const init = new Uint8Array(saltBytes.length + pw.length);
       init.set(saltBytes, 0);
       init.set(pw, saltBytes.length);

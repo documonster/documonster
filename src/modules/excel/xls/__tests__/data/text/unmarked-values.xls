@@ -1,0 +1,58 @@
+<html><head><meta charset="utf-8"><title>MyTitle</title></head><body><table>
+<tr><td>1</td><td>007</td></tr>
+<tr><td>2</td><td>0.5</td></tr>
+<tr><td>3</td><td>00.5</td></tr>
+<tr><td>4</td><td>1,234,567</td></tr>
+<tr><td>5</td><td>1,23</td></tr>
+<tr><td>6</td><td>1.234,56</td></tr>
+<tr><td>7</td><td>12,5</td></tr>
+<tr><td>8</td><td>12-</td></tr>
+<tr><td>9</td><td>−12</td></tr>
+<tr><td>10</td><td>$1,234.50</td></tr>
+<tr><td>11</td><td>USD 12</td></tr>
+<tr><td>12</td><td>12 USD</td></tr>
+<tr><td>13</td><td>€12</td></tr>
+<tr><td>14</td><td>12€</td></tr>
+<tr><td>15</td><td>£3</td></tr>
+<tr><td>16</td><td>¥5</td></tr>
+<tr><td>17</td><td>1,234.5%</td></tr>
+<tr><td>18</td><td>12.5%</td></tr>
+<tr><td>19</td><td>(12.00)</td></tr>
+<tr><td>20</td><td>-$5</td></tr>
+<tr><td>21</td><td>$-5</td></tr>
+<tr><td>22</td><td>1234567890123456</td></tr>
+<tr><td>23</td><td>123456789012345</td></tr>
+<tr><td>24</td><td>2026-11-05 14:30</td></tr>
+<tr><td>25</td><td>2026-11-05T14:30:00</td></tr>
+<tr><td>26</td><td>11/05/26</td></tr>
+<tr><td>27</td><td>13/02/2026</td></tr>
+<tr><td>28</td><td>02/13/2026</td></tr>
+<tr><td>29</td><td>5-Nov-2026</td></tr>
+<tr><td>30</td><td>14:30</td></tr>
+<tr><td>31</td><td>2:30 PM</td></tr>
+<tr><td>32</td><td>=1+2</td></tr>
+<tr><td>33</td><td>=B1*2</td></tr>
+<tr><td>34</td><td>=FOO(</td></tr>
+<tr><td>35</td><td>TRUE</td></tr>
+<tr><td>36</td><td>true</td></tr>
+<tr><td>37</td><td>1e3</td></tr>
+<tr><td>38</td><td>+5</td></tr>
+<tr><td>39</td><td>.5</td></tr>
+<tr><td>40</td><td>5.</td></tr>
+<tr><td>41</td><td>1 234</td></tr>
+<tr><td>42</td><td>1,2345</td></tr>
+<tr><td>43</td><td>2026/11/05</td></tr>
+<tr><td>44</td><td>05.11.2026</td></tr>
+<tr><td>45</td><td>1,234</td></tr>
+<tr><td>46</td><td>12,345.6</td></tr>
+<tr><td>47</td><td>0</td></tr>
+<tr><td>48</td><td>-0</td></tr>
+<tr><td>49</td><td>$(5)</td></tr>
+<tr><td>50</td><td>(5%)</td></tr>
+<tr><td>51</td><td>5 %</td></tr>
+<tr><td>52</td><td>1.5E+3</td></tr>
+<tr><td>53</td><td>2026-02-30</td></tr>
+<tr><td>54</td><td>12:30:45</td></tr>
+<tr><td>55</td><td>1-2</td></tr>
+<tr><td>56</td><td>3/4</td></tr>
+</table></body></html>

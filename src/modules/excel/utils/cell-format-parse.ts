@@ -337,8 +337,8 @@ function matchSegments(segments: Segment[], input: string): ParsedDateTime | und
         break;
       case "year2":
         // The `yy` token only controls display width; a typed 4-digit year is
-        // taken verbatim, a 1–2(–3) digit year uses the 1900/2000 pivot.
-        result.year = digits.length >= 4 ? num : num <= 49 ? 2000 + num : 1900 + num;
+        // taken verbatim, a shorter one is expanded as Excel expands it.
+        result.year = digits.length >= 4 ? num : expandTwoDigitYear(num);
         break;
       case "day":
         if (num < 1 || num > 31) {
@@ -404,6 +404,14 @@ function matchSegments(segments: Segment[], input: string): ParsedDateTime | und
     }
     return result;
   }
+}
+
+/**
+ * A one- or two-digit year as Excel reads a typed date: 00–29 are 2000–2029 and 30–99 are 1930–1999, the default
+ * two-digit-year cutoff of Windows and macOS that Excel follows.
+ */
+export function expandTwoDigitYear(year: number): number {
+  return year < 30 ? 2000 + year : 1900 + year;
 }
 
 /**

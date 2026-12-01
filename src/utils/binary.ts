@@ -341,6 +341,20 @@ export function stringToUint8Array(str: string): Uint8Array {
 }
 
 /**
+ * `str` as UTF-16LE code units, two bytes each and no BOM — the password encoding of the
+ * Office hashing schemes and the string encoding of OLE structures.
+ */
+export function stringToUtf16Le(str: string): Uint8Array {
+  const bytes = new Uint8Array(str.length * 2);
+  for (let i = 0; i < str.length; i++) {
+    const code = str.charCodeAt(i);
+    bytes[i * 2] = code & 0xff;
+    bytes[i * 2 + 1] = code >>> 8;
+  }
+  return bytes;
+}
+
+/**
  * Convert Uint8Array to string using cached decoder
  */
 export function uint8ArrayToString(arr: Uint8Array, encoding?: string): string {

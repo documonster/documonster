@@ -30,6 +30,7 @@ interface SheetProtectionModel {
   hashValue?: string;
   saltValue?: string;
   spinCount?: number;
+  legacyPasswordHash?: string;
 }
 
 class SheetProtectionXform extends BaseXform {
@@ -56,6 +57,10 @@ class SheetProtectionXform extends BaseXform {
         pivotTables: booleanToXml(model.pivotTables!, "0")
       };
       if (model.sheet) {
+        // The legacy 16-bit verifier only where there is no modern hash — a sheet read from a `.xls` or an Excel 2003
+        // file. Beside a SHA-512 hash it would hand anyone with the file a 15-bit verifier that a brute force
+        // inverts in milliseconds, and Excel itself writes only the hash; the model keeps computing it for `.xls`.
+        attributes.password = model.hashValue ? undefined : model.legacyPasswordHash;
         attributes.algorithmName = model.algorithmName;
         attributes.hashValue = model.hashValue;
         attributes.saltValue = model.saltValue;
@@ -90,6 +95,9 @@ class SheetProtectionXform extends BaseXform {
           autoFilter: xmlToBoolean(node.attributes.autoFilter, "0"),
           pivotTables: xmlToBoolean(node.attributes.pivotTables, "0")
         };
+        if (node.attributes.password) {
+          this.model.legacyPasswordHash = node.attributes.password;
+        }
         if (node.attributes.algorithmName) {
           this.model.algorithmName = node.attributes.algorithmName;
           this.model.hashValue = node.attributes.hashValue;

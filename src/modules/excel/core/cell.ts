@@ -8,6 +8,14 @@ import {
 } from "@excel/core/defined-names";
 import type { ValueType, FormulaType } from "@excel/core/enums";
 import { Enums } from "@excel/core/enums";
+import type { LinkValueKind, SheetHyperlink } from "@excel/core/hyperlink";
+import {
+  carriesLinkOnValue,
+  linkDestination,
+  linkFromDestination,
+  setCellLink,
+  sheetLinkAt
+} from "@excel/core/hyperlink";
 import { isNoteData, noteCreate, noteFromModel, noteModel } from "@excel/core/note";
 import type { NoteData } from "@excel/core/note";
 import type { RowData } from "@excel/core/row";
@@ -562,19 +570,32 @@ export function cellAbsoluteAddress(c: CellData): string {
 }
 
 export function cellType(c: CellData): ValueType {
+  return shownValue(c).type;
+}
+
+/**
+ * The cell's value as it is stored, without the link a reader sees on it ({@link shownValue}) — for an edit that moves
+ * values while the sheet's links move on their own (a splice), or that treats a linked formula as the formula it is.
+ */
+export function cellStoredValue(c: CellData): CellValue {
+  return c._value.value;
+}
+
+/** The type of {@link cellStoredValue}: a linked text or formula cell is `String`, `RichText` or `Formula`. */
+export function cellStoredType(c: CellData): ValueType {
   return c._value.type;
 }
 
 export function cellEffectiveType(c: CellData): ValueType {
-  return c._value.effectiveType;
+  return shownValue(c).effectiveType;
 }
 
 export function cellToCsvString(c: CellData): string {
-  return c._value.toCsvString();
+  return shownValue(c).toCsvString();
 }
 
 export function cellGetValue(c: CellData): CellValue {
-  return c._value.value;
+  return shownValue(c).value;
 }
 
 /**
@@ -584,7 +605,155 @@ export function cellGetValue(c: CellData): CellValue {
  * already a fresh object — so whether an edit reached the cell depended on the kind of value.
  */
 export function cellReadValue(c: CellData): CellValue {
-  return ownValue(c._value.value);
+  return ownValue(shownValue(c).value);
+}
+
+/**
+ * The value box a reader sees. A cell's link is the sheet's (`WorksheetData._hyperlinks`), and the box the cell stores
+ * is its plain value; a text or ordinary-formula cell under a link over that cell alone reads as the `{ text, hyperlink }`
+ * form the cell model has always had (see `core/hyperlink.ts`), built here for the read. A sheet without links pays a
+ * field check.
+ */
+function shownValue(c: CellData): ICellValue {
+  const value = c._value;
+  const links = c.row?.worksheet?._hyperlinks;
+  if (links === undefined) {
+    return value;
+  }
+  const type = value.type;
+  if (type !== Types.String && type !== Types.RichText && type !== Types.Formula) {
+    return value;
+  }
+  const link = cellCarriedLink(c);
+  return link === undefined ? value : linkedValue(c, link);
+}
+
+/**
+ * The sheet link `c`'s value reads as carrying ({@link carriesLinkOnValue}): one over `c` alone, when `c` holds text
+ * or an ordinary formula. The link's own shape is asked first, so the value — whose formula case looks for
+ * shared-formula dependents across the sheet — is only examined for a link a value could carry at all.
+ */
+export function cellCarriedLink(c: CellData): SheetHyperlink | undefined {
+  const link = sheetLinkAt(c.row?.worksheet?._hyperlinks, c.row.number, c.column.number);
+  return link !== undefined &&
+    carriesLinkOnValue(link, "text") &&
+    carriesLinkOnValue(link, storedValueKind(c))
+    ? link
+    : undefined;
+}
+
+/** What a cell's stored value is, for {@link carriesLinkOnValue}. */
+function storedValueKind(c: CellData): LinkValueKind {
+  const value = c._value;
+  switch (value.type) {
+    case Types.String: {
+      // A JSON cell reports itself as a string too, holding the object.
+      const v = value.value;
+      return typeof v === "string" && v !== "" ? "text" : "other";
+    }
+    case Types.RichText:
+      return "text";
+    case Types.Formula: {
+      const model = value.model as { shareType?: string; sharedFormula?: string };
+      // A shared or array formula's cells cannot read as a `{ formula, hyperlink }` value: the master would stop being
+      // a formula cell its dependents can name, and a member has no formula of its own to carry.
+      return model.shareType === undefined &&
+        model.sharedFormula === undefined &&
+        !isSharedMaster(c)
+        ? "formula"
+        : "other";
+    }
+    default:
+      return "other";
+  }
+}
+
+/**
+ * Whether some other cell of the sheet is a shared-formula dependent of `cell`. A master read from a file says so
+ * itself (`shareType`); one made with `Cell.setValue(…, { sharedFormula })` does not, so its dependents — which lie
+ * below it or to its right — are looked for.
+ */
+function isSharedMaster(cell: CellData): boolean {
+  const rows = cell.row.worksheet._rows;
+  const address = cell.address;
+  const top = cell.row.number;
+  const left = cell.column.number;
+  for (let r = top; r <= rows.length; r++) {
+    const cells = rows[r - 1]?.cells ?? [];
+    for (let c = r === top ? left + 1 : 1; c <= cells.length; c++) {
+      const other = cells[c - 1]?._value;
+      if (
+        other !== undefined &&
+        other.type === Types.Formula &&
+        (other.model as { sharedFormula?: string }).sharedFormula?.replace(/\$/g, "") === address
+      ) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+/** `c`'s stored value with `link` on it, as the `{ text, hyperlink }` box a reader sees. */
+function linkedValue(c: CellData, link: SheetHyperlink): ICellValue {
+  const hyperlink = linkDestination(link);
+  const tooltip = link.tooltip === undefined ? {} : { tooltip: link.tooltip };
+  const stored = c._value;
+  let value: CellHyperlinkValueInput | CellFormulaHyperlinkValue;
+  if (stored.type === Types.String) {
+    value = { text: stored.value as string, hyperlink, ...tooltip };
+  } else if (stored.type === Types.RichText) {
+    value = { richText: (stored.value as CellRichTextValue).richText, hyperlink, ...tooltip };
+  } else {
+    const model = stored.model as { formula?: string; result?: FormulaResult };
+    value = {
+      formula: model.formula,
+      ...(model.result === undefined ? {} : { result: model.result }),
+      hyperlink,
+      ...tooltip
+    } as CellFormulaHyperlinkValue;
+  }
+  return Value.create(Types.Hyperlink, c, value);
+}
+
+/**
+ * Whether `c`'s sheet keeps its cells' links itself. Every worksheet does except a streaming writer's, which writes a
+ * row once and keeps no sheet-wide list a link could be split in: its cells hold a `{ text, hyperlink }` value as it
+ * was given (`Stream.WorksheetWriter` refuses one inside a range link instead).
+ */
+function holdsLinksOnSheet(c: CellData): boolean {
+  const ws = c.row?.worksheet as { _commitRow?: unknown } | undefined;
+  return ws !== undefined && typeof ws._commitRow !== "function";
+}
+
+/**
+ * Store a `{ text, hyperlink }` (or `{ formula, hyperlink }`) value just given to `c` as what it is on a worksheet:
+ * the plain text, rich text or formula, and a sheet link over `c` that replaces the one covering it (a link over a
+ * range gives the cell up). Any other value leaves the cell's link alone — a link is an annotation, so typing over a
+ * linked cell keeps it, as in Excel.
+ */
+function storeValueLink(c: CellData): void {
+  const stored = c._value;
+  if (!(stored instanceof HyperlinkValue) || !holdsLinksOnSheet(c)) {
+    return;
+  }
+  const model = stored.model as HyperlinkValueModel & { formula?: string; result?: FormulaResult };
+  const plain: CellValueInput =
+    model.formula !== undefined
+      ? ((model.result === undefined
+          ? { formula: model.formula }
+          : { formula: model.formula, result: model.result }) as CellValueInput)
+      : model.richText !== undefined && model.richText.length > 0
+        ? { richText: model.richText }
+        : (model.text ?? "");
+  c._value = Value.create(Value.getType(plain), c, plain);
+  if (model.hyperlink !== undefined && model.hyperlink !== "") {
+    setCellLink(c.row.worksheet, {
+      ref: c.address,
+      ...linkFromDestination(model.hyperlink),
+      ...(model.tooltip === undefined || model.tooltip === "" ? {} : { tooltip: model.tooltip })
+    });
+  }
 }
 
 /** `value`, or a copy of it when it is an object. */
@@ -664,6 +833,7 @@ export function cellSetValue(c: CellData, v: CellValueInput): void {
   c._formulaGhostOwner = undefined;
   c._value.release();
   c._value = Value.create(Value.getType(v), c, v);
+  storeValueLink(c);
   const kind = temporalKindOf(v);
   if (kind !== undefined && c.style.numFmt === undefined) {
     // Only when the cell has none of its own: an explicit format the caller set is theirs, and a value assignment
@@ -1225,11 +1395,21 @@ export function cellMaster(c: CellData): CellData {
 }
 
 export function cellIsHyperlink(c: CellData): boolean {
-  return c._value.type === Types.Hyperlink;
+  return shownValue(c).type === Types.Hyperlink;
 }
 
+/**
+ * The cell's link destination, in the single-string form (`"https://…"` or `"#Sheet2!A1"`): the one its value
+ * carries, or else the one the sheet holds over it — a link over a number, a date or a range (see `core/hyperlink`).
+ */
 export function cellHyperlink(c: CellData): string | undefined {
-  return c._value.hyperlink;
+  // A streaming writer's cell still holds its link on the value — see `holdsLinksOnSheet`.
+  const own = c._value.hyperlink;
+  if (own !== undefined) {
+    return own;
+  }
+  const link = sheetLinkAt(c.row?.worksheet?._hyperlinks, c.row.number, c.column.number);
+  return link === undefined ? undefined : linkDestination(link);
 }
 
 export function cellNote(c: CellData): string | NoteConfig | undefined {
@@ -1260,7 +1440,7 @@ export function cellSetComment(c: CellData, comment: NoteData | NoteConfig | und
 }
 
 export function cellText(c: CellData): string {
-  return c._value.toString();
+  return shownValue(c).toString();
 }
 
 /** The cell's text as it is shown in `locale` — see {@link cellShownStyle}. */
@@ -1388,19 +1568,19 @@ export interface CellView {
 export function cellView(c: CellData): CellView {
   return {
     get value() {
-      return c._value.value;
+      return shownValue(c).value;
     },
     get numFmt() {
       return c.style.numFmt;
     },
     get text() {
-      return c._value.toString();
+      return shownValue(c).toString();
     },
     get date1904() {
       return cellDate1904(c);
     },
     get effectiveType() {
-      return c._value.effectiveType;
+      return shownValue(c).effectiveType;
     },
     get font() {
       return c.style.font;
@@ -1415,47 +1595,30 @@ export function cellToString(c: CellData): string {
   return cellText(c);
 }
 
-export function _cellUpgradeToHyperlink(c: CellData, hyperlink: string): void {
-  switch (cellType(c)) {
-    case Types.String: {
-      c._value = Value.create(Types.Hyperlink, c, {
-        text: String(c._value.value),
-        hyperlink
-      });
-      break;
-    }
-    case Types.RichText: {
-      const current = c._value.value as CellRichTextValue | undefined;
-      const runs = current && Array.isArray(current.richText) ? current.richText : [];
-      c._value = Value.create(Types.Hyperlink, c, {
-        text: flattenRichText(runs),
-        richText: runs.length > 0 ? runs : undefined,
-        hyperlink
-      });
-      break;
-    }
-    default:
-      break;
-  }
-}
-
 export function cellFormula(c: CellData): string | undefined {
-  return c._value.formula;
+  return shownValue(c).formula;
 }
 
 export function cellResult(c: CellData): FormulaResult | undefined {
-  return c._value.result;
+  return shownValue(c).result;
 }
 
+/**
+ * Set a formula cell's computed result. A linked formula is a plain formula cell — its link is the sheet's — so it is
+ * computed like any other and keeps its link.
+ */
 export function cellSetResult(c: CellData, value: FormulaResult | undefined): void {
   checkFormulaResult(value);
-  if (cellType(c) === Types.Formula) {
+  if (c._value.type === Types.Formula) {
     c._value.result = value;
+  } else if (c._value instanceof HyperlinkValue && c._value.hasFormula) {
+    // A streaming writer's linked formula, which still holds its link on the value.
+    c._value.setResult(value);
   }
 }
 
 export function cellFormulaType(c: CellData): FormulaType {
-  return c._value.formulaType ?? Enums.FormulaType.None;
+  return shownValue(c).formulaType ?? Enums.FormulaType.None;
 }
 
 export function cellFullAddress(c: CellData): DecodedAddress {
@@ -1512,7 +1675,7 @@ export function cellSetDataValidation(c: CellData, value: DataValidationRule): v
  * stayed behind in it and came back in the next file.
  */
 export function cellGetModel(c: CellData): CellModel {
-  const stored = c._value.model as CellModel;
+  const stored = shownValue(c).model as CellModel;
   const { comment: _stale, ...model } = stored;
   const out: CellModel = { ...model, style: c.style };
   if (c._comment) {
@@ -1529,8 +1692,16 @@ export function cellGetModel(c: CellData): CellModel {
 export function cellSetModel(c: CellData, value: CellModel): void {
   c._formulaGhostOwner = undefined;
   c._value.release();
-  c._value = Value.create(value.type, c);
-  c._value.model = value;
+  // A model written before rich text had a type of its own says `String` and holds the runs.
+  const richText =
+    value.type === Types.String &&
+    typeof value.value === "object" &&
+    value.value !== null &&
+    Array.isArray((value.value as { richText?: unknown }).richText);
+  const model = richText ? { ...value, type: Types.RichText } : value;
+  c._value = Value.create(model.type, c);
+  c._value.model = model;
+  storeValueLink(c);
   if (value.comment) {
     switch (value.comment.type) {
       case "note":
@@ -1727,7 +1898,9 @@ class RichTextValue {
   // Stored as a copy: the caller's object used to be the cell's, so editing it afterwards — or giving it to two
   // cells — changed what the cell wrote.
   constructor(cell: CellData, value: CellRichTextValue) {
-    this.model = { address: cell.address, type: Types.String, value: ownValue(value) };
+    // The model says rich text, so a model read back (`Cell.getModel` → `Cell.setModel`, a save and a read) makes a
+    // rich-text cell again; it said `String`, and the round trip turned the cell into a string cell holding runs.
+    this.model = { address: cell.address, type: Types.RichText, value: ownValue(value) };
   }
   get value(): CellRichTextValue {
     return this.model.value;
@@ -1806,17 +1979,13 @@ class HyperlinkValue {
     if (value) {
       if ("formula" in value && typeof value.formula === "string") {
         const fh = value as CellFormulaHyperlinkValue;
-        const display = fh.result === undefined || fh.result === null ? "" : String(fh.result);
-        this.model.text = display;
         this.model.hyperlink = fh.hyperlink ?? "";
         if (fh.tooltip !== undefined) {
           this.model.tooltip = fh.tooltip;
         }
         (this.model as HyperlinkValueModel & { formula?: string; result?: FormulaResult }).formula =
           fh.formula;
-        if (fh.result !== undefined) {
-          (this.model as HyperlinkValueModel & { result?: FormulaResult }).result = fh.result;
-        }
+        this.setResult(fh.result);
         return;
       }
       const normalized = normalizeHyperlinkValue(value as CellHyperlinkValueInput);
@@ -1895,6 +2064,20 @@ class HyperlinkValue {
   }
   set hyperlink(value: string | undefined) {
     this.model.hyperlink = value;
+  }
+  /** Whether the link is computed by a formula (`{ formula, hyperlink }`), whose result {@link setResult} updates. */
+  get hasFormula(): boolean {
+    return (this.model as { formula?: string }).formula !== undefined;
+  }
+  /** A computed link's result, and the text it displays. */
+  setResult(result: FormulaResult | undefined): void {
+    const model = this.model as HyperlinkValueModel & { result?: FormulaResult };
+    model.text = result === undefined || result === null ? "" : String(result);
+    if (result === undefined) {
+      delete model.result;
+    } else {
+      model.result = result;
+    }
   }
   get type(): ValueType {
     return Types.Hyperlink;

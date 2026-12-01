@@ -87,6 +87,7 @@ export class FormulaNameCollector {
     const functions = new Map<string, string>();
     const userFunctions = new Map<string, string>();
     const parameters = new Map<string, string>();
+    const undefinedNames = new Map<string, string>();
     const want = (into: Map<string, string>, name: string): void => {
       if (!this.seen.has(definedNameListKey(name))) {
         into.set(definedNameListKey(name), name);
@@ -102,8 +103,12 @@ export class FormulaNameCollector {
       for (const parameter of lambdaParameters(formula)) {
         want(parameters, parameter);
       }
-      for (const name of etaNames(formula, this.seen)) {
+      const named = namesReferenced(formula, this.seen);
+      for (const name of named.etas) {
         want(etas, name);
+      }
+      for (const name of named.undefinedNames) {
+        want(undefinedNames, name);
       }
       for (const [name, calcExp] of parameterDeclarations(formula)) {
         this.calcExp.set(name, (this.calcExp.get(name) ?? false) || calcExp);
@@ -131,7 +136,8 @@ export class FormulaNameCollector {
       ...[...etas.values()].map(name => ({ name, formula: "#NAME?", hidden: true })),
       ...[...functions.values()].map(name => ({ name, formula: "#NAME?", hidden: true })),
       ...[...userFunctions.values()].map(name => ({ name, hidden: false })),
-      ...[...parameters.values()].map(name => ({ name, hidden: false }))
+      ...[...parameters.values()].map(name => ({ name, hidden: false })),
+      ...[...undefinedNames.values()].map(name => ({ name, hidden: false }))
     ];
     for (const stub of added) {
       this.seen.add(definedNameListKey(stub.name));
@@ -147,21 +153,30 @@ export class FormulaNameCollector {
 }
 
 /**
- * The `_xleta.` names `formula` needs: one for each function it passes by name — `SUM` in `GROUPBY(A2:A9,B2:B9,SUM)`,
- * or `_xleta.SUM` as a file spells it — by the rule {@link etaStubName} applies when the formula is encoded. `defined`
- * is the keys (`definedNameListKey`) of the names the workbook already has; a bare name among them is that name, not a function.
+ * The names `formula` refers to that the workbook does not define, by the rules the encoder resolves a `PtgName` with.
+ *
+ * `etas` are the `_xleta.` names it needs: one for each function it passes by name — `SUM` in
+ * `GROUPBY(A2:A9,B2:B9,SUM)`, or `_xleta.SUM` as a file spells it — by the rule {@link etaStubName} applies when the
+ * formula is encoded. `undefinedNames` are the plain names it uses that nothing defines (`=Other*2`, which Excel
+ * evaluates to `#NAME?`): Excel writes each as a defined name with an empty definition, since a `PtgName` has to
+ * point at a record, and reads that record back as the same undefined name. `defined` is the keys
+ * (`definedNameListKey`) of the names the workbook already has; a bare name among them is that name, not a function.
  */
-function etaNames(formula: string, defined: ReadonlySet<string>): string[] {
+export function namesReferenced(
+  formula: string,
+  defined: ReadonlySet<string>
+): { etas: string[]; undefinedNames: string[] } {
+  const found: string[] = [];
+  const undefinedNames: string[] = [];
   if (!/[\p{L}_]/u.test(formula)) {
-    return [];
+    return { etas: found, undefinedNames };
   }
   let root: AstNode;
   try {
     root = parseFormula(formula.startsWith("=") ? formula.slice(1) : formula);
   } catch {
-    return [];
+    return { etas: found, undefinedNames };
   }
-  const found: string[] = [];
   const visit = (value: unknown, parent: AstNode | undefined): void => {
     if (Array.isArray(value)) {
       value.forEach(item => visit(item, parent));
@@ -172,19 +187,19 @@ function etaNames(formula: string, defined: ReadonlySet<string>): string[] {
     }
     const node = value as AstNode;
     if (node.type === NodeType.Name && node.sheet === undefined) {
-      const eta = etaStubName(
-        node.name,
-        defined.has(definedNameListKey(node.name)) || !isFunctionArgument(node, parent)
-      );
+      const isDefined = defined.has(definedNameListKey(node.name));
+      const eta = etaStubName(node.name, isDefined || !isFunctionArgument(node, parent));
       if (eta !== undefined) {
         found.push(eta);
+      } else if (!isDefined && !isLambdaParameter(node.name)) {
+        undefinedNames.push(node.name);
       }
       return;
     }
     Object.values(node).forEach(child => visit(child, node));
   };
   visit(root, undefined);
-  return found;
+  return { etas: found, undefinedNames };
 }
 
 /**

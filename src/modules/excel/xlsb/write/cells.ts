@@ -390,6 +390,17 @@ function followerCell(cell: SheetCell, head: Uint8Array): readonly Emitted[] | R
   const value =
     cell.value instanceof Date ? dateToExcel(cell.value, cell.date1904 ?? false) : cell.value;
 
+  // A cached error is a `BrtFmlaError` here as on the master — see `encodeFormulaCell`. Falling through to the
+  // `BrtFmlaNum` below turned an array member's `#VALUE!` into a cached `0`, with nothing reported. An error with no
+  // `BErr` still does; such a value is reported by `unsupportedKind` before it reaches here, as on any cell.
+  if (isErrorValue(value)) {
+    const code = errorCodeOf(value.error);
+    if (code !== undefined) {
+      return [
+        record("BrtFmlaError", concatUint8Arrays([head, Uint8Array.of(code), flags, formula]))
+      ];
+    }
+  }
   if (typeof value === "boolean") {
     return [
       record("BrtFmlaBool", concatUint8Arrays([head, Uint8Array.of(value ? 1 : 0), flags, formula]))
@@ -492,6 +503,13 @@ export function writableValue(cell: CellLike): CellValue {
     // a `mailto:` link on a cell with no label. Requiring a non-empty string turned such a cell into a
     // blank whose loss nothing reported, which the differential caught on the first run after this
     // feature landed.
+    //
+    // Rich text is kept as rich text: the link is a record of its own, and flattening the runs to `text` lost
+    // their formatting in both writers that share this (XLSB and `.xls`).
+    const runs = (cell as { richText?: unknown }).richText;
+    if (Array.isArray(runs) && runs.length > 0) {
+      return { richText: runs } as CellValue;
+    }
     return typeof cell.text === "string" ? cell.text : null;
   }
   const value = cell.value;

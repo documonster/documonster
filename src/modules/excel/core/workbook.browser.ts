@@ -543,7 +543,14 @@ export async function verifyWorkbookPassword(wb: WorkbookData, password: string)
   checkWorkbook(wb);
   argumentChecks("Workbook.verifyPassword").required("password", password);
   argumentChecks("Workbook.verifyPassword").string("password", password);
-  return verifySheetPassword(wb.protection, password);
+  // The legacy verifier is the workbook's `workbookPassword`, all a workbook read from a `.xls` holds.
+  const protection = wb.protection;
+  return verifySheetPassword(
+    protection === undefined
+      ? undefined
+      : { ...protection, legacyPasswordHash: protection.workbookPassword },
+    password
+  );
 }
 
 /** Remove the workbook's structure and window protection, as `protect` set it. */

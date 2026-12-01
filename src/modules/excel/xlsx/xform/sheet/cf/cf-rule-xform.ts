@@ -119,7 +119,9 @@ class CfRuleXform extends CompositeXform {
         xmlStream.leafNode(this.tag, {
           type: model.type,
           dxfId: model.dxfId,
-          priority: model.priority
+          priority: model.priority,
+
+          stopIfTrue: BaseXform.toBoolAttribute(model.stopIfTrue, false)
         });
         break;
       case "timePeriod":
@@ -132,7 +134,9 @@ class CfRuleXform extends CompositeXform {
     xmlStream.openNode(this.tag, {
       type: "expression",
       dxfId: model.dxfId,
-      priority: model.priority
+      priority: model.priority,
+
+      stopIfTrue: BaseXform.toBoolAttribute(model.stopIfTrue, false)
     });
 
     this.formulaXform.render(xmlStream, model.formulae?.[0]);
@@ -145,6 +149,8 @@ class CfRuleXform extends CompositeXform {
       type: "cellIs",
       dxfId: model.dxfId,
       priority: model.priority,
+
+      stopIfTrue: BaseXform.toBoolAttribute(model.stopIfTrue, false),
       operator: model.operator
     });
 
@@ -160,6 +166,8 @@ class CfRuleXform extends CompositeXform {
       type: "top10",
       dxfId: model.dxfId,
       priority: model.priority,
+
+      stopIfTrue: BaseXform.toBoolAttribute(model.stopIfTrue, false),
       percent: BaseXform.toBoolAttribute(model.percent, false),
       bottom: BaseXform.toBoolAttribute(model.bottom, false),
       rank: BaseXform.toIntValue(model.rank, 10)
@@ -171,6 +179,8 @@ class CfRuleXform extends CompositeXform {
       type: "aboveAverage",
       dxfId: model.dxfId,
       priority: model.priority,
+
+      stopIfTrue: BaseXform.toBoolAttribute(model.stopIfTrue, false),
       // Written whenever the model states it, `true` included: CT_CfRule defaults the attribute to true, but a
       // model that says so explicitly reads back the same way rather than as `undefined`.
       aboveAverage: BaseXform.toBoolAttribute(model.aboveAverage),
@@ -182,7 +192,9 @@ class CfRuleXform extends CompositeXform {
   renderDataBar(xmlStream, model) {
     xmlStream.openNode(this.tag, {
       type: "dataBar",
-      priority: model.priority
+      priority: model.priority,
+
+      stopIfTrue: BaseXform.toBoolAttribute(model.stopIfTrue, false)
     });
 
     this.databarXform.render(xmlStream, model);
@@ -194,7 +206,9 @@ class CfRuleXform extends CompositeXform {
   renderColorScale(xmlStream, model) {
     xmlStream.openNode(this.tag, {
       type: "colorScale",
-      priority: model.priority
+      priority: model.priority,
+
+      stopIfTrue: BaseXform.toBoolAttribute(model.stopIfTrue, false)
     });
 
     this.colorScaleXform.render(xmlStream, model);
@@ -210,7 +224,9 @@ class CfRuleXform extends CompositeXform {
 
     xmlStream.openNode(this.tag, {
       type: "iconSet",
-      priority: model.priority
+      priority: model.priority,
+
+      stopIfTrue: BaseXform.toBoolAttribute(model.stopIfTrue, false)
     });
 
     this.iconSetXform.render(xmlStream, model);
@@ -228,6 +244,8 @@ class CfRuleXform extends CompositeXform {
       type: kind,
       dxfId: model.dxfId,
       priority: model.priority,
+
+      stopIfTrue: BaseXform.toBoolAttribute(model.stopIfTrue, false),
       operator: TEXT_OPERATOR_ATTRIBUTE[kind],
       // **The search string itself.** CT_CfRule carries it on `text`; the `<formula>` written below is the
       // *evaluation* of the rule, not its statement, and Excel reads the attribute rather than the formula.
@@ -250,6 +268,8 @@ class CfRuleXform extends CompositeXform {
       type: "timePeriod",
       dxfId: model.dxfId,
       priority: model.priority,
+
+      stopIfTrue: BaseXform.toBoolAttribute(model.stopIfTrue, false),
       timePeriod: model.timePeriod
     });
 
@@ -266,6 +286,9 @@ class CfRuleXform extends CompositeXform {
       ...opType(attributes),
       dxfId: BaseXform.toIntValue(attributes.dxfId),
       priority: BaseXform.toIntValue(attributes.priority),
+      ...(attributes.stopIfTrue === undefined
+        ? {}
+        : { stopIfTrue: BaseXform.toBoolValue(attributes.stopIfTrue) }),
       timePeriod: attributes.timePeriod,
       percent: BaseXform.toBoolValue(attributes.percent),
       bottom: BaseXform.toBoolValue(attributes.bottom),

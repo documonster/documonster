@@ -200,9 +200,10 @@ export interface WorkbookWriterOptions {
    *
    * `"xlsb"` produces the binary form from the same calls, with the same memory bound: rows are encoded and handed
    * to the ZIP as they are committed. See `stream/xlsb-writer` for what is and is not bounded, and for the single
-   * record (`BrtWsDim`) a forward pass cannot write.
+   * record (`BrtWsDim`) a forward pass cannot write. A `.xls` is not among them: its globals record each sheet's offset
+   * and so cannot be written before the sheets are — write one with `Workbook.toBuffer(wb, { format: "xls" })`.
    */
-  format?: WorkbookFormat;
+  format?: Exclude<WorkbookFormat, "xls">;
 }
 
 interface OutputStreamLike {

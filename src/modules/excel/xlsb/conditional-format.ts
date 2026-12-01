@@ -37,6 +37,11 @@ import { XlsbParseError } from "@excel/errors";
  */
 import type { Cfvo, Color, Style } from "@excel/types";
 import {
+  DATABAR_MAX_LENGTH,
+  DATABAR_MIN_LENGTH,
+  databarLengthFields
+} from "@excel/utils/databar-lengths";
+import {
   type BiffRange,
   boundingTopLeft,
   encodeNullableWideString,
@@ -153,7 +158,7 @@ const CF_DATE_OPER: Readonly<Record<string, number>> = {
 };
 
 /** `CFOper`, MS-XLSB 2.5.15. Note it starts at 1, not 0. */
-const CF_OPER: Readonly<Record<string, number>> = {
+export const CF_OPER: Readonly<Record<string, number>> = {
   between: 1,
   notBetween: 2,
   equal: 3,
@@ -764,7 +769,7 @@ function ruleShape(
  * `autoMin`/`autoMax` are XLSX-only spellings of "the minimum/maximum of the range, chosen automatically", and
  * they map onto the same two values as `min`/`max`: the binary form has no separate "auto" notion.
  */
-const CFVO_TYPE: Readonly<Record<string, number>> = {
+export const CFVO_TYPE: Readonly<Record<string, number>> = {
   num: 1,
   min: 2,
   autoMin: 2,
@@ -786,7 +791,7 @@ const CFVO_TYPE: Readonly<Record<string, number>> = {
  * three-symbol set rather than being refused, because an icon set with the wrong pictures still shows the
  * thresholds the author set, and refusing the rule loses those too.
  */
-const ICON_SET: Readonly<Record<string, number>> = {
+export const ICON_SET: Readonly<Record<string, number>> = {
   "3Arrows": 0,
   "3ArrowsGray": 1,
   "3Flags": 2,
@@ -810,10 +815,6 @@ const ICON_SET: Readonly<Record<string, number>> = {
   "3Triangles": 6,
   "5Boxes": 16
 };
-
-/** Excel's data bar defaults: a bar between 10% and 90% of the cell, with the number shown beside it. */
-const DATABAR_MIN_LENGTH = 10;
-const DATABAR_MAX_LENGTH = 90;
 
 /**
  * `BrtCFVO` — one threshold. Twenty-four bytes with no formula.
@@ -967,7 +968,7 @@ function encodeCfFormula(
  * a reader with its own copy of `CFOper` is a second place for "1 means between" to be wrong, and it would be
  * wrong in a way no test comparing the reader against the writer could see — both would agree.
  */
-const OPER_BY_VALUE = new Map(Object.entries(CF_OPER).map(([name, value]) => [value, name]));
+export const OPER_BY_VALUE = new Map(Object.entries(CF_OPER).map(([name, value]) => [value, name]));
 const TIME_PERIOD_BY_VALUE = new Map(
   Object.entries(CF_TIME_PERIOD).map(([name, value]) => [value, name])
 );
@@ -989,7 +990,7 @@ export interface ReadConditionalFormatting {
 }
 
 /** `CFVOtype` back to the model's spelling. `autoMin`/`autoMax` share their values with `min`/`max`. */
-const CFVO_TYPE_NAME: Readonly<Record<number, string>> = {
+export const CFVO_TYPE_NAME: Readonly<Record<number, string>> = {
   1: "num",
   2: "min",
   3: "max",
@@ -999,7 +1000,7 @@ const CFVO_TYPE_NAME: Readonly<Record<number, string>> = {
 };
 
 /** `KPISets` back to the model's icon-set name, inverted from the table the writer uses. */
-const ICON_SET_NAME: ReadonlyMap<number, string> = new Map(
+export const ICON_SET_NAME: ReadonlyMap<number, string> = new Map(
   // The three later additions map onto the same value as `3Symbols`/`5Quarters` and would overwrite the real
   // names, so they are excluded: a file carrying `iSet` 6 came from `3Symbols`.
   Object.entries(ICON_SET)
@@ -1044,8 +1045,7 @@ export function readDatabar(payload: Uint8Array):
     return undefined;
   }
   return {
-    ...(payload[0] === DATABAR_MIN_LENGTH ? {} : { minLength: payload[0]! }),
-    ...(payload[1] === DATABAR_MAX_LENGTH ? {} : { maxLength: payload[1]! }),
+    ...databarLengthFields(payload[0]!, payload[1]!),
     ...(payload[2] !== 0 ? {} : { showValue: false })
   };
 }

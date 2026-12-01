@@ -4,7 +4,7 @@
  * Works in both Node.js and Browser.
  */
 
-import { cellGetValue, cellSetModel, cellSetValue } from "@excel/core/cell";
+import { cellSetModel, cellSetValue } from "@excel/core/cell";
 import type { CellData, CellModel } from "@excel/core/cell";
 import type { ColumnData } from "@excel/core/column";
 import { Enums } from "@excel/core/enums";
@@ -44,9 +44,16 @@ interface ParsedColumnModel {
 
 /** Hyperlink reference from worksheet XML */
 export interface WorksheetHyperlink {
+  /** The cell or range the link covers. */
   ref: string;
+  /** The relationship naming an external destination — resolve it with the workbook reader's `getHyperlinkTarget`. */
   rId?: string;
+  /** `#` and the place in the workbook, for a link with no relationship. */
   target?: string;
+  /** The place inside the external destination, for a link with a relationship and a location. */
+  location?: string;
+  tooltip?: string;
+  display?: string;
 }
 
 /** Events emitted during worksheet parsing */
@@ -361,15 +368,9 @@ class WorksheetReader extends EventEmitter {
       // first; otherwise the links reach the caller through `hyperlinks` once the sheet has been read.
       const hyperlink = hyperlinks?.[cell.address];
       if (hyperlink) {
-        // Streaming-specific: stash the cell's value as `text` and attach the hyperlink. These fields are not part
-        // of the standard CellData.
-        const streamingCell = cell as typeof cell & {
-          text?: ReturnType<typeof cellGetValue>;
-          hyperlink?: WorksheetHyperlink;
-        };
-        streamingCell.text = cellGetValue(cell);
-        cellSetValue(cell, undefined);
-        streamingCell.hyperlink = hyperlink;
+        // Streaming-specific: attach the hyperlink beside the cell's value, which it leaves alone — a link annotates
+        // the cell (see `core/hyperlink.ts`). This field is not part of the standard CellData.
+        (cell as typeof cell & { hyperlink?: WorksheetHyperlink }).hyperlink = hyperlink;
       }
     };
 
@@ -493,11 +494,16 @@ class WorksheetReader extends EventEmitter {
           case "hyperlink":
             if (inHyperlinks) {
               const loc = node.attributes.location;
-              const hyperlink = {
+              const rId = node.attributes["r:id"];
+              const { tooltip, display } = node.attributes;
+              const hyperlink: WorksheetHyperlink = {
                 ref: node.attributes.ref,
-                rId: node.attributes["r:id"],
+                rId,
                 // Internal links: resolve target from location attribute
-                target: loc ? (loc.startsWith("#") ? loc : `#${loc}`) : undefined
+                target: loc && !rId ? (loc.startsWith("#") ? loc : `#${loc}`) : undefined,
+                ...(loc && rId ? { location: loc.startsWith("#") ? loc.slice(1) : loc } : {}),
+                ...(tooltip ? { tooltip } : {}),
+                ...(display === undefined ? {} : { display })
               };
               if (emitHyperlinks) {
                 (worksheetEvents ||= []).push({ eventType: "hyperlink", value: hyperlink });

@@ -30,6 +30,7 @@ import { BUILTIN_CELL_STYLES } from "@excel/core/builtin-cell-styles";
 import type { DefinedNamesData } from "@excel/core/defined-names";
 import type { OpaqueDrop, OpaquePart } from "@excel/core/opaque-part";
 import type { PivotTable } from "@excel/core/pivot-table";
+import type { DroppedWhenRead } from "@excel/core/unsupported";
 import type {
   WorkbookMedia,
   WorkbookProtectionModel,
@@ -137,10 +138,30 @@ export interface WorkbookData {
   _normalStyle?: Partial<Style>;
   /**
    * What the XLSX read that loaded this workbook found and could not carry into it, as `readWithDiagnostics` reports it
-   * in `lost`. Cleared by a model that did not come from a read.
+   * in `lost`.
+   *
+   * Like {@link _droppedWhenRead}, it travels with the workbook's model: `getWorkbookModel` exports it so that a clone
+   * (`setModel(getModel(wb))`) still knows what the read it descends from lost, while a model a caller builds by hand
+   * carries none and so clears it.
    * @internal
    */
   _readLost?: readonly string[];
+  /**
+   * The content the read that loaded this workbook dropped — a chart, a control, a rule the model has no place for.
+   * Every writer reports it again, worded under the sheet's current name and suffixed "(dropped when read)", so
+   * `unsupported: "error"` (the default) refuses a write that would ship the file without it; `unsupported: "ignore"`
+   * writes the workbook without it.
+   *
+   * Narrower than the read's `lost`: what a read reports but keeps (a number format id with no code, written back by
+   * its id; a chartsheet whose part is preserved) is not here. An XLSX read keeps what it cannot model as opaque parts,
+   * so it drops nothing this would list.
+   *
+   * Each record is anchored to its sheet by id (see `DroppedWhenRead`), so removing the sheet removes its records and
+   * renaming it renames them. A clone carries the records — it lacks the same content — and a hand-built model clears
+   * them.
+   * @internal
+   */
+  _droppedWhenRead?: readonly DroppedWhenRead[];
   /**
    * Workbook-level named cell styles (OOXML `cellStyle`), keyed by `excelNameKey(name)`: Excel compares cell style
    * names without regard to case, so `Brand Title` and `brand title` are one style. Each entry keeps its spelling in

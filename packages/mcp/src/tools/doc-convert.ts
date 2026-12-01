@@ -13,6 +13,7 @@
 import { readFile, stat } from "node:fs/promises";
 
 import { ExcelUnsupportedFeatureError, Row, Workbook, Worksheet } from "documonster/excel";
+import type { WorkbookFormat } from "documonster/excel";
 import { ExcelCsv } from "documonster/excel/csv";
 import { ExcelFormula } from "documonster/excel/formula";
 import { Pdf } from "documonster/pdf";
@@ -26,7 +27,12 @@ import type { ServerConfig } from "../config.js";
 import { toolError } from "../errors.js";
 import { assertWritable, outputDisplay, resolveInRoot, resolveOutputPath } from "../sandbox.js";
 import { prepareMarkdownDiagrams } from "./diagram-markdown.js";
-import { assertNonMacroOutput, requireFormat, type DocFormat } from "./document.js";
+import {
+  assertNonMacroOutput,
+  describeWorkbookFormat,
+  requireFormat,
+  type DocFormat
+} from "./document.js";
 import {
   assertReadableSize,
   replaceAtomically,
@@ -54,11 +60,13 @@ const ROUTES: Readonly<Record<string, readonly DocFormat[]>> = {
   docx: ["md", "html", "pdf", "txt", "odt"],
   odt: ["docx", "md", "pdf"],
   md: ["docx", "pdf"],
-  xlsx: ["csv", "pdf", "xlsb"],
+  xlsx: ["csv", "pdf", "xlsb", "xls"],
   // Same routes as XLSX, because the two are the same model in different containers — plus the
   // conversion between them, which is the one a caller reaches for when a workbook is too slow to open.
-  xlsb: ["csv", "pdf", "xlsx"],
-  csv: ["xlsx", "xlsb"]
+  xlsb: ["csv", "pdf", "xlsx", "xls"],
+  // Excel 97–2003: the same model again, read from BIFF8, HTML or SpreadsheetML and written as BIFF8.
+  xls: ["csv", "pdf", "xlsx", "xlsb"],
+  csv: ["xlsx", "xlsb", "xls"]
 };
 
 /**
@@ -74,7 +82,7 @@ const ROUTES: Readonly<Record<string, readonly DocFormat[]>> = {
  */
 async function workbookLossReport(
   workbook: ReturnType<typeof Workbook.create>,
-  format: "xlsx" | "xlsb"
+  format: WorkbookFormat
 ): Promise<readonly string[]> {
   try {
     await Workbook.toBuffer(workbook, { format });
@@ -89,7 +97,7 @@ export const docConvertTool = defineTool({
   group: ["word", "pdf", "excel"],
   title: "Convert a document",
   description:
-    "Convert a document between formats: docx→md/html/pdf/txt/odt, odt→docx/md/pdf, md→docx/pdf, xlsx→csv/pdf/xlsb, xlsb→csv/pdf/xlsx, csv→xlsx/xlsb. The output extension chooses the target. PDF is a terminal format — there is no PDF→Word, because no faithful conversion exists.",
+    "Convert a document between formats: docx→md/html/pdf/txt/odt, odt→docx/md/pdf, md→docx/pdf, xlsx→csv/pdf/xlsb/xls, xlsb→csv/pdf/xlsx/xls, xls→csv/pdf/xlsx/xlsb, csv→xlsx/xlsb/xls. The output extension chooses the target. PDF is a terminal format — there is no PDF→Word, because no faithful conversion exists.",
   inputSchema: {
     from: z.string().min(1).describe("Source path, relative to the server root."),
     to: z
@@ -292,7 +300,7 @@ async function convert(
     throw unreachable(from, to);
   }
 
-  if (from === "xlsx" || from === "xlsb") {
+  if (from === "xlsx" || from === "xlsb" || from === "xls") {
     // `readWithDiagnostics` rather than `readFile`, so what the *reader* could not recover is available to report. The
     // plain read discards it, which is why a conversion could call itself lossless while content had already gone.
     const bytes = await readFile(source).catch((cause: unknown) => {
@@ -343,7 +351,7 @@ async function convert(
         ...fonts.notes()
       ];
     }
-    if (to === "xlsx" || to === "xlsb") {
+    if (to === "xlsx" || to === "xlsb" || to === "xls") {
       // Container to container. The loss report is the point of surfacing this at all: XLSB cannot carry
       // everything XLSX can, so a caller converting a real workbook needs to be told what was dropped
       // rather than discovering it in Excel.
@@ -362,7 +370,7 @@ async function convert(
         ...written.map(entry => `write: ${entry}`)
       ];
       return [
-        `- rewritten as ${to.toUpperCase()}`,
+        `- rewritten as ${describeWorkbookFormat(to)}`,
         ...(dropped.length === 0
           ? ["- nothing was dropped, reading or writing"]
           : [
@@ -373,14 +381,17 @@ async function convert(
     throw unreachable(from, to);
   }
 
-  if (from === "csv" && (to === "xlsx" || to === "xlsb")) {
+  if (from === "csv" && (to === "xlsx" || to === "xlsb" || to === "xls")) {
     const wb = await ExcelCsv.readFile(source);
     const ws = requireSheet(wb, undefined);
     Worksheet.setName(ws, "Sheet1");
     await replaceAtomically(target, temporary => Workbook.writeFile(wb, temporary, { format: to }));
     return [
       `- ${Row.getActualCount(ws)} row(s) imported into sheet "Sheet1"`,
-      ...(to === "xlsb" ? ["- written as XLSB, which opens faster for large sheets"] : [])
+      ...(to === "xlsb" ? ["- written as XLSB, which opens faster for large sheets"] : []),
+      ...(to === "xls"
+        ? ["- written as Excel 97–2003 (BIFF8): at most 65,536 rows by 256 columns"]
+        : [])
     ];
   }
 

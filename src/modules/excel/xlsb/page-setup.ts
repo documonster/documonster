@@ -99,6 +99,7 @@ export type ReadPageSetup = Partial<
     | "fitToHeight"
     | "orientation"
     | "firstPageNumber"
+    | "copies"
   >
 >;
 
@@ -112,7 +113,7 @@ export function readPageSetup(payload: Uint8Array, part: string): ReadPageSetup 
   const scale = reader.readUint32();
   const horizontalDpi = reader.readUint32();
   const verticalDpi = reader.readUint32();
-  reader.readUint32(); // copies — the model has no field for it
+  const copies = reader.readUint32();
   const firstPageNumber = reader.readUint32();
   const fitToWidth = reader.readUint32();
   const fitToHeight = reader.readUint32();
@@ -130,6 +131,10 @@ export function readPageSetup(payload: Uint8Array, part: string): ReadPageSetup 
   }
   if (verticalDpi !== 0) {
     setup.verticalDpi = verticalDpi;
+  }
+  // 0 is not a count a printer can honour; it is read as the default rather than kept.
+  if (copies > 1) {
+    setup.copies = copies;
   }
   if (fitToWidth !== 1) {
     setup.fitToWidth = fitToWidth;
@@ -181,7 +186,7 @@ export function encodePageSetup(setup: ReadPageSetup | undefined): Uint8Array {
       .writeUint32(setup?.scale ?? 100)
       .writeUint32(setup?.horizontalDpi ?? DEFAULT_PRINT_DPI)
       .writeUint32(setup?.verticalDpi ?? DEFAULT_PRINT_DPI)
-      .writeUint32(1) // copies
+      .writeUint32(setup?.copies ?? 1)
       .writeUint32(setup?.firstPageNumber ?? 1)
       .writeUint32(setup?.fitToWidth ?? 1)
       .writeUint32(setup?.fitToHeight ?? 1)

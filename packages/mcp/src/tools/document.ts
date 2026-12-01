@@ -9,6 +9,9 @@
 
 import path from "node:path";
 
+import { ExcelUnsupportedFeatureError, Workbook } from "documonster/excel";
+import type { WorkbookFormat } from "documonster/excel";
+
 import { toolError } from "../errors.js";
 
 /**
@@ -26,6 +29,7 @@ export type DocFormat =
   | "txt"
   | "xlsx"
   | "xlsb"
+  | "xls"
   | "csv"
   | "odt"
   | "mermaid";
@@ -45,6 +49,9 @@ const EXTENSION_FORMATS: Readonly<Record<string, DocFormat>> = {
   // container to produce — `Workbook.writeFile` defaults to XLSX and would happily put an XLSX package
   // behind an `.xlsb` name. Reading needs no such hint: `Workbook.readFile` detects the container.
   ".xlsb": "xlsb",
+  // Excel 97–2003, for the same reason: written as BIFF8. Read from BIFF8, an HTML table export or an
+  // Excel 2003 XML spreadsheet, whichever the content is.
+  ".xls": "xls",
   ".csv": "csv",
   ".odt": "odt",
   // Recognised so the document tools can *route* a diagram source rather than
@@ -74,6 +81,45 @@ export function requireFormat(filePath: string, field: string): DocFormat {
     );
   }
   return format;
+}
+
+/**
+ * The workbook container a write target names.
+ *
+ * Every workbook writer goes through this rather than defaulting to XLSX, because `Workbook.writeFile`
+ * would put whatever it was told behind any name — XLSX bytes under `.xls` or `.xlsb` open with a warning
+ * at best, and nothing here would have reported it. A path naming no workbook format is refused.
+ */
+export function requireWorkbookFormat(filePath: string, field: string): WorkbookFormat {
+  const format = requireFormat(filePath, field);
+  if (format === "xlsx" || format === "xlsb" || format === "xls") {
+    return format;
+  }
+  throw toolError.invalidInput(
+    `${field} must name a workbook (.xlsx, .xlsb or .xls), got ${JSON.stringify(filePath)}`,
+    "The extension chooses the container: .xlsx, .xlsb, or .xls for Excel 97–2003."
+  );
+}
+
+/** What a workbook write in `format` drops, as the writer itself reports it; nothing for XLSX. */
+export async function workbookWriteLosses(
+  workbook: Workbook.Handle,
+  format: WorkbookFormat
+): Promise<string[]> {
+  if (format === "xlsx") {
+    return [];
+  }
+  try {
+    await Workbook.toBuffer(workbook, { format });
+    return [];
+  } catch (cause) {
+    return cause instanceof ExcelUnsupportedFeatureError ? [...cause.items] : [];
+  }
+}
+
+/** The name a workbook container goes by in a tool's report. */
+export function describeWorkbookFormat(format: WorkbookFormat): string {
+  return format === "xls" ? "Excel 97–2003 (.xls)" : format.toUpperCase();
 }
 
 /**

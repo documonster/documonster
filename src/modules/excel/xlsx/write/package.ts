@@ -11,7 +11,7 @@ import {
   isRootOrWorkbookSourced
 } from "@excel/core/opaque-part";
 import type { PivotTable } from "@excel/core/pivot-table";
-import { refuseUnsupported } from "@excel/core/unsupported";
+import { readLossItems, refuseUnsupported } from "@excel/core/unsupported";
 import { namedStyleMap } from "@excel/core/workbook-core";
 import type { Workbook, ExternalLinkModel, NamedStyleEntry } from "@excel/core/workbook.browser";
 import {
@@ -379,7 +379,8 @@ async function writeXlsxPackage(
       ...unwritableConditionalRules(model),
       ...unnamedThisRowCells(model),
       ...overlappingArrayCells(model),
-      ...formulaLosses
+      ...formulaLosses,
+      ...readLossItems(model)
     ],
     options as { readonly unsupported?: "error" | "ignore" } | undefined,
     "XLSX"

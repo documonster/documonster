@@ -1,28 +1,10 @@
-import { defaultNumFormats } from "@excel/xlsx/defaultnumformats";
+import { builtinNumberFormatId, defaultNumFormats } from "@excel/xlsx/defaultnumformats";
 import { BaseXform } from "@excel/xlsx/xform/base-xform";
 import type { ParseOpenTag, XmlSink } from "@xml/types";
 
 interface NumFmtModel {
   id: number;
   formatCode: string;
-}
-
-function hashDefaultFormats(): { [key: string]: number } {
-  const hash: { [key: string]: number } = {};
-  Object.entries(defaultNumFormats).forEach(([id, dnf]) => {
-    if (dnf.f) {
-      hash[dnf.f] = parseInt(id, 10);
-    }
-    // at some point, add the other cultures here...
-  });
-  return hash;
-}
-let _defaultFmtHash: { [key: string]: number } | null = null;
-function getDefaultFmtHash(): { [key: string]: number } {
-  if (!_defaultFmtHash) {
-    _defaultFmtHash = hashDefaultFormats();
-  }
-  return _defaultFmtHash;
 }
 
 // NumFmt encapsulates translation between number format and xlsx
@@ -74,7 +56,7 @@ class NumFmtXform extends BaseXform {
   }
 
   static getDefaultFmtId(formatCode: string): number | undefined {
-    return getDefaultFmtHash()[formatCode];
+    return builtinNumberFormatId(formatCode);
   }
 
   static getDefaultFmtCode(numFmtId: number): string | undefined {

@@ -91,7 +91,7 @@ import {
 } from "@formula/syntax/function-table";
 import { layoutOf, type FormulaLayout, type NodeLayout } from "@formula/syntax/layout";
 import { parseWithLayout } from "@formula/syntax/parser";
-import { printAstWithLayout } from "@formula/syntax/print";
+import { printAst, printAstWithLayout } from "@formula/syntax/print";
 import { tokenizeWithGaps } from "@formula/syntax/tokenizer";
 import type { BinaryReader } from "@utils/binary";
 import { BinaryWriter, concatUint8Arrays } from "@utils/binary";
@@ -236,8 +236,9 @@ export interface PtgContext {
   /**
    * The supporting links `BrtExternSheet` entries point into, in file order. Absent means a single `BrtSupSelf`.
    *
-   * Only this workbook (`self`) and add-ins (`addin`, whose function names a `PtgNameX` indexes) are resolvable; an
-   * external workbook is recognised so a reference to one fails by name rather than resolving into this one.
+   * This workbook (`self`), add-ins (`addin`, whose function names a `PtgNameX` indexes) and external workbooks whose
+   * ordinal and sheet names are known resolve; a reference into an external workbook prints as Excel shows it,
+   * `[1]Sheet1!A1`, and one that cannot be named fails by name rather than resolving into this workbook.
    */
   readonly supportingLinks?: readonly SupportingLink[];
   /** Defined names in declaration order; `PtgName` is a one-based index into this. */
@@ -286,7 +287,13 @@ export type SupportingLink =
   | { readonly kind: "self" }
   | { readonly kind: "same" }
   | { readonly kind: "addin"; readonly names: readonly string[] }
-  | { readonly kind: "external" };
+  | {
+      readonly kind: "external";
+      /** One-based position among the external workbooks — how a formula names one: `[1]Sheet1!A1`. */
+      readonly ordinal?: number;
+      /** The external workbook's sheet names, which its `BrtExternSheet` entries index. */
+      readonly sheetNames?: readonly string[];
+    };
 
 /** A shared-formula reference: this cell defers to the formula at `row`/`column`. */
 export interface SharedFormulaReference {
@@ -894,13 +901,13 @@ function decodeClassTagged(state: DecodeState, raw: number, base: number): void 
       );
       return;
     case Ptg.Ref3d: {
-      const { sheet, endSheet } = readSheetPair(reader, context, where);
-      pushOperand(state, readRef(reader, sheet, endSheet, where));
+      const { sheet, endSheet, book } = readSheetPair(reader, context, where);
+      pushOperand(state, inBook(readRef(reader, sheet, endSheet, where), book));
       return;
     }
     case Ptg.Area3d: {
-      const { sheet, endSheet } = readSheetPair(reader, context, where);
-      pushOperand(state, readArea(reader, sheet, endSheet, where));
+      const { sheet, endSheet, book } = readSheetPair(reader, context, where);
+      pushOperand(state, inBook(readArea(reader, sheet, endSheet, where), book));
       return;
     }
     case Ptg.List:
@@ -1137,11 +1144,23 @@ function readSheetPair(
   reader: BinaryReader,
   context: PtgContext,
   where: string
-): { sheet: string; endSheet: string | undefined } {
+): { sheet: string; endSheet: string | undefined; book?: number } {
   const ixti = reader.readUint16();
   // Resolved through `BrtExternSheet`, not used as a sheet index. See `PtgContext.externSheets`.
   const entry = context.externSheets?.[ixti] ?? { first: ixti, last: ixti };
   const link = context.supportingLinks?.[entry.supportingLink ?? 0] ?? { kind: "self" };
+  if (link.kind === "external") {
+    // A reference into another workbook: its sheets are that workbook's, named by its `BrtSupTabs`.
+    const sheet = entry.first < 0 ? undefined : link.sheetNames?.[entry.first];
+    if (link.ordinal === undefined || sheet === undefined) {
+      throw new ExcelUnsupportedFeatureError(
+        `Read XLSB formula at ${where}`,
+        "a reference to another workbook whose sheets the file does not name"
+      );
+    }
+    const endSheet = entry.last !== entry.first ? link.sheetNames?.[entry.last] : undefined;
+    return { sheet, endSheet, book: link.ordinal };
+  }
   if (link.kind !== "self") {
     throw new ExcelUnsupportedFeatureError(
       `Read XLSB formula at ${where}`,
@@ -1158,6 +1177,22 @@ function readSheetPair(
   // A table entry spanning several sheets is a `Sheet1:Sheet3!A1` style reference.
   const endSheet = entry.last !== entry.first ? context.sheetNames?.[entry.last] : undefined;
   return { sheet, endSheet };
+}
+
+/**
+ * A reference into external workbook `book` as the formula parser holds one: the error value it evaluates to (other
+ * workbooks are not loaded) carrying the text Excel shows, `[1]Sheet1!A1` or `'[1]My Sheet'!A1:B2` — the book's
+ * ordinal goes inside the sheet's quotes.
+ */
+function inBook(node: CellRefNode | AstNode, book: number | undefined): AstNode {
+  if (book === undefined) {
+    return node;
+  }
+  const local = printAst(node);
+  const externalReference = local.startsWith("'")
+    ? `'[${book}]${local.slice(1)}`
+    : `[${book}]${local}`;
+  return { type: NodeType.Error, value: "#REF!", externalReference };
 }
 
 function requireOrigin(
@@ -1753,10 +1788,12 @@ function emitCore(
       if (
         node.op === "-" &&
         node.operand.type === NodeType.Number &&
+        node.operand.value !== 0 &&
         encoder.layout.get(node.operand) === undefined
       ) {
         // **A negated literal is one constant**, as Excel stores it: `=-5` is `1f 00 00 00 00 00 00 14 c0`, not
         // `5` and `PtgUminus`. Both compute the same; this is the one Excel writes and reads back as `-5`.
+        // Not for zero: `-0` folded is a negative zero, and Excel keeps `=-0` as `0` and `PtgUminus`.
         emitSpaces(out, SpaceAt.Expression, lead);
         out.u8(Ptg.Num).f64(-node.operand.value);
         return;
@@ -2163,7 +2200,10 @@ function emitName(
       candidates.find(candidate => candidate.scope === sheet) ??
       candidates.find(candidate => candidate.scope === undefined);
     if (local === undefined) {
-      unsupported(where, `the name ${node.sheet}!${node.name}, which the workbook does not define`);
+      unsupported(
+        where,
+        `the name ${node.sheet}!${node.name}, which the workbook does not define,`
+      );
     }
     out
       .u8(Ptg.NameX | classOf(encoder, node))
@@ -2192,7 +2232,7 @@ function emitName(
     candidates.find(candidate => candidate.scope === undefined) ??
     candidates[0];
   if (chosen === undefined) {
-    unsupported(where, `the name ${node.name}, which the workbook does not define`);
+    unsupported(where, `the name ${node.name}, which the workbook does not define,`);
   }
   out.u8(Ptg.Name | classOf(encoder, node)).u32(chosen!.index + 1);
 }

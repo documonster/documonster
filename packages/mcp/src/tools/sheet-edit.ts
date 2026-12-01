@@ -15,7 +15,7 @@
 
 import { stat } from "node:fs/promises";
 
-import { Cell, ExcelUnsupportedFeatureError, Row, Workbook, Worksheet } from "documonster/excel";
+import { Cell, Row, Workbook, Worksheet } from "documonster/excel";
 import { ExcelFormula } from "documonster/excel/formula";
 import { z } from "zod";
 
@@ -23,7 +23,7 @@ import type { ServerConfig } from "../config.js";
 import { toolError } from "../errors.js";
 import { assertWritable, resolveEditTarget, resolveInRoot } from "../sandbox.js";
 import { addChart, chartSchema } from "./chart.js";
-import { requireFormat } from "./document.js";
+import { describeWorkbookFormat, requireWorkbookFormat, workbookWriteLosses } from "./document.js";
 import {
   assertUnchanged,
   backupOnce,
@@ -124,7 +124,7 @@ export const sheetEditTool = defineTool({
   group: "excel",
   title: "Edit an existing spreadsheet",
   description:
-    "Apply a list of edits to an existing .xlsx: set cells, ranges or formulas, clear, insert or delete rows, restyle, add a chart or add a sheet. All edits succeed or none are written. Use dryRun first to see what would change. Read the sheet with sheet_read before editing so cell references are right. Renaming is intentionally not exposed because formulas and chart references cannot be rewritten safely.",
+    "Apply a list of edits to an existing .xlsx, .xlsb or .xls (written back in the same format): set cells, ranges or formulas, clear, insert or delete rows, restyle, add a chart or add a sheet. All edits succeed or none are written. Use dryRun first to see what would change. Read the sheet with sheet_read before editing so cell references are right. Renaming is intentionally not exposed because formulas and chart references cannot be rewritten safely.",
   inputSchema: {
     path: z.string().min(1).describe("Workbook to edit, relative to the server root."),
     out: z
@@ -192,7 +192,7 @@ export const sheetEditTool = defineTool({
     } catch (cause) {
       throw toolError.unsupported(
         `could not read ${args.path} as a workbook`,
-        "Run doc_inspect to confirm the file really is an .xlsx package.",
+        "Run doc_inspect to confirm the file really is a workbook (.xlsx, .xlsb or .xls).",
         { cause }
       );
     }
@@ -260,21 +260,16 @@ export const sheetEditTool = defineTool({
     // half of "atomic" — writing straight to the path would truncate the user's
     // file before the new bytes are complete.
     // **The container follows the file, not the default.** `Workbook.writeFile` produces XLSX unless told
-    // otherwise, so editing an `.xlsb` in place would have replaced it with an XLSX package behind the
+    // otherwise, so editing an `.xlsb` or `.xls` in place would have replaced it with an XLSX package behind the
     // same name — which Excel opens, so nothing would have complained. The format comes from whichever
     // path is being written: `out` when the caller redirected the result, the source otherwise.
-    const format = requireFormat(args.out ?? args.path, args.out === undefined ? "path" : "out");
-    const container = format === "xlsb" ? "xlsb" : "xlsx";
-    // What the container cannot carry, from the writer's own report. Only meaningful for XLSB, and only
-    // worth two write attempts because the alternative is a user's workbook quietly losing a feature.
-    const dropped: string[] =
-      container === "xlsb"
-        ? await Workbook.toBuffer(wb, { format: container }).then(
-            () => [],
-            (cause: unknown): string[] =>
-              cause instanceof ExcelUnsupportedFeatureError ? [...cause.items] : []
-          )
-        : [];
+    const container = requireWorkbookFormat(
+      args.out ?? args.path,
+      args.out === undefined ? "path" : "out"
+    );
+    // What the container cannot carry, from the writer's own report. Only meaningful for XLSB and XLS, and
+    // only worth two write attempts because the alternative is a user's workbook quietly losing a feature.
+    const dropped = await workbookWriteLosses(wb, container);
     await replaceAtomically(writeTarget.path, temporary =>
       Workbook.writeFile(wb, temporary, { format: container, unsupported: "ignore" })
     );
@@ -284,9 +279,9 @@ export const sheetEditTool = defineTool({
       [
         `Edited **${args.path}**, sheet ${JSON.stringify(target)} — ${applied.length} operation(s) applied.`,
         `- ${formulaNote}`,
-        ...(container === "xlsb" && dropped.length > 0
+        ...(dropped.length > 0
           ? [
-              `- **dropped** (XLSB cannot carry these): ${dropped.slice(0, 10).join(", ")}${dropped.length > 10 ? ", …" : ""}`
+              `- **dropped** (${describeWorkbookFormat(container)} cannot carry these): ${dropped.slice(0, 10).join(", ")}${dropped.length > 10 ? ", …" : ""}`
             ]
           : []),
         ...(backupPath === undefined

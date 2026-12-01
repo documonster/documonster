@@ -23,6 +23,8 @@
  */
 
 import { isEastAsianTypeface } from "@utils/cjk-typefaces";
+import { parseCssDeclarations } from "@utils/css-declarations";
+import { decodeCharacterReferences, isHtmlSpace } from "@utils/html-entities";
 import type { SchemaMatches } from "@utils/schema";
 import { s } from "@utils/schema";
 import { base64ToUint8Array } from "@utils/utils";
@@ -249,7 +251,7 @@ function tokenize(html: string): Token[] {
     if (stripped.charCodeAt(i) !== 0x3c /* '<' */ || !isTagStart(stripped, i)) {
       const textEnd = scanTextEnd(stripped, i);
       const raw = stripped.slice(i, textEnd);
-      const text = decodeHtmlEntities(raw);
+      const text = decodeCharacterReferences(raw, false);
       if (text) {
         tokens.push({ type: "text", value: text });
       }
@@ -292,7 +294,7 @@ function tokenize(html: string): Token[] {
       // No closing '>' — the rest of the input is malformed; treat the
       // remainder as text. (Original regex would simply not match and
       // leave the same characters as text via the alternation.)
-      const text = decodeHtmlEntities(stripped.slice(i));
+      const text = decodeCharacterReferences(stripped.slice(i), false);
       if (text) {
         tokens.push({ type: "text", value: text });
       }
@@ -360,10 +362,6 @@ function isAsciiAlpha(c: number): boolean {
 
 function isAsciiDigit(c: number): boolean {
   return c >= 0x30 && c <= 0x39;
-}
-
-function isHtmlSpace(c: number): boolean {
-  return c === 0x20 || c === 0x09 || c === 0x0a || c === 0x0d || c === 0x0c;
 }
 
 /**
@@ -752,246 +750,6 @@ function parseHtmlAttrs(str: string): Record<string, string> {
   return attrs;
 }
 
-function decodeHtmlEntities(text: string): string {
-  // Decode every entity in a single pass. Chaining `.replace()` calls
-  // (first `&amp;` → `&`, then `&lt;` → `<`, …) re-runs the later
-  // replacements over the output of the earlier ones, so input like
-  // `&amp;lt;` would round-trip to `<` instead of the intended `&lt;`.
-  // CodeQL flags this as "Double escaping or unescaping". A single
-  // alternation guarantees each source position is decoded at most once.
-  return text.replace(
-    /&(?:#(\d+)|#[xX]([a-fA-F0-9]+)|([a-zA-Z][a-zA-Z0-9]*));/g,
-    (match, dec: string | undefined, hex: string | undefined, name: string | undefined) => {
-      if (dec !== undefined) {
-        return safeFromCodePoint(parseInt(dec, 10));
-      }
-      if (hex !== undefined) {
-        return safeFromCodePoint(parseInt(hex, 16));
-      }
-      if (name !== undefined) {
-        const replacement = HTML_ENTITIES[name];
-        return replacement ?? match;
-      }
-      return match;
-    }
-  );
-}
-
-/**
- * Convert a numeric character reference to a string. Uses fromCodePoint so
- * astral characters (e.g. emoji like &#128512;) are encoded as a proper
- * surrogate pair instead of a single invalid UTF-16 unit. Out-of-range or
- * non-finite values fall back to the Unicode replacement character.
- */
-function safeFromCodePoint(cp: number): string {
-  if (!Number.isFinite(cp) || cp < 0 || cp > 0x10ffff) {
-    return "\uFFFD";
-  }
-  // Surrogate halves are not valid scalar values.
-  if (cp >= 0xd800 && cp <= 0xdfff) {
-    return "\uFFFD";
-  }
-  return String.fromCodePoint(cp);
-}
-
-/** Common HTML named entities mapped to their Unicode characters. */
-const HTML_ENTITIES: Record<string, string> = {
-  // Core XML/HTML entities — these used to be handled as standalone
-  // chained `.replace()` calls in `decodeHtmlEntities`. They must live
-  // in this table so the single-pass decoder can resolve them without
-  // re-running over already-decoded output (CodeQL "double unescaping").
-  amp: "&",
-  lt: "<",
-  gt: ">",
-  quot: '"',
-  apos: "'",
-  nbsp: "\u00A0",
-
-  // Punctuation & Typography
-  mdash: "\u2014",
-  ndash: "\u2013",
-  hellip: "\u2026",
-  laquo: "\u00AB",
-  raquo: "\u00BB",
-  lsquo: "\u2018",
-  rsquo: "\u2019",
-  ldquo: "\u201C",
-  rdquo: "\u201D",
-  sbquo: "\u201A",
-  bdquo: "\u201E",
-  bull: "\u2022",
-  middot: "\u00B7",
-  prime: "\u2032",
-  Prime: "\u2033",
-  oline: "\u203E",
-  iquest: "\u00BF",
-  iexcl: "\u00A1",
-  sect: "\u00A7",
-  para: "\u00B6",
-  dagger: "\u2020",
-  Dagger: "\u2021",
-  permil: "\u2030",
-
-  // Symbols & Legal
-  copy: "\u00A9",
-  reg: "\u00AE",
-  trade: "\u2122",
-
-  // Math & Science
-  deg: "\u00B0",
-  plusmn: "\u00B1",
-  times: "\u00D7",
-  divide: "\u00F7",
-  minus: "\u2212",
-  lowast: "\u2217",
-  radic: "\u221A",
-  infin: "\u221E",
-  sum: "\u2211",
-  prod: "\u220F",
-  int: "\u222B",
-  part: "\u2202",
-  nabla: "\u2207",
-  ne: "\u2260",
-  equiv: "\u2261",
-  asymp: "\u2248",
-  le: "\u2264",
-  ge: "\u2265",
-  sub: "\u2282",
-  sup: "\u2283",
-  nsub: "\u2284",
-  sube: "\u2286",
-  supe: "\u2287",
-  oplus: "\u2295",
-  otimes: "\u2297",
-  perp: "\u22A5",
-  and: "\u2227",
-  or: "\u2228",
-  not: "\u00AC",
-  exist: "\u2203",
-  forall: "\u2200",
-  empty: "\u2205",
-  isin: "\u2208",
-  notin: "\u2209",
-  ni: "\u220B",
-  there4: "\u2234",
-  sim: "\u223C",
-  cong: "\u2245",
-  prop: "\u221D",
-
-  // Currency
-  euro: "\u20AC",
-  pound: "\u00A3",
-  yen: "\u00A5",
-  cent: "\u00A2",
-  curren: "\u00A4",
-  fnof: "\u0192",
-
-  // Greek letters (lowercase)
-  alpha: "\u03B1",
-  beta: "\u03B2",
-  gamma: "\u03B3",
-  delta: "\u03B4",
-  epsilon: "\u03B5",
-  zeta: "\u03B6",
-  eta: "\u03B7",
-  theta: "\u03B8",
-  iota: "\u03B9",
-  kappa: "\u03BA",
-  lambda: "\u03BB",
-  mu: "\u03BC",
-  nu: "\u03BD",
-  xi: "\u03BE",
-  omicron: "\u03BF",
-  pi: "\u03C0",
-  rho: "\u03C1",
-  sigma: "\u03C3",
-  tau: "\u03C4",
-  upsilon: "\u03C5",
-  phi: "\u03C6",
-  chi: "\u03C7",
-  psi: "\u03C8",
-  omega: "\u03C9",
-
-  // Greek letters (uppercase)
-  Alpha: "\u0391",
-  Beta: "\u0392",
-  Gamma: "\u0393",
-  Delta: "\u0394",
-  Epsilon: "\u0395",
-  Zeta: "\u0396",
-  Eta: "\u0397",
-  Theta: "\u0398",
-  Iota: "\u0399",
-  Kappa: "\u039A",
-  Lambda: "\u039B",
-  Mu: "\u039C",
-  Nu: "\u039D",
-  Xi: "\u039E",
-  Omicron: "\u039F",
-  Pi: "\u03A0",
-  Rho: "\u03A1",
-  Sigma: "\u03A3",
-  Tau: "\u03A4",
-  Upsilon: "\u03A5",
-  Phi: "\u03A6",
-  Chi: "\u03A7",
-  Psi: "\u03A8",
-  Omega: "\u03A9",
-
-  // Arrows
-  larr: "\u2190",
-  uarr: "\u2191",
-  rarr: "\u2192",
-  darr: "\u2193",
-  harr: "\u2194",
-  lArr: "\u21D0",
-  uArr: "\u21D1",
-  rArr: "\u21D2",
-  dArr: "\u21D3",
-  hArr: "\u21D4",
-  crarr: "\u21B5",
-
-  // Fractions
-  frac12: "\u00BD",
-  frac14: "\u00BC",
-  frac34: "\u00BE",
-  frac13: "\u2153",
-  frac23: "\u2154",
-  frac15: "\u2155",
-  frac18: "\u215B",
-  frac38: "\u215C",
-  frac58: "\u215D",
-  frac78: "\u215E",
-
-  // Spaces
-  ensp: "\u2002",
-  emsp: "\u2003",
-  thinsp: "\u2009",
-  zwnj: "\u200C",
-  zwj: "\u200D",
-  lrm: "\u200E",
-  rlm: "\u200F",
-
-  // Misc Symbols
-  spades: "\u2660",
-  clubs: "\u2663",
-  hearts: "\u2665",
-  diams: "\u2666",
-  loz: "\u25CA",
-  circ: "\u02C6",
-  tilde: "\u02DC",
-  shy: "\u00AD",
-  macr: "\u00AF",
-  acute: "\u00B4",
-  cedil: "\u00B8",
-  micro: "\u00B5",
-  sup1: "\u00B9",
-  sup2: "\u00B2",
-  sup3: "\u00B3",
-  ordf: "\u00AA",
-  ordm: "\u00BA"
-};
-
 // =============================================================================
 // CSS Inline Style Parser
 // =============================================================================
@@ -1022,17 +780,8 @@ function parseCssStyle(styleStr: string | undefined): ParsedCssStyle {
     return result;
   }
 
-  const declarations = styleStr.split(";");
-  for (const decl of declarations) {
-    const colonIdx = decl.indexOf(":");
-    if (colonIdx < 0) {
-      continue;
-    }
-    const prop = decl.slice(0, colonIdx).trim().toLowerCase();
-    const value = decl
-      .slice(colonIdx + 1)
-      .trim()
-      .toLowerCase();
+  for (const [prop, written] of parseCssDeclarations(styleStr)) {
+    const value = written.toLowerCase();
 
     switch (prop) {
       case "font-family":
@@ -2371,21 +2120,12 @@ function parseBorderStyleFromCss(
   }
 
   // Match border: <width> <style> <color> or border-style, border-width, border-color
-  const declarations = styleStr.split(";");
   let borderWidth: number | undefined;
   let borderStyleVal: string | undefined;
   let borderColor: string | undefined;
 
-  for (const decl of declarations) {
-    const colonIdx = decl.indexOf(":");
-    if (colonIdx < 0) {
-      continue;
-    }
-    const prop = decl.slice(0, colonIdx).trim().toLowerCase();
-    const value = decl
-      .slice(colonIdx + 1)
-      .trim()
-      .toLowerCase();
+  for (const [prop, written] of parseCssDeclarations(styleStr)) {
+    const value = written.toLowerCase();
 
     if (prop === "border") {
       // Shorthand: border: 1px solid black
@@ -2637,17 +2377,8 @@ function parseImageDimensionsFromStyle(styleStr: string | undefined): {
   if (!styleStr) {
     return result;
   }
-  const declarations = styleStr.split(";");
-  for (const decl of declarations) {
-    const colonIdx = decl.indexOf(":");
-    if (colonIdx < 0) {
-      continue;
-    }
-    const prop = decl.slice(0, colonIdx).trim().toLowerCase();
-    const value = decl
-      .slice(colonIdx + 1)
-      .trim()
-      .toLowerCase();
+  for (const [prop, written] of parseCssDeclarations(styleStr)) {
+    const value = written.toLowerCase();
     if (prop === "width") {
       const px = parseImageCssDimension(value);
       if (px !== undefined) {

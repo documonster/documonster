@@ -275,7 +275,6 @@ Every name `@cj-tech-master/excelts` 10.2.0 and `documonster` both publish whose
 | `Writable#_destroy` | `(error: Error \| null, callback: (error?: Error \| null \| undefined) => void): void` | `(error: Error \| null, callback: WriteCallback): void` |
 | `Writable#writableBuffer` | `T[]` | `WriteRequest[]` |
 | `Writable#pipe` | `(): undefined` | `(): void` |
-| `Writable#[Symbol.asyncDispose]` | `(): Promise<void>` | `() => Promise<void>` |
 | `Writable.isDisturbed` | `(stream: any): boolean` | `(stream: unknown): boolean` |
 | `Writable.fromWeb` | `<T>(webStream: WritableStream<T>, options?: StreamOptions \| undefined): Writable<T>` | `(writableStream: WritableStream<any>, options?: (StreamOptions & { decodeStrings?: boolean \| undefined; signal?: AbortSignal \| undefined; }) \| undefined): Writa…` |
 | `WritableOptions` | `<T = Uint8Array> extends WritableStreamOptions` | `<T = any> extends WritableStreamOptions, StateOptions` |
@@ -308,7 +307,6 @@ Every name `@cj-tech-master/excelts` 10.2.0 and `documonster` both publish whose
 | `Transform#compose` | `<U>(stream: WritableLike \| ((source: AsyncIterable<TOutput>) => AsyncIterable<U>), options?: { signal?: AbortSignal \| undefined; } \| undefined): IDuplex<U, TOut…` | `<U = unknown>(stream: unknown, options?: { signal?: AbortSignal \| undefined; } \| undefined): Readable<U>` |
 | `Transform#_transform` | `(_chunk: TInput, _encoding: string, _callback: (error?: Error \| null \| undefined, data?: TOutput \| undefined) => void): void` | `(_chunk: TInput, _encoding: string, _callback: TransformCallback<TOutput>): void` |
 | `Transform#_final` | `(callback: (error?: Error \| null \| undefined) => void): void` | `(cb?: WriteCallback \| undefined): void` |
-| `Transform#[Symbol.asyncDispose]` | `(): Promise<void>` | `() => Promise<void>` |
 | `Transform#removeListener` | `(event: string \| symbol, listener: EventListener): Transform<TInput, TOutput>` | `(event: string \| symbol, listener: (...args: any[]) => void): Transform<TInput, TOutput>` |
 | `Transform.isDisturbed` | `(stream: any): boolean` | `(stream: unknown): boolean` |
 | `Transform.from` | `<TIn = Uint8Array<ArrayBufferLike>, TOut = Uint8Array<ArrayBufferLike>>(source: AsyncIterable<TIn> \| Iterable<TIn> \| { readable?: Readable<TIn> \| undefined; wri…` | `<R = Uint8Array<ArrayBufferLike>, W = Uint8Array<ArrayBufferLike>>(body: unknown): Duplex<R, W>` |
@@ -338,7 +336,6 @@ Every name `@cj-tech-master/excelts` 10.2.0 and `documonster` both publish whose
 | `PassThrough#flatMap` | `… }) => Iterable<U> \| AsyncIterable<U> \| Readable<U> \| Promise<Iterable<U> \| AsyncIterable<U>>, options?: { concurrency?: number \| undefined; signal?: AbortSigna…` | `…ions: { signal: AbortSignal; }) => Iterable<U> \| AsyncIterable<U> \| Promise<Iterable<U> \| AsyncIterable<U>>, options?: OperatorOptions \| undefined): Readable<U>` |
 | `PassThrough#compose` | `<U>(stream: WritableLike \| ((source: AsyncIterable<T>) => AsyncIterable<U>), options?: { signal?: AbortSignal \| undefined; } \| undefined): IDuplex<U, T>` | `<U = unknown>(stream: unknown, options?: { signal?: AbortSignal \| undefined; } \| undefined): Readable<U>` |
 | `PassThrough#_final` | `(callback: (error?: Error \| null \| undefined) => void): void` | `(cb?: WriteCallback \| undefined): void` |
-| `PassThrough#[Symbol.asyncDispose]` | `(): Promise<void>` | `() => Promise<void>` |
 | `PassThrough#removeListener` | `(event: string \| symbol, listener: EventListener): PassThrough<T>` | `(event: string \| symbol, listener: (...args: any[]) => void): PassThrough<T>` |
 | `PassThrough.isDisturbed` | `(stream: any): boolean` | `(stream: unknown): boolean` |
 | `PassThrough.from` | `<TIn = Uint8Array<ArrayBufferLike>, TOut = Uint8Array<ArrayBufferLike>>(source: AsyncIterable<TIn> \| Iterable<TIn> \| { readable?: Readable<TIn> \| undefined; wri…` | `<R = Uint8Array<ArrayBufferLike>, W = Uint8Array<ArrayBufferLike>>(body: unknown): Duplex<R, W>` |
@@ -350,7 +347,6 @@ Every name `@cj-tech-master/excelts` 10.2.0 and `documonster` both publish whose
 | `Collector#_destroy` | `(error: Error \| null, callback: (error?: Error \| null \| undefined) => void): void` | `(error: Error \| null, callback: WriteCallback): void` |
 | `Collector#writableBuffer` | `T[]` | `WriteRequest[]` |
 | `Collector#pipe` | `(): undefined` | `(): void` |
-| `Collector#[Symbol.asyncDispose]` | `(): Promise<void>` | `() => Promise<void>` |
 | `Collector.isDisturbed` | `(stream: any): boolean` | `(stream: unknown): boolean` |
 | `Collector.fromWeb` | `<T>(webStream: WritableStream<T>, options?: StreamOptions \| undefined): Writable<T>` | `(writableStream: WritableStream<any>, options?: (StreamOptions & { decodeStrings?: boolean \| undefined; signal?: AbortSignal \| undefined; }) \| undefined): Writa…` |
 | `Readable` | `new <T = Uint8Array<ArrayBufferLike>>(options?: (StreamOptions & { stream?: ReadableStream<T> \| undefined; autoDestroy?: boolean \| undefined; emitClose?: boolea…` | `new <T = any>(options?: ReadableOptions<T> \| undefined): Readable<T>` |
@@ -364,7 +360,6 @@ Every name `@cj-tech-master/excelts` 10.2.0 and `documonster` both publish whose
 | `Readable#every` | `…, options: { signal: AbortSignal; }) => boolean \| Promise<boolean>, options?: { concurrency?: number \| undefined; signal?: AbortSignal \| undefined; } \| undefine…` | `(fn: (data: T, options: { signal: AbortSignal; }) => unknown, options?: OperatorOptions \| undefined): Promise<boolean>` |
 | `Readable#flatMap` | `… }) => Iterable<U> \| AsyncIterable<U> \| Readable<U> \| Promise<Iterable<U> \| AsyncIterable<U>>, options?: { concurrency?: number \| undefined; signal?: AbortSigna…` | `…ions: { signal: AbortSignal; }) => Iterable<U> \| AsyncIterable<U> \| Promise<Iterable<U> \| AsyncIterable<U>>, options?: OperatorOptions \| undefined): Readable<U>` |
 | `Readable#compose` | `<U>(stream: WritableLike \| ((source: AsyncIterable<T>) => AsyncIterable<U>), _options?: { signal?: AbortSignal \| undefined; } \| undefined): IDuplex<U, T>` | `<U = unknown>(stream: unknown, options?: { signal?: AbortSignal \| undefined; } \| undefined): Readable<U>` |
-| `Readable#[Symbol.asyncDispose]` | `(): Promise<void>` | `() => Promise<void>` |
 | `Readable#removeListener` | `(event: string \| symbol, listener: EventListener): Readable<T>` | `(event: string \| symbol, listener: (...args: any[]) => void): Readable<T>` |
 | `Readable.from` | `<T>(iterable: Blob \| Iterable<T> \| AsyncIterable<T> \| ReadableStream<T>, options?: StreamOptions \| undefined): Readable<T>` | `<T>(iterable: ReadableSourceLike<T>, options?: (ReadableOptions<Awaited<T>> & { objectMode?: true \| undefined; }) \| undefined): Readable<Awaited<T>>`<br>`(iterable: ReadableSourceLike<string \| ArrayBufferView<ArrayBufferLike>>, options: ReadableOptions<Uint8Array<ArrayBufferLike>> & { objectMode: false; }): Reada…`<br>`<T>(iterable: ReadableSourceLike<T>, options?: ReadableOptions<any> \| undefined): Readable<any>` |
 | `Readable.isDisturbed` | `(stream: Readable<any>): boolean` | `(stream: unknown): boolean` |
@@ -393,7 +388,6 @@ Every name `@cj-tech-master/excelts` 10.2.0 and `documonster` both publish whose
 | `Duplex#every` | `…, options: { signal: AbortSignal; }) => boolean \| Promise<boolean>, options?: { concurrency?: number \| undefined; signal?: AbortSignal \| undefined; } \| undefine…` | `(fn: (data: TRead, options: { signal: AbortSignal; }) => unknown, options?: OperatorOptions \| undefined): Promise<boolean>` |
 | `Duplex#flatMap` | `… }) => Iterable<U> \| AsyncIterable<U> \| Readable<U> \| Promise<Iterable<U> \| AsyncIterable<U>>, options?: { concurrency?: number \| undefined; signal?: AbortSigna…` | `…ions: { signal: AbortSignal; }) => Iterable<U> \| AsyncIterable<U> \| Promise<Iterable<U> \| AsyncIterable<U>>, options?: OperatorOptions \| undefined): Readable<U>` |
 | `Duplex#compose` | `<U>(stream: WritableLike \| ((source: AsyncIterable<TRead>) => AsyncIterable<U>), options?: { signal?: AbortSignal \| undefined; } \| undefined): IDuplex<U, TRead>` | `<U = unknown>(stream: unknown, options?: { signal?: AbortSignal \| undefined; } \| undefined): Readable<U>` |
-| `Duplex#[Symbol.asyncDispose]` | `(): Promise<void>` | `() => Promise<void>` |
 | `Duplex#removeListener` | `(event: string \| symbol, listener: EventListener): Duplex<TRead, TWrite>` | `(event: string \| symbol, listener: (...args: any[]) => void): Duplex<TRead, TWrite>` |
 | `Duplex.isDisturbed` | `(stream: any): boolean` | `(stream: unknown): boolean` |
 | `Duplex.from` | `…Like>, W = Uint8Array<ArrayBufferLike>>(source: string \| Blob \| Promise<any> \| Duplex<R, W> \| Readable<R> \| Writable<W> \| AsyncIterable<R> \| Iterable<R> \| Reada…` | `<R = Uint8Array<ArrayBufferLike>, W = Uint8Array<ArrayBufferLike>>(body: unknown): Duplex<R, W>` |
@@ -422,6 +416,7 @@ Every name `@cj-tech-master/excelts` 10.2.0 and `documonster` both publish whose
 | `Hyperlink` |  | `extends ParagraphChildRangeMarkers` |
 | `BookmarkStart` |  | `extends ParagraphChildRangeMarkers` |
 | `BookmarkEnd` |  | `extends ParagraphChildRangeMarkers` |
+| `TableRowProperties.tblPrEx?` | `readonly TableProperties \| undefined` | `readonly TablePropertyExceptions \| undefined` |
 | `Table` |  | `extends BlockRangeMarkers` |
 | `FloatingImage` |  | `extends BlockRangeMarkers` |
 | `DrawingShape` |  | `extends BlockRangeMarkers` |
@@ -429,18 +424,21 @@ Every name `@cj-tech-master/excelts` 10.2.0 and `documonster` both publish whose
 | `ChartExContent` |  | `extends BlockRangeMarkers` |
 | `AltChunk` |  | `extends BlockRangeMarkers` |
 | `TableOfContents` |  | `extends BlockRangeMarkers` |
+| `MathGroupChar.verticalAlign?` | `readonly "center" \| "top" \| "bottom" \| undefined` | `readonly "top" \| "bottom" \| undefined` |
 | `MathBlock` |  | `extends BlockRangeMarkers` |
 | `TextBox` |  | `extends BlockRangeMarkers` |
 | `CheckBox` |  | `extends BlockRangeMarkers` |
 | `StructuredDocumentTag` |  | `extends BlockRangeMarkers` |
+| `TableStyleConditionType` | `type TableStyleConditionType = "firstRow" \| "lastRow" \| "firstColumn" \| "lastColumn" \| "oddRowBanding" \| "evenRowBanding" \| "oddColumnBanding" \| "evenColumnBand…` | `type TableStyleConditionType = "wholeTable" \| "firstRow" \| "lastRow" \| "firstColumn" \| "lastColumn" \| "oddRowBanding" \| "evenRowBanding" \| "oddColumnBanding" \| …` |
 | `OpaqueDrawing` |  | `extends BlockRangeMarkers` |
 | `OpaqueParagraphChild` |  | `extends ParagraphChildRangeMarkers` |
 | `DocxEncryptedError` | `new (): DocxEncryptedError` | `new (options?: BaseErrorOptions \| undefined): DocxEncryptedError` |
 | `DocxDecryptionError` | `new (message: string, options?: BaseErrorOptions \| undefined): DocxDecryptionError` | `new (message: string, options?: (BaseErrorOptions & { readonly reason?: "unsupported" \| "password" \| "malformed" \| "integrity" \| "limit" \| undefined; }) \| undef…` |
-| `DocxLimitExceededError` | `new (limit: "packageSize" \| "partSize" \| "partCount", maximum: number, actual: number, detail?: string \| undefined): DocxLimitExceededError` | `new (limit: "packageSize" \| "partSize" \| "partCount" \| "xmlDepth", maximum: number, actual: number, detail?: string \| undefined): DocxLimitExceededError` |
-| `DocxLimitExceededError#limit` | `readonly "packageSize" \| "partSize" \| "partCount"` | `readonly "packageSize" \| "partSize" \| "partCount" \| "xmlDepth"` |
+| `DocxLimitExceededError` | `new (limit: "packageSize" \| "partSize" \| "partCount", maximum: number, actual: number, detail?: string \| undefined): DocxLimitExceededError` | `new (limit: DocxLimit, maximum: number, actual: number, detail?: string \| undefined): DocxLimitExceededError` |
+| `DocxLimitExceededError#limit` | `readonly "packageSize" \| "partSize" \| "partCount"` | `readonly DocxLimit` |
 | `Document` | `{ create(): DocumentHandle; addContent(doc: DocumentHandle, content: BodyContent): void; insertContentAt(doc: DocumentHandle, index: number, content: BodyConten…` |  |
 | `DocumentHandle` | `type DocumentHandle = { readonly [_documentBrand]: true; };` | `type DocumentHandle = DocxDocument;` |
+| `RevisionEntry.type` | `…\| "rowInsert" \| "rowDelete" \| "cellMerge" \| "tablePropertyChange" \| "rowPropertyChange" \| "cellPropertyChange" \| "paragraphPropertyChange" \| "runPropertyChange"` | `… \| "tablePropertyChange" \| "rowPropertyChange" \| "tablePropertyExceptionsChange" \| "sectionPropertyChange" \| "cellPropertyChange" \| "paragraphPropertyChange" \| …` |
 | `StyleResolveContext.tableContext?` | `…tring; readonly tblLook?: TableLook; readonly rowIndex: number; readonly colIndex: number; readonly totalRows: number; readonly totalCols: number; } \| undefined` | `…; readonly colIndex: number; readonly totalRows: number; readonly totalCols: number; readonly rowBandSize?: number; readonly colBandSize?: number; } \| undefined` |
 | `ResolvedNumberingLevel.format?` | `readonly string \| undefined` | `readonly NumberFormat \| undefined` |
 | `ResolvedNumberingLevel.justification?` | `readonly string \| undefined` | `readonly LevelJustification \| undefined` |
@@ -475,8 +473,10 @@ Every name `@cj-tech-master/excelts` 10.2.0 and `documonster` both publish whose
 
 | Name | excelts 10.2.0 | documonster |
 | --- | --- | --- |
+| `XmlSink.writeText` | `(text: string \| number): void` | `(text: string \| number \| boolean): void` |
+| `XmlSink.leafNode` | `(name: string, attributes?: XmlAttributes \| undefined, text?: string \| number \| undefined): void` | `(name: string, attributes?: XmlAttributes \| undefined, text?: string \| number \| boolean \| undefined): void` |
 | `SaxEventAny.value` | `any` | `string \| Error \| XmlSaxTag \| { target: string; body: string; }` |
-| `XmlParseError` | `…: { line?: number \| undefined; column?: number \| undefined; fileName?: string \| undefined; } \| undefined, options?: BaseErrorOptions \| undefined): XmlParseError` | `…; column?: number \| undefined; fileName?: string \| undefined; limit?: XmlParseLimit \| undefined; } \| undefined, options?: BaseErrorOptions \| undefined): XmlPars…` |
+| `XmlParseError` | `new (message: string, context?: { line?: number \| undefined; column?: number \| undefined; fileName?: string \| undefined; } \| undefined, options?: BaseErrorOptio…` | `new (message: string, context?: (XmlParseErrorContext & { limit?: XmlParseLimit \| undefined; }) \| undefined, options?: BaseErrorOptions \| undefined): XmlParseEr…` |
 
 ## Byte results narrowed to `Uint8Array<ArrayBuffer>`
 

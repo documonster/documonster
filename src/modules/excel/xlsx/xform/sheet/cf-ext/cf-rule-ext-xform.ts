@@ -85,6 +85,7 @@ class CfRuleExtXform extends CompositeXform {
     xmlStream.openNode(this.tag, {
       type: "iconSet",
       priority: model.priority,
+      stopIfTrue: BaseXform.toBoolAttribute(model.stopIfTrue, false),
       id: model.x14Id ?? newGuid()
     });
 
@@ -97,7 +98,10 @@ class CfRuleExtXform extends CompositeXform {
     return {
       type: attributes.type,
       x14Id: attributes.id,
-      priority: BaseXform.toIntValue(attributes.priority)
+      priority: BaseXform.toIntValue(attributes.priority),
+      ...(attributes.stopIfTrue === undefined
+        ? {}
+        : { stopIfTrue: BaseXform.toBoolValue(attributes.stopIfTrue) })
     };
   }
 

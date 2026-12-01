@@ -58,6 +58,32 @@ export const EXCEL_1900_EPOCH_OFFSET = 25569;
  */
 export const EXCEL_1904_EPOCH_DELTA = 1462;
 
+/**
+ * Whether a serial is one Excel can show as a date under the workbook's epoch.
+ *
+ * Excel's dates run from serial 0 to the last moment of 9999-12-31 — 2958465.99999… under the
+ * 1900 epoch, 1462 fewer under the 1904 one. A date-formatted cell holding anything else (a
+ * negative number, `1e200`, a non-finite value) is displayed as `#####` and is still a number;
+ * converting it to a `Date` yields one that is invalid or names a year Excel cannot hold.
+ *
+ * Serials in `[60, 61)` under the 1900 epoch are out of range too: they are Excel's fictitious
+ * 1900-02-29, which no `Date` can hold — converting one yields 1900-03-01, which writes back as
+ * 61, so a read followed by a write would change the cell. Kept as a number, it round-trips.
+ */
+export function isDateSerialInRange(serial: number, date1904?: boolean): boolean {
+  const end =
+    date1904 === true
+      ? EXCEL_1900_MAX_SERIAL_END - EXCEL_1904_EPOCH_DELTA
+      : EXCEL_1900_MAX_SERIAL_END;
+  if (!Number.isFinite(serial) || serial < 0 || serial >= end) {
+    return false;
+  }
+  return date1904 === true || serial < 60 || serial >= 61;
+}
+
+/** Serial of 10000-01-01 under the 1900 epoch: the first moment past Excel's last date. */
+const EXCEL_1900_MAX_SERIAL_END = 2958466;
+
 /** Milliseconds in a day. Excel serials have no leap seconds, so this is exact. */
 export const MS_PER_DAY = 86_400_000;
 

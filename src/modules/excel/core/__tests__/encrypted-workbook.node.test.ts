@@ -88,7 +88,9 @@ describe("an encrypted workbook", () => {
   });
 });
 
-describe("a compound file that is not encrypted", () => {
+// A compound file whose directory names no workbook stream: another Office binary format. A real `.xls` is read — see
+// `xls/__tests__/public-io.node.test.ts`.
+describe("a compound file that is not encrypted and holds no workbook", () => {
   it.each(READERS.filter(([name]) => !name.includes(".xlsb")))(
     "%s says what it is",
     async (_name, read) => {
@@ -99,7 +101,7 @@ describe("a compound file that is not encrypted", () => {
       expect(error).toBeInstanceOf(ExcelFileError);
       expect(error).not.toBeInstanceOf(ExcelEncryptedError);
       expect((error as Error).message).toMatch(/OLE compound file/);
-      expect((error as Error).message).toMatch(/legacy \.xls/);
+      expect((error as Error).message).toMatch(/holding no Excel workbook/);
     }
   );
 });

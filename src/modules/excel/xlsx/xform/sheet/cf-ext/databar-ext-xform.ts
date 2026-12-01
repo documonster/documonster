@@ -1,3 +1,9 @@
+import {
+  DATABAR_MAX_LENGTH,
+  DATABAR_MIN_LENGTH,
+  databarLengths,
+  isFullLengthDatabar
+} from "@excel/utils/databar-lengths";
 import { BaseXform } from "@excel/xlsx/xform/base-xform";
 import { CompositeXform } from "@excel/xlsx/xform/composite-xform";
 import { CfvoExtXform } from "@excel/xlsx/xform/sheet/cf-ext/cfvo-ext-xform";
@@ -41,9 +47,11 @@ class DatabarExtXform extends CompositeXform {
   }
 
   render(xmlStream, model) {
+    // Excel repeats the classic element's lengths here, leaving out a default as that element does.
+    const { min, max } = databarLengths(model);
     xmlStream.openNode(this.tag, {
-      minLength: BaseXform.toIntAttribute(model.minLength, 0, true),
-      maxLength: BaseXform.toIntAttribute(model.maxLength, 100, true),
+      minLength: BaseXform.toIntAttribute(min, DATABAR_MIN_LENGTH),
+      maxLength: BaseXform.toIntAttribute(max, DATABAR_MAX_LENGTH),
       border: BaseXform.toBoolAttribute(model.border, false),
       gradient: BaseXform.toBoolAttribute(model.gradient, true),
       negativeBarColorSameAsPositive: BaseXform.toBoolAttribute(
@@ -73,10 +81,13 @@ class DatabarExtXform extends CompositeXform {
   }
 
   createNewModel({ attributes }: ParseOpenTag) {
+    // Excel takes a bar's lengths from the classic `<dataBar>` and reads these only when they are 0% and 100%, the
+    // lengths it states here alone; any others are ignored, as Excel ignores them.
+    const min = BaseXform.toIntValue(attributes.minLength, DATABAR_MIN_LENGTH);
+    const max = BaseXform.toIntValue(attributes.maxLength, DATABAR_MAX_LENGTH);
     return {
       cfvo: [],
-      minLength: BaseXform.toIntValue(attributes.minLength, 0),
-      maxLength: BaseXform.toIntValue(attributes.maxLength, 100),
+      ...(isFullLengthDatabar(min, max) ? { minLength: min, maxLength: max } : {}),
       border: BaseXform.toBoolValue(attributes.border, false),
       gradient: BaseXform.toBoolValue(attributes.gradient, true),
       negativeBarColorSameAsPositive: BaseXform.toBoolValue(

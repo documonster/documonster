@@ -345,6 +345,8 @@ export interface ReadHyperlink {
   readonly relId: string;
   readonly location: string;
   readonly tooltip: string;
+  /** The display string the record states; empty when it states none. */
+  readonly display: string;
 }
 
 /** What `xl/sharedStrings.bin` holds — see {@link readSharedStrings}. */
@@ -621,8 +623,31 @@ export function createWorkbookPartReader(part: string): {
         supportingLinks.push({ kind: "addin", names: [] });
         return;
       case "BrtSupBookSrc":
-        supportingLinks.push({ kind: "external" });
+        supportingLinks.push({
+          kind: "external",
+          // `[n]` in a formula is the link's position among the external workbooks, as XLSX's
+          // `externalReference` order has it — self and add-in links are not counted.
+          ordinal: supportingLinks.filter(link => link.kind === "external").length + 1,
+          sheetNames: []
+        });
         return;
+      case "BrtSupTabs": {
+        // The external workbook's sheet names (MS-XLSB 2.4.783: `cTab`, then that many `XLWideString`s), which its
+        // `BrtExternSheet` entries index.
+        const link = supportingLinks[supportingLinks.length - 1];
+        if (link?.kind === "external") {
+          try {
+            const reader = new XlsbReader(record.payload, 0, part);
+            const count = reader.readUint32();
+            for (let index = 0; index < count && reader.remaining > 0; index++) {
+              (link.sheetNames as string[]).push(readWideString(reader, part));
+            }
+          } catch {
+            // A damaged list leaves the names read so far; a reference past them fails by name.
+          }
+        }
+        return;
+      }
       case "BrtPlaceholderName": {
         // An add-in function's name; a `PtgNameX` through the add-in's link indexes these one-based.
         const link = supportingLinks[supportingLinks.length - 1];
@@ -1193,7 +1218,8 @@ export function readWorksheetPart(
           ref,
           relId: stringField(decoded, "relId"),
           location: stringField(decoded, "location"),
-          tooltip: stringField(decoded, "tooltip")
+          tooltip: stringField(decoded, "tooltip"),
+          display: stringField(decoded, "display")
         });
       }
       continue;

@@ -18,7 +18,6 @@ import {
   cellMerge,
   cellUnmerge,
   cellIsMergedTo,
-  _cellUpgradeToHyperlink,
   cellToCsvString,
   cellToString,
   cellAbsoluteAddress,
@@ -207,44 +206,6 @@ describe("Cell", () => {
     expect(cellMaster(a1)).toBe(a1);
   });
 
-  it("upgrades from string to hyperlink", () => {
-    sheetMock.getRow(1);
-    sheetMock.getColumn(1);
-
-    const a1 = sheetMock.getCell("A1");
-
-    const strValue = "www.link.com";
-    const linkValue = "http://www.link.com";
-
-    cellSetValue(a1, strValue);
-
-    _cellUpgradeToHyperlink(a1, linkValue);
-
-    expect(cellType(a1)).toBe(Enums.ValueType.Hyperlink);
-  });
-
-  it("upgrades from rich text to hyperlink, preserving runs", () => {
-    sheetMock.getRow(1);
-    sheetMock.getColumn(1);
-
-    const a1 = sheetMock.getCell("A1");
-    const linkValue = "http://www.link.com";
-
-    cellSetValue(a1, {
-      richText: [{ text: "bold", font: { bold: true } }, { text: "-plain" }]
-    });
-
-    _cellUpgradeToHyperlink(a1, linkValue);
-
-    expect(cellType(a1)).toBe(Enums.ValueType.Hyperlink);
-    // CellHyperlinkValue.text contract: always a string
-    const v = cellGetValue(a1) as CellHyperlinkValue;
-    expect(typeof v.text).toBe("string");
-    expect(v.text).toBe("bold-plain");
-    expect(v.hyperlink).toBe(linkValue);
-    expect(v.richText).toEqual([{ text: "bold", font: { bold: true } }, { text: "-plain" }]);
-  });
-
   it("hyperlink value setter normalizes rich text into plain-text mirror", () => {
     sheetMock.getRow(1);
     sheetMock.getColumn(1);
@@ -304,42 +265,6 @@ describe("Cell", () => {
       hyperlink: "https://example.com"
     } as unknown as CellHyperlinkValue);
     expect(cellType(a1)).not.toBe(Enums.ValueType.Hyperlink);
-  });
-
-  it("doesn't upgrade from non-string to hyperlink", () => {
-    sheetMock.getRow(1);
-    sheetMock.getColumn(1);
-
-    const a1 = sheetMock.getCell("A1");
-
-    const linkValue = "http://www.link.com";
-
-    // null
-    _cellUpgradeToHyperlink(a1, linkValue);
-    expect(cellType(a1)).toBe(Enums.ValueType.Null);
-
-    // number
-    cellSetValue(a1, 5);
-    _cellUpgradeToHyperlink(a1, linkValue);
-    expect(cellType(a1)).toBe(Enums.ValueType.Number);
-
-    // date
-    cellSetValue(a1, new Date());
-    _cellUpgradeToHyperlink(a1, linkValue);
-    expect(cellType(a1)).toBe(Enums.ValueType.Date);
-
-    // formula
-    cellSetValue(a1, { formula: "A2" });
-    _cellUpgradeToHyperlink(a1, linkValue);
-    expect(cellType(a1)).toBe(Enums.ValueType.Formula);
-
-    // hyperlink
-    cellSetValue(a1, { hyperlink: "http://www.link2.com", text: "www.link2.com" });
-    _cellUpgradeToHyperlink(a1, linkValue);
-    expect(cellType(a1)).toEqual(Enums.ValueType.Hyperlink);
-
-    // cleanup
-    cellSetValue(a1, null);
   });
 
   it("inherits column styles", () => {
@@ -693,9 +618,10 @@ describe("Cell", () => {
     expect(cellIsHyperlink(a1)).toBe(true);
     expect(cellHyperlink(a1)).toBe("https://example.com");
 
+    // A link is the sheet's: a number over it is not a hyperlink value, and the cell stays linked.
     cellSetValue(a1, 42);
     expect(cellIsHyperlink(a1)).toBe(false);
-    expect(cellHyperlink(a1)).toBeUndefined();
+    expect(cellHyperlink(a1)).toBe("https://example.com");
   });
 
   // ===========================================================================

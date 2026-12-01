@@ -13,7 +13,7 @@ import { BaseXform } from "@excel/xlsx/xform/base-xform";
 import { RichTextXform } from "@excel/xlsx/xform/strings/rich-text-xform";
 import { SharedStringXform } from "@excel/xlsx/xform/strings/shared-string-xform";
 import { parseXsdBoolean, parseXsdFloat, parseXsdInt } from "@excel/xlsx/xform/xsd-values";
-import { dateToExcel, excelToDate, decodeOoxmlEscape, parseOoxmlDate } from "@utils/utils";
+import { dateToExcel, excelToDateIfInRange, decodeOoxmlEscape, parseOoxmlDate } from "@utils/utils";
 import type { XmlAttributes } from "@xml/types";
 
 function getValueType(v) {
@@ -915,8 +915,12 @@ class CellXform extends BaseXform {
 
       case Enums.ValueType.Number:
         if (format && formatShowsDate(format)) {
-          model.type = Enums.ValueType.Date;
-          model.value = excelToDate(model.value, options.date1904);
+          // A serial Excel cannot show as a date (it displays `#####`) stays a number.
+          const value = excelToDateIfInRange(model.value, options.date1904);
+          if (value instanceof Date) {
+            model.type = Enums.ValueType.Date;
+            model.value = value;
+          }
         }
         break;
 
@@ -929,7 +933,7 @@ class CellXform extends BaseXform {
           format &&
           formatShowsDate(format)
         ) {
-          model.result = excelToDate(model.result, options.date1904);
+          model.result = excelToDateIfInRange(model.result, options.date1904);
         }
         if (model.shareType === "shared") {
           if (model.ref) {
@@ -984,7 +988,7 @@ class CellXform extends BaseXform {
  * Must run after the cell's own reconcile, because the display text comes from the resolved value — a shared string
  * index is not a display.
  */
-function attachHyperlink(model, hyperlink: string): void {
+function attachHyperlink(model, hyperlink: string, tooltip?: string): void {
   // CellHyperlinkValue.text is typed as string; if the shared-string
   // resolution produced a rich-text payload ({ richText: [...] }) we must
   // flatten it for `text` AND preserve the runs on `richText` so formatted
@@ -1011,6 +1015,10 @@ function attachHyperlink(model, hyperlink: string): void {
   }
   model.type = Enums.ValueType.Hyperlink;
   model.hyperlink = hyperlink;
+  // The screen tip is the link's, and used to be dropped on read while every writer wrote it.
+  if (tooltip !== undefined && tooltip !== "") {
+    model.tooltip = tooltip;
+  }
 }
 
 /**

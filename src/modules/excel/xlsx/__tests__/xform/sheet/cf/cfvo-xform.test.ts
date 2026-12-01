@@ -26,6 +26,18 @@ const expectations = [
       return this.preparedModel;
     },
     tests: ["render", "parse"]
+  },
+  {
+    title: "formula",
+    create() {
+      return new CfvoXform();
+    },
+    preparedModel: { type: "formula", value: "$A$1" },
+    xml: '<cfvo type="formula" val="$A$1" />',
+    get parsedModel() {
+      return this.preparedModel;
+    },
+    tests: ["render", "parse"]
   }
 ];
 

@@ -129,6 +129,7 @@ function checkRule(
   check.oneOf(`${field}.type`, rule.type, RULE_TYPES);
   // ST_Priority is a positive int; `undefined` lets the writer number the rule.
   check.number(`${field}.priority`, rule.priority, { min: 1, integer: true });
+  check.boolean(`${field}.stopIfTrue`, rule.stopIfTrue);
   if (rule.formulae !== undefined && check.array(`${field}.formulae`, rule.formulae, { max: 2 })) {
     rule.formulae.forEach((formula, i) => {
       if (typeof formula === "number") {

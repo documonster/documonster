@@ -23,7 +23,7 @@ import { CfbError, isCfb, readCfb, writeCfb } from "@archive/cfb/cfb";
 import type { CfbEntry } from "@archive/cfb/cfb";
 import { ArchiveError } from "@archive/core/errors";
 import { decodeBase64 } from "@utils/base64";
-import { textDecoder, textEncoder } from "@utils/binary";
+import { stringToUtf16Le, textDecoder, textEncoder } from "@utils/binary";
 import {
   aesCbcDecryptRaw as aesCbcDecryptRawSync,
   aesCbcEncryptRaw as aesCbcEncryptRawSync,
@@ -158,7 +158,7 @@ async function spinAgilePassword(
   info: { keySalt: Uint8Array; spinCount: number; hashAlgorithm: string },
   yieldIfDue: YieldPoint = createYieldBudget()
 ): Promise<Uint8Array> {
-  const pwdBytes = stringToUtf16LE(password);
+  const pwdBytes = stringToUtf16Le(password);
   const hashName = mapHashName(info.hashAlgorithm);
 
   // Reusable 4-byte iterator + scratch buffer to avoid per-iteration
@@ -642,16 +642,6 @@ async function hmac(hashName: string, key: Uint8Array, message: Uint8Array): Pro
     ["sign"]
   );
   return new Uint8Array(await subtle.sign("HMAC", cryptoKey, message as Uint8Array<ArrayBuffer>));
-}
-
-function stringToUtf16LE(s: string): Uint8Array {
-  const buf = new Uint8Array(s.length * 2);
-  for (let i = 0; i < s.length; i++) {
-    const code = s.charCodeAt(i);
-    buf[i * 2] = code & 0xff;
-    buf[i * 2 + 1] = (code >> 8) & 0xff;
-  }
-  return buf;
 }
 
 function bytesEqual(a: Uint8Array, b: Uint8Array): boolean {
@@ -1173,7 +1163,7 @@ export async function encryptPackage(
 /** Encode a UTF-8 length-prefixed unicode string (UNICODE-LP-P4):
  *  [4-byte LE byte length of UTF-16LE payload][UTF-16LE chars][pad to 4-byte boundary]. */
 function lengthPrefixedUtf16(str: string): Uint8Array {
-  const chars = stringToUtf16LE(str);
+  const chars = stringToUtf16Le(str);
   const padded = Math.ceil(chars.length / 4) * 4;
   const out = new Uint8Array(4 + padded);
   new DataView(out.buffer).setUint32(0, chars.length, true);

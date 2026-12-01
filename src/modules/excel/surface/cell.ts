@@ -65,8 +65,10 @@ import {
   definedNamesRemoveEx
 } from "@excel/core/defined-names";
 import { ValueType } from "@excel/core/enums";
+import { linkDestination } from "@excel/core/hyperlink";
 import { isNoteData } from "@excel/core/note";
 import type { NoteData } from "@excel/core/note";
+import { findHyperlink as findSheetHyperlink } from "@excel/core/sheet-hyperlinks";
 import type { TemporalKind, TemporalPlainValue } from "@excel/core/temporal";
 import { getCellStyle } from "@excel/core/workbook-core";
 import {
@@ -368,6 +370,7 @@ export function setValue(
       // A shared formula's master is checked before the cell is created, so a refusal leaves nothing behind.
       const at = resolveAddress(ws as WorksheetData, r, c);
       checkSharedFormulaAt(ws as WorksheetData, at.row, at.col, v, site);
+      asStreamWorksheet(ws)?._checkValueLink("value", at.row, at.col, v);
     }
   );
   cellSetValue(cell, resolved);
@@ -470,8 +473,7 @@ export function setDateParts(
   check.oneOf("kind", resolvedKind, ["date", "time", "dateTime"]);
   validateDateParts(parts, getSheetWorkbook(ws).properties.date1904 === true);
   editAt(ws, "Cell.setDateParts", r, c);
-  const cell = getCell(ws, r, c);
-  cellSetDateParts(cell, parts, resolvedKind);
+  cellSetDateParts(getCell(ws, r, c), parts, resolvedKind);
 }
 
 /**
@@ -903,7 +905,11 @@ export function getMergeMaster(
 
 // --- hyperlink ---
 
-/** Read a cell's hyperlink by `"A1"` address or `{ row, col }`. */
+/**
+ * Read a cell's hyperlink destination by `"A1"` address or `{ row, col }`: the URL, or `"#Sheet2!A1"` for a place in
+ * the workbook — whether the cell's value carries the link (a `{ text, hyperlink }` value) or the sheet holds it beside
+ * a number, a date or over a range. `Hyperlink.find` returns the whole link, screen tip included. Creates nothing.
+ */
 export function getHyperlink(
   ws: WorksheetData | StreamWorksheet,
   addr: string | CellPosition
@@ -920,7 +926,16 @@ export function getHyperlink(
   col?: number
 ): string | undefined {
   const cell = peek(ws, "Cell.getHyperlink", addr, col);
-  return cell ? cellHyperlink(cell) : undefined;
+  if (cell !== undefined) {
+    return cellHyperlink(cell);
+  }
+  // A link over a cell that holds nothing is the sheet's, and the cell need not exist.
+  if (asStreamWorksheet(ws) !== undefined) {
+    return undefined;
+  }
+  const { row, col: column } = addressOf(ws, "Cell.getHyperlink", addr, col);
+  const link = findSheetHyperlink(ws as WorksheetData, row, column);
+  return link === undefined ? undefined : linkDestination(link);
 }
 
 // --- note ---

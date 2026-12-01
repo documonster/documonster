@@ -21,6 +21,8 @@ parts work together:
   tools' input schemas.
 - **[Every deprecation in this release](#every-deprecation-in-this-release)**, at the end of this section, lists each
   newly deprecated name and call form with its replacement.
+- **[docs/api-changes-since-v0.28.0.md](docs/api-changes-since-v0.28.0.md)** is the same per-name diff against the
+  latest published release, 0.28.0 — what the `.xls` and hyperlink work added on top of it.
 
 ### How to upgrade from 0.21.1
 
@@ -176,18 +178,18 @@ the safest rewrite of a `=== null` test.
 
 ### Find what applies to you
 
-| You use                                   | Read                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
-| ----------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Every module                              | [Names and returns made uniform](#names-and-returns-made-uniform-before-10-breaking), [Every public function checks its arguments](#every-public-function-checks-its-arguments-behaviour-change), [Removed without a forward](#removed-without-a-forward)                                                                                                                                                                                                                                                                                                                                                  |
-| Excel                                     | [API shape](#api-shape-one-place-to-read-and-write-one-vocabulary-for-streaming-one-address-argument), [Excel: values, notes and models](#excel-values-notes-and-models-are-the-callers-own-behaviour-change-one-note-api), [references follow edits](#excel-inserting-deleting-and-renaming-keep-references-consistent-behaviour-change), [Excel — document model](#excel--document-model), [Excel — tables, charts, …](#excel--tables-charts-images-pivots-forms-streaming-csvmarkdown-bridges), [One vocabulary across modules](#public-api-one-vocabulary-across-modules-deprecations-nothing-removed) |
-| Excel streaming (`Stream.WorkbookWriter`) | [API shape](#api-shape-one-place-to-read-and-write-one-vocabulary-for-streaming-one-address-argument)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
-| Word                                      | [API shape](#api-shape-one-place-to-read-and-write-one-vocabulary-for-streaming-one-address-argument), [Word](#word)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
-| PDF, Draw, Mermaid                        | [Read limits and PDF fields](#read-limits-pdf-fields-that-are-now-absent-and-other-late-fixes-breaking), [PDF, drawing and Mermaid](#pdf-drawing-and-mermaid)                                                                                                                                                                                                                                                                                                                                                                                                                                              |
-| Archive, streams                          | [Archive and streams](#archive-and-streams)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
-| CSV, XML, Markdown, Formula               | [Option checks](#option-checks-are-declared-once-with-one-wording-behaviour-change), [CSV, XML, Markdown and Formula](#csv-xml-markdown-and-formula)                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
-| Encrypted Office files                    | [Excel and Word: encrypted files](#excel-and-word-encrypted-files-are-read-and-written-new-one-implementation)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
-| `@documonster/mcp`                        | [`@documonster/mcp`](#documonstermcp)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
-| A specific old name                       | Search [Every deprecation in this release](#every-deprecation-in-this-release), or the per-name [API diff](docs/api-changes-since-v0.21.1.md)                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| You use                                   | Read                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| ----------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Every module                              | [Names and returns made uniform](#names-and-returns-made-uniform-before-10-breaking), [Every public function checks its arguments](#every-public-function-checks-its-arguments-behaviour-change), [Removed without a forward](#removed-without-a-forward)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| Excel                                     | [API shape](#api-shape-one-place-to-read-and-write-one-vocabulary-for-streaming-one-address-argument), [Excel: values, notes and models](#excel-values-notes-and-models-are-the-callers-own-behaviour-change-one-note-api), [references follow edits](#excel-inserting-deleting-and-renaming-keep-references-consistent-behaviour-change), [Excel — document model](#excel--document-model), [Excel — tables, charts, …](#excel--tables-charts-images-pivots-forms-streaming-csvmarkdown-bridges), [One vocabulary across modules](#public-api-one-vocabulary-across-modules-deprecations-nothing-removed), [`.xls`](#excel-xls-is-read-and-written-new-behaviour-change-for-xls-paths), [hyperlinks](#excel-a-hyperlink-annotates-any-cell-or-range-and-leaves-its-value-alone-behaviour-change-new-hyperlink) |
+| Excel streaming (`Stream.WorkbookWriter`) | [API shape](#api-shape-one-place-to-read-and-write-one-vocabulary-for-streaming-one-address-argument)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| Word                                      | [API shape](#api-shape-one-place-to-read-and-write-one-vocabulary-for-streaming-one-address-argument), [Word](#word)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| PDF, Draw, Mermaid                        | [Read limits and PDF fields](#read-limits-pdf-fields-that-are-now-absent-and-other-late-fixes-breaking), [PDF, drawing and Mermaid](#pdf-drawing-and-mermaid)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| Archive, streams                          | [Archive and streams](#archive-and-streams)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| CSV, XML, Markdown, Formula               | [Option checks](#option-checks-are-declared-once-with-one-wording-behaviour-change), [CSV, XML, Markdown and Formula](#csv-xml-markdown-and-formula)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| Encrypted Office files                    | [Excel and Word: encrypted files](#excel-and-word-encrypted-files-are-read-and-written-new-one-implementation)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| `@documonster/mcp`                        | [`@documonster/mcp`](#documonstermcp)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| A specific old name                       | Search [Every deprecation in this release](#every-deprecation-in-this-release), or the per-name [API diff](docs/api-changes-since-v0.21.1.md)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 
 At a glance, per entry — the counts of the rows in [docs/api-changes-since-v0.21.1.md](docs/api-changes-since-v0.21.1.md), where every one of them is listed with its signature:
 
@@ -759,6 +761,13 @@ its value, style and note, as exceljs's `row.splice` did. It is deliberately not
 follows those cells — so code ported from exceljs keeps exceljs's result. Replacing the row with `Row.setValues` is not
 the same: it carries values only, and drops the moved cells' styles and notes.
 
+Unlike exceljs's `row.splice`, it does not leave merges behind when their cells move — which wrote the moved values
+onto cells still merged into someone else's range, where saving dropped them. It treats merges as Excel's "insert/delete
+cells, shift right/left" does: a merge confined to the row and lying wholly within the shifted cells moves with them,
+one wholly within the removed cells is removed, and an edit that would tear a merge — one spanning other rows that the
+shifted cells reach, or one the splice point cuts — throws `ExcelMergeConflictError` before changing anything.
+Unmerge first (`Worksheet.unmerge`) where exceljs's result is wanted.
+
 Pictures move by their placement where they used to move by a fixed rule: a picture placed by a range (`"B2:D5"`,
 written `editAs="oneCell"`) no longer grows when rows are inserted inside it, and one whose top rows are deleted now
 starts at the deleted band instead of row 1.
@@ -774,6 +783,72 @@ checkbox Excel wrote: its positioning was not read, so a round trip turned "move
 A checkbox is now written "move but don't size" by default, and `editAs: "oneCell" | "twoCell" | "absolute"` in
 the options chooses another; a read keeps the file's choice in `model.editAs`, and inserting or deleting rows and
 columns moves the checkbox by it. Pass `editAs: "absolute"` for the old behaviour.
+
+### Excel: a hyperlink annotates any cell or range and leaves its value alone (behaviour change; new `Hyperlink`)
+
+Every container stores a hyperlink as an annotation over a range — XLSX's `<hyperlink ref>`, BIFF8's `HLink`,
+BIFF12's `BrtHLink` — but the cell model could hold one only inside a text or formula value (`{ text, hyperlink }`).
+So each reader bent a link over anything else to fit: the XLSX reader turned a linked `42` into
+`{ text: "42", hyperlink }` and a linked date into its serial as text, the XLSB and `.xls` readers labelled a linked
+number or empty cell with the URL itself, the HTML and SpreadsheetML readers reported the link in `lost`, and a link
+over a range (`ref="A1:B2"`) was dropped by the XLSX reader. A screen tip was dropped by the XLSX reader too.
+
+The sheet now holds such a link beside the values, and the new `Hyperlink` namespace reads and writes every link:
+
+```ts
+import { Cell, Hyperlink, Workbook } from "documonster/excel";
+
+const worksheet = Workbook.addWorksheet(Workbook.create(), "Data");
+Cell.setValue(worksheet, "B2", 42);
+Hyperlink.add(worksheet, "B2", { target: "https://example.com", tooltip: "Open" }); // B2 stays a number
+Hyperlink.add(worksheet, "A1:C1", { location: "Data!A1" }); // a range, to a place in the workbook
+Hyperlink.find(worksheet, "B1"); // { ref: "A1:C1", location: "Data!A1" }
+Hyperlink.list(worksheet); // every link, copies
+Hyperlink.remove(worksheet, "B2"); // true
+```
+
+What changes for existing code:
+
+- **A linked text or formula cell reads exactly as before**: `Cell.getValue` returns `{ text, hyperlink, tooltip? }`
+  (or the formula with its `hyperlink`), and `Cell.setValue` with that form still makes one. Nothing is deprecated.
+- **A linked number, date, boolean or error now reads back as that value.** Code that read a linked numeric cell from
+  an XLSX file as `{ text: "42", hyperlink }` gets `42`; read the link with `Cell.getHyperlink` (which now answers for
+  every linked cell, including one inside a linked range or holding nothing) or `Hyperlink.find`.
+- An XLSB or `.xls` link over a number or an empty cell is no longer given the URL as its text, and the HTML and
+  SpreadsheetML readers no longer report a link on a non-text value as lost.
+- The model carries the sheet's links as `WorksheetModel.hyperlinks`; the writers (XLSX, XLSB, `.xls` and both
+  streaming writers — `Hyperlink.add` takes a `Stream.WorksheetWriter`) write a range link as one range. Inserting
+  and deleting rows and columns moves, grows, shrinks and drops these links with their cells.
+- **A link survives a value change, and follows the value (behaviour change).** A link is an annotation, so setting a
+  plain value on a linked cell — `Cell.setValue`, `Range.setValues`, `Row.setValues`, `Column.setValues`,
+  `Worksheet.addJSON` / `addAOA` — keeps the cell linked, as typing over a linked cell does in Excel. Setting new text
+  on a `{ text, hyperlink }` cell used to drop the link; it now reads back as `{ text: "new", hyperlink }`. Remove a
+  link with `Hyperlink.remove`. Where the link lives follows the value the cell holds now: a linked number set to text
+  reads as `{ text, hyperlink }`, and linked text set to a number reads as the number with the link beside it.
+- **One link per cell.** A value that brings its own link replaces the cell's link; inside a link over a range, the
+  range gives that cell up and is split into the rectangles around it, so neither link is lost. Readers resolve
+  overlapping links in a file the same way (the later one wins the shared cells). Row and column splices,
+  `Row.spliceCells` and `Row.duplicate` move and copy the sheet's links with their cells.
+- **A place inside an external destination keeps its two parts.** XLSX's `r:id` with a `location` (and XLSB's
+  relationship id with a location) reads as a link with both `target` and `location`, is held by the sheet even over
+  text — so `Cell.getValue` returns the text, and `Cell.getHyperlink` returns `target#location` — and is written back
+  as the relationship and the `location` attribute, not as one `Target`. `Hyperlink.add` accepts both together.
+  `.xls` joins the two into one target with `#`, as its `HLink` record is read.
+- `Hyperlink.add` refuses a `target` starting with `#` (use `location`) and an empty `location`. On a streaming writer
+  it refuses a range that overlaps another link, and committing a row refuses a cell whose own link lies inside one,
+  because written rows cannot give a cell back.
+- `display` is kept by a link the sheet holds and ignored for a single text or formula cell, whose value is the
+  display. A screen tip is written as it is to XLSX and XLSB; `.xls` holds 255 characters and cuts a longer one,
+  reporting it.
+- A rich-text cell's model now says `ValueType.RichText` (it said `String`), so `Cell.getModel` → `Cell.setModel` keeps
+  the cell rich text; a model that says `String` and holds runs is still read as rich text. XLSB and `.xls` keep the
+  runs of a linked rich-text cell instead of flattening them.
+
+**⚠ BREAKING — streaming XLSX reader (`WorkbookReader`).** A cell named by a `<hyperlink>` that precedes `<sheetData>`
+keeps its value: `cell.text` is no longer set and the value is no longer cleared — read the value as for any cell and
+the link from `cell.hyperlink`. And for an external link with a `location`, `WorksheetHyperlink.target` is now
+`undefined` (it was `#` and the location, as if the link were internal); the place is in `location`, and the
+destination is `getHyperlinkTarget(sheetNo, rId)`. `WorksheetHyperlink` also gained `tooltip` and `display`.
 
 ### Excel and Word: a file's value outside its field's vocabulary is kept as read (behaviour change)
 
@@ -843,6 +918,59 @@ Bug fixes in what Word already had (`WordCrypto.*`, `Document.read` with `passwo
   (the read's own package-size limit does).
 - A malformed `EncryptionInfo` message names the scheme it found (`4.2 (Standard Encryption)`), and an unencrypted
   input to `WordCrypto.decrypt` says "Not an encrypted Office package" (it said "DOCX").
+
+### Excel: `.xls` is read and written (new; behaviour change for `.xls` paths)
+
+`WorkbookFormat` gains `"xls"`. Reading detects what Excel opens under that extension — a BIFF8 workbook in an OLE
+compound file (with a password to open too: RC4 and RC4 CryptoAPI), an HTML table export, Excel 2003 XML
+(SpreadsheetML) — in `Workbook.read`, `readFile`, `readStream` and `readWithDiagnostics`, without a `format`. Writing
+`format: "xls"` produces BIFF8, encrypted with RC4 CryptoAPI when `password` is given (`encryption` is refused for
+it). See the Excel README's `.xls` section for what each direction carries.
+
+- **`Workbook.writeFile(wb, "x.xls")` writes BIFF8.** It wrote an XLSX package under the `.xls` name. Content BIFF8
+  cannot carry is refused by default, as for XLSB: pass `{ unsupported: "ignore" }` to write without it, or
+  `{ format: "xlsx" }` for the old bytes.
+- **`Workbook.readFile("x.xls")` reads the whole file and detects its content**, so a renamed XLSX still reads.
+- **`ExcelPackageError` `reason: "legacy-format"`** now means an OLE compound file holding no workbook, or a `.xls`
+  given to `Stream.WorkbookReader`, which streams OOXML only. A `.xls` read with `format: "xlsx"` / `"xlsb"`, or an
+  OOXML package read with `format: "xls"`, is `"format-mismatch"`.
+- New errors: `XlsParseError` (a damaged BIFF8 record stream or a malformed SpreadsheetML file) and
+  `XlsFormulaDecodeError` (`formulas: "error"`).
+- **`WorkbookReadReport` gains `unknownElements` (always present) and `encoding` (optional).** `unknownElements`
+  counts the elements a text `.xls` holds that its reader does not interpret, and is an empty map for every other
+  format; `encoding` is the text encoding of an HTML or SpreadsheetML `.xls`, and absent otherwise. Reading the report
+  needs no change. Code that _builds_ a `WorkbookReadReport` itself — a test double, a wrapper — must now add
+  `unknownElements: new Map()`; it is required rather than optional so a reader of the report never has to default it.
+- **What a read dropped is reported again by every write, and refused by default** — for XLSX and XLSB writes as
+  well as `.xls`. A workbook read from an XLSB, `.xls` or text `.xls` file whose content the reader could not carry
+  (an embedded chart, a conditional format, a sheet's protection in SpreadsheetML) used to write silently without it;
+  each such item is now listed again, suffixed `(dropped when read)`, so the default `unsupported: "error"` throws
+  `ExcelUnsupportedFeatureError`. Pass `{ unsupported: "ignore" }` to write without it. What the read reports but
+  keeps (a value kept as text, a dangling number format id, a printer preference) is not repeated; an entry follows
+  its sheet through a rename and goes when the sheet is removed. An XLSX read keeps what it cannot model as opaque
+  parts, so an XLSX → XLSX round trip is unaffected. See the Excel README's `readWithDiagnostics` section.
+- **Sheet and workbook protection keep a legacy 16-bit verifier**, `WorksheetProtection.legacyPasswordHash` and
+  `WorkbookProtection.workbookPassword` (four hex digits), which `protect` computes beside the SHA-512 hash because it
+  is the only form a `.xls` can carry, and which `verifyPassword` checks when it is all a protection holds (one read
+  from a `.xls` or an Excel 2003 file). XLSX and XLSB output is unchanged: like Excel, they write it only when there is
+  no SHA-512 hash, since beside one it would let anyone recover a working password by brute force.
+- `Stream.WorkbookWriter`'s `format` stays `"xlsx" | "xlsb"`: a `.xls` records each sheet's offset in its globals, so
+  it is written whole with `Workbook.toBuffer`.
+- **`PageSetup.copies` and `ConditionalFormattingBaseRule.stopIfTrue` are part of the model.** Both are read and
+  written in XLSX, XLSB and `.xls` (and `copies` from SpreadsheetML's `NumberofCopies`, which is no longer reported
+  lost). An XLSX read dropped `<cfRule stopIfTrue="1">`, so a rule that stopped lower-priority rules no longer did after
+  a round trip; it is kept now. An XLSX read with no `copies` attribute leaves `pageSetup.copies` absent, where it read
+  `1`; absent means one, and the bytes written are unchanged.
+- Found on the way: `Format.parseValueByFormat` expands a two-digit year as Excel does — 00–29 to 2000–2029, 30–99 to
+  1930–1999. It took 30–49 as 2030–2049.
+
+### Excel: a date-formatted number outside Excel's date range stays a number (behaviour change)
+
+A cell whose number format shows a date is read as a `Date` only when Excel can show its serial as one: from 0 to the
+last moment of 9999-12-31 (2958465.99999 under the 1900 date system, 1462 fewer under 1904). Anything else — a negative
+number, `1e200` — is shown by Excel as `#####` and is still a number, so it is now read as that number in every
+container. Before, the XLSX reader returned an invalid `Date` (and wrote it back as `NaN`), and the XLSB and `.xls`
+readers threw, losing the whole workbook. A caller testing `instanceof Date` on such cells now sees a `number`.
 
 ### Contracts tightened across every module (behaviour change)
 
@@ -1169,8 +1297,9 @@ Three rules hold in every module:
 - `Workbook.read` and `Workbook.readWithDiagnostics` accept a `Blob` (a `File` from `<input>`), XLSX and XLSB.
 - **An encrypted workbook read without its password is an `ExcelEncryptedError`** (new, extends `ExcelFileError`) from
   `Workbook.read` / `readFile` / `readStream` / `readWithDiagnostics` and `Stream.WorkbookReader`, saying to pass the
-  `password` read option; it was an `ExcelFileError` about a ZIP without a central directory. Another OLE compound file
-  (a legacy `.xls`) is an `ExcelFileError` that says so. With its password it is read — see
+  `password` read option; it was an `ExcelFileError` about a ZIP without a central directory. A legacy `.xls` is read
+  (see [Excel: `.xls` is read and written](#excel-xls-is-read-and-written-new-behaviour-change-for-xls-paths)); another
+  OLE compound file (`.doc`, `.ppt`) is an `ExcelPackageError` (`reason: "legacy-format"`) that says so. With its password it is read — see
   [Excel and Word: encrypted files are read and written](#excel-and-word-encrypted-files-are-read-and-written-new-one-implementation).
 - `Workbook.writeStream` of an unmodified XLSB to a Web `WritableStream` resolves; it wrote the package and then waited
   forever, because the stream reported `finish` before the completion check was listening.
@@ -3533,6 +3662,10 @@ for 0.21.1 keeps working. What changed:
 
 - **TypeScript entry.** `PdfFontRef` (`{ path, collectionIndex? }`, the shape of a configured PDF font) is exported
   as a type. Nothing was removed.
+- **Workbook tools read and write `.xls`.** `doc_inspect`, `doc_read`, `sheet_read`, `sheet_write`, `sheet_edit` and
+  `doc_convert` take a `.xls` path — BIFF8, or an HTML / Excel 2003 XML file saved under that name — and a `.xls`
+  written or edited stays BIFF8, with what it cannot carry reported. `sheet_write` refuses a target whose extension
+  names no workbook format (`out.csv` used to receive XLSX bytes).
 - **`pdf_edit` — `append` takes `formFields: "copy" | "drop"`.** The default, `"copy"`, keeps the appended pages'
   form fields and refuses a field name the PDF already has; `"drop"` appends the pages without their fields (other
   annotations are kept), which is how the same form is appended twice.

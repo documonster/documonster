@@ -59,6 +59,39 @@ export interface LoadWorkbookModelOptions {
 }
 
 /**
+ * Replace `wb`'s contents with `source`'s, which a reader built in a workbook of its own so that a refused read leaves
+ * `wb` as it was. `source` is consumed: its worksheets and registries now belong to `wb`, and it must not be used again.
+ *
+ * What {@link loadWorkbookModel} does with `getWorkbookModel(source)`, without the model: building one and loading it
+ * held three copies of the workbook at once — the scratch, the model and the target — which on a 1.3M-cell `.xls` was
+ * about 400 MB of peak memory more than the XLSX reader, which loads its model straight into the target.
+ *
+ * `wb` keeps what is its own rather than the file's: its formula-syntax probe and its user functions.
+ */
+export function adoptWorkbookContents(wb: WorkbookData, source: WorkbookData): void {
+  const probe = wb._definedNames._explicitProbe;
+  const userFunctions = wb.userFunctions;
+  const target = wb as unknown as Record<string, unknown>;
+  // Only what the source lacks is deleted: assigning over the rest keeps the target's shape.
+  for (const key of Object.keys(target)) {
+    if (!Object.hasOwn(source, key)) {
+      delete target[key];
+    }
+  }
+  Object.assign(target, source);
+  wb.userFunctions = userFunctions;
+  if (userFunctions === undefined) {
+    delete wb.userFunctions;
+  }
+  wb._definedNames._explicitProbe = probe;
+  for (const worksheet of wb._worksheets) {
+    if (worksheet !== undefined) {
+      worksheet._workbook = wb;
+    }
+  }
+}
+
+/**
  * Replace the workbook's contents with `value` — `Workbook.setModel`, and the last step of both readers.
  *
  * Defined names are classified with the workbook's own probe when it was created with one, and with
@@ -133,6 +166,7 @@ export function loadWorkbookModel(
   wb._defaultStyle = value.defaultStyle;
   wb._normalStyle = value.normalStyle;
   wb._readLost = value.readLost;
+  wb._droppedWhenRead = value.droppedWhenRead;
   // Restore named cell styles for round-trip fidelity
   // Keyed as Excel compares the names, without regard to case; of two that differ only in case the first is kept, as
   // Excel keeps it.

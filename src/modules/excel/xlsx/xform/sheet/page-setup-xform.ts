@@ -127,8 +127,8 @@ class PageSetupXform extends BaseXform {
         useFirstPageNumber: booleanToXml(useFirstPageNumber),
         usePrinterDefaults: booleanToXml(model.usePrinterDefaults!),
         // `copies` belongs to the same "only non-default values" policy as the three above and was the one
-        // attribute missing from it. The reader supplies 1 when the file states nothing, so a read-modify-write
-        // grew a `copies="1"` the original did not have — a no-op edit produced a diff, which is how this was
+        // attribute missing from it. The reader used to supply 1 when the file stated nothing, so a
+        // read-modify-write grew a `copies="1"` the original did not have — a no-op edit produced a diff, which is how this was
         // found: an unrelated sparkline round-trip check reported the sheet 11 bytes larger.
         //
         // Fixed here rather than in the reader. The reader fabricates defaults for `verticalDpi`, `pageOrder`,
@@ -171,7 +171,8 @@ class PageSetupXform extends BaseXform {
           firstPageNumber: parseXsdIntOrText(node.attributes.firstPageNumber),
           useFirstPageNumber: parseXsdBoolean(node.attributes.useFirstPageNumber) ?? false,
           usePrinterDefaults: node.attributes.usePrinterDefaults === "1",
-          copies: parseXsdIntOrText(node.attributes.copies) ?? 1,
+          // Absent stays absent, as `firstPageNumber` does: the model's `copies` is optional and means one.
+          copies: parseXsdIntOrText(node.attributes.copies),
           rId: node.attributes["r:id"]
         };
         return true;

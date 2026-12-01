@@ -1,13 +1,23 @@
 import type { Color, Cfvo } from "@excel/types";
-import type { BaseXform } from "@excel/xlsx/xform/base-xform";
+import {
+  DATABAR_MAX_LENGTH,
+  DATABAR_MIN_LENGTH,
+  databarLengthFields,
+  databarLengths,
+  isFullLengthDatabar
+} from "@excel/utils/databar-lengths";
+import { BaseXform } from "@excel/xlsx/xform/base-xform";
 import { CompositeXform } from "@excel/xlsx/xform/composite-xform";
 import { CfvoXform } from "@excel/xlsx/xform/sheet/cf/cfvo-xform";
 import { ColorXform } from "@excel/xlsx/xform/style/color-xform";
-import type { XmlSink } from "@xml/types";
+import type { ParseOpenTag, XmlSink } from "@xml/types";
 
 interface DatabarModel {
   cfvo: Cfvo[];
   color?: Partial<Color>;
+  minLength?: number;
+  maxLength?: number;
+  showValue?: boolean;
 }
 
 class DatabarXform extends CompositeXform<DatabarModel> {
@@ -28,7 +38,14 @@ class DatabarXform extends CompositeXform<DatabarModel> {
   }
 
   render(xmlStream: XmlSink, model: DatabarModel): void {
-    xmlStream.openNode(this.tag);
+    // A 0–100% bar is stated in the `x14` part alone, as Excel states it; any other lengths go here too.
+    const { min, max } = databarLengths(model);
+    const full = isFullLengthDatabar(min, max);
+    xmlStream.openNode(this.tag, {
+      minLength: full ? undefined : BaseXform.toIntAttribute(min, DATABAR_MIN_LENGTH),
+      maxLength: full ? undefined : BaseXform.toIntAttribute(max, DATABAR_MAX_LENGTH),
+      showValue: BaseXform.toBoolAttribute(model.showValue, true)
+    });
 
     model.cfvo.forEach(cfvo => {
       this.cfvoXform.render(xmlStream, cfvo);
@@ -38,9 +55,16 @@ class DatabarXform extends CompositeXform<DatabarModel> {
     xmlStream.closeNode();
   }
 
-  createNewModel(): DatabarModel {
+  createNewModel({ attributes }: ParseOpenTag): DatabarModel {
     return {
-      cfvo: []
+      cfvo: [],
+      ...databarLengthFields(
+        BaseXform.toIntValue(attributes.minLength, DATABAR_MIN_LENGTH),
+        BaseXform.toIntValue(attributes.maxLength, DATABAR_MAX_LENGTH)
+      ),
+      ...(attributes.showValue === "0" || attributes.showValue === "false"
+        ? { showValue: false }
+        : {})
     };
   }
 

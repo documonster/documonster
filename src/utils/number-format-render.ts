@@ -218,9 +218,11 @@ function renderSection(
     return renderGeneralSection(section.tokens, shown);
   }
   if (section.hasDate || section.hasTime || section.hasElapsed) {
-    // A negative value has no date or clock reading, whichever section it reached. A lone elapsed count
-    // (`[h]`, `[ss]`) is the exception: it is a plain signed number of units.
-    if (value < 0 && !isLoneElapsed(section.tokens)) {
+    // A negative value has no date or clock reading in the 1900 system, whichever section it reached. A
+    // lone elapsed count (`[h]`, `[ss]`) is the exception: it is a plain signed number of units. The 1904
+    // system shows any negative serial as its magnitude with a minus sign (`-12:00`, `-1904-01-02 6:00`),
+    // as Excel does.
+    if (value < 0 && options.date1904 !== true && !isLoneElapsed(section.tokens)) {
       return undefined;
     }
     return renderDateSection(section.tokens, shown, options.date1904 === true);
@@ -918,7 +920,7 @@ function renderDateSection(
   date1904: boolean
 ): string | undefined {
   if (value < 0) {
-    // Only a lone elapsed count reaches here negative (see `tryRenderNumberFormat`).
+    // Only a lone elapsed count, or any serial of the 1904 system, reaches here negative (see `renderSection`).
     const magnitude = renderDateSection(tokens, -value, date1904);
     return magnitude === undefined ? undefined : "-" + magnitude;
   }

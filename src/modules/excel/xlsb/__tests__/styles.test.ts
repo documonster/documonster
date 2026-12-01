@@ -18,7 +18,8 @@ import type { Font, Style } from "@excel/types";
 import { iterateBiffRecords } from "@excel/xlsb/binary";
 import { readFont } from "@excel/xlsb/font";
 import { recordSpec } from "@excel/xlsb/spec/records";
-import { builtinNumberFormat, CellFormatTable, readStyles, writeStyles } from "@excel/xlsb/styles";
+import { CellFormatTable, readStyles, writeStyles } from "@excel/xlsb/styles";
+import { builtinNumberFormat, builtinNumberFormatId } from "@excel/xlsx/defaultnumformats";
 import { describeBiffStream } from "@test/biff-dump";
 import { describeWorkbook } from "@test/workbook-describe";
 import { describe, expect, it } from "vitest";
@@ -78,6 +79,18 @@ describe("the format table", () => {
     // the file never specified.
     expect(builtinNumberFormat(30)).toBeUndefined();
     expect(builtinNumberFormat(9999)).toBeUndefined();
+  });
+
+  it("maps a built-in code back to its id, and every id to itself", () => {
+    expect(builtinNumberFormatId("mm-dd-yy")).toBe(14);
+    expect(builtinNumberFormatId("General")).toBe(0);
+    expect(builtinNumberFormatId("yyyy-mm-dd")).toBeUndefined();
+    for (let id = 0; id < 164; id++) {
+      const code = builtinNumberFormat(id);
+      if (code !== undefined) {
+        expect(builtinNumberFormatId(code)).toBe(id);
+      }
+    }
   });
 
   it("reads only the cell formats, not the named-style formats", () => {

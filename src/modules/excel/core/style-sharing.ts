@@ -123,6 +123,26 @@ const containers = new WeakMap<Partial<Style>, Partial<Style>>();
  */
 export const EMPTY_CELL_STYLE: Partial<Style> = Object.freeze({});
 
+/**
+ * Give a cell exactly `style` — every facet it has and nothing inherited — through one shared, frozen container,
+ * as `cellSetModel` does for a cell the XLSX reader loads. `undefined` is the unstyled cell.
+ *
+ * For a reader whose cells each name their whole format (a BIFF `ixfe`, a BIFF12 `iStyleRef`): copying the format
+ * into each cell cost an object per cell, about 140 bytes of retained heap each on a 1.3M-cell workbook.
+ */
+export function shareCellStyle(
+  cell: { style: Partial<Style>; _sharedStyle?: boolean },
+  style: Partial<Style> | undefined
+): void {
+  if (style === undefined) {
+    cell.style = EMPTY_CELL_STYLE;
+    cell._sharedStyle = false;
+  } else {
+    cell.style = sharedCellContainer(style);
+    cell._sharedStyle = true;
+  }
+}
+
 /** The style facets that are objects, and so the ones that can be shared or copied. */
 const OBJECT_FACETS = ["font", "alignment", "protection", "border", "fill"] as const;
 

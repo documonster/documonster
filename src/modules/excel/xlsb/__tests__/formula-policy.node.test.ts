@@ -5,6 +5,7 @@ import { join } from "node:path";
 
 import { extractAll } from "@archive/unzip/extract";
 import { createZip } from "@archive/zip/zip-bytes";
+import { getWorkbookModel } from "@excel/core/workbook-model";
 import { XlsbFormulaDecodeError } from "@excel/errors";
 import { iterateInterpretableRecords } from "@excel/xlsb/binary";
 import { parseXlsbPackage } from "@excel/xlsb/read/package";
@@ -103,9 +104,9 @@ describe("XLSB formula read policy", () => {
 
   it("preserve keeps cached values and reports the undecodable expressions", async () => {
     const { bytes, broken } = await withBrokenFormulas();
-    const { model, diagnostics } = await parseXlsbPackage(bytes, "broken.xlsb", {
-      formulas: "preserve"
-    });
+    const parsed = await parseXlsbPackage(bytes, "broken.xlsb", { formulas: "preserve" });
+    const { diagnostics } = parsed;
+    const model = getWorkbookModel(parsed.workbook);
     expect(diagnostics.undecodedFormulas).toHaveLength(broken);
     expect(diagnostics.cachedOnlyFormulas).toHaveLength(0);
     // The addresses are qualified by sheet, so a caller can go and look at them.
@@ -140,7 +141,9 @@ describe("XLSB formula read policy", () => {
     // cell's, so the policy has to be applied in two places. It was applied in one, and four of six formula cells
     // were reduced while two kept their expressions.
     const clean = new Uint8Array(readFileSync(CORPUS));
-    const { model } = await parseXlsbPackage(clean, CORPUS, { formulas: "cached" });
+    const model = getWorkbookModel(
+      (await parseXlsbPackage(clean, CORPUS, { formulas: "cached" })).workbook
+    );
     const withFormula = model.worksheets.flatMap(
       sheet =>
         sheet.rows?.flatMap(
@@ -157,7 +160,7 @@ describe("XLSB formula read policy", () => {
     const cached = await parseXlsbPackage(clean, CORPUS, { formulas: "cached" });
     const index = (parsed: typeof preserved): Map<string, unknown> => {
       const out = new Map<string, unknown>();
-      for (const sheet of parsed.model.worksheets) {
+      for (const sheet of getWorkbookModel(parsed.workbook).worksheets) {
         for (const row of sheet.rows ?? []) {
           for (const cell of row.cells ?? []) {
             out.set(`${sheet.name}!${cell.address}`, cell);

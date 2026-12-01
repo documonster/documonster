@@ -17,16 +17,19 @@
  *   formulas their columns keep), **conditional formats** and **data validations** (ranges and formulas),
  *   **auto filters**, **print areas and titles**, **sparklines** (data, dates and location), **threaded comments**,
  *   **ignored-error ranges**, **chart series and titles** on any sheet and chartsheet, and **pivot table sources**.
- * - **Hyperlinks** to a place in the workbook are *not* rewritten. Excel stores the location as text and does not
+ * - **Hyperlinks** — all of them the sheet's (`core/hyperlink.ts`) — follow their cells, growing and shrinking as
+ *   ranges do; they are moved before the cells, so a value the edit writes with a link of its own lands at its cell's
+ *   final place, and the splice settles any overlap afterwards (`settleHyperlinks`). A destination that is a place in the workbook is *not* rewritten. Excel stores the location as text and does not
  *   follow edits with it either, so rewriting it would make the two disagree.
  */
 import { markChartEntryDirty } from "@excel/chart/chart-handle";
 import type { ChartExEntry } from "@excel/chart/model/chart-ex-types";
 import type { ChartEntry } from "@excel/chart/model/types";
 import type { CellData, FormulaValueData } from "@excel/core/cell";
-import { cellFormula, cellGetModel, cellGetValue, cellSetValue, cellType } from "@excel/core/cell";
+import { cellFormula, cellSetValue, cellStoredType, cellStoredValue } from "@excel/core/cell";
 import { definedNamesApplyEdit } from "@excel/core/defined-names";
 import { Enums } from "@excel/core/enums";
+import { normalizeLinkRef } from "@excel/core/hyperlink";
 import type { PivotTable } from "@excel/core/pivot-table";
 import { splitPrintAreaInput } from "@excel/core/print-names";
 import { sheetsInTabOrder } from "@excel/core/sheet-order";
@@ -42,7 +45,6 @@ import {
 import type { WorkbookData } from "@excel/core/workbook-core";
 import { getWorksheets } from "@excel/core/workbook-core";
 import type { WorksheetData } from "@excel/core/worksheet-core";
-import { getCell } from "@excel/core/worksheet-core";
 import type { CellValue, ConditionalFormattingOptions, DataValidationRule } from "@excel/types";
 import { colCache } from "@excel/utils/col-cache";
 import type { LineEdit, ReferenceEdit } from "@excel/utils/reference-rewrite";
@@ -55,15 +57,6 @@ import {
 } from "@excel/utils/reference-rewrite";
 import { slideFormula } from "@excel/utils/shared-formula";
 import { excelNameKey, sheetNameKey } from "@utils/name-key";
-
-/** What {@link withReferenceEdit} needs to know about the cells `apply` replaces rather than moves. */
-export interface ReferenceEditOptions {
-  /**
-   * How many lines just before `edit.at` the splice overwrites in place — a splice that both removes and inserts
-   * writes its new values over them (see `withLineEdit` in `core/worksheet`), so nothing that sat there is carried.
-   */
-  readonly overwritten?: number;
-}
 
 /**
  * Apply `edit` to the workbook: rewrite every cell formula, call `apply` — which moves the cells, renames the sheet or
@@ -78,18 +71,21 @@ export interface ReferenceEditOptions {
 export function withReferenceEdit(
   wb: WorkbookData,
   givenEdit: ReferenceEdit,
-  apply: () => void,
-  options: ReferenceEditOptions = {}
+  apply: () => void
 ): void {
   const edit = withRemovedTables(wb, givenEdit);
-  const { before, after } = planCellWrites(wb, edit, options);
-  for (const [cell, value] of before) {
+  for (const [cell, value] of planCellWrites(wb, edit)) {
     cellSetValue(cell, value);
   }
-  apply();
-  for (const [ws, address, value] of after) {
-    cellSetValue(getCell(ws, address), value);
+  // The sheet's links follow their cells before the cells move, so a value the edit writes with a link of its own
+  // (an inserted line's) lands at the cell's final place, as the values that move do.
+  for (const ws of getWorksheets(wb)) {
+    const local = lineEditOn(ws, edit);
+    if (local !== undefined) {
+      rewriteSheetHyperlinks(ws, local);
+    }
   }
+  apply();
   definedNamesApplyEdit(wb._definedNames, edit);
   for (const ws of getWorksheets(wb)) {
     rewriteSheet(ws, edit);
@@ -180,20 +176,9 @@ function formulaValue(value: FormulaValueData, changes: Partial<FormulaValueData
  * own, still equals the rewritten master slid to the member's new place — which holds for an edit that moves the
  * group uniformly or inserts inside it, but not for one that deletes the master or splits what the formula reads.
  */
-interface PlannedWrites {
-  /** Values written before the cells move, which the move then carries. */
-  before: Array<[CellData, CellValue]>;
-  /** Values written after the move, at the address the cell moved to. */
-  after: Array<[WorksheetData, string, CellValue]>;
-}
-
-function planCellWrites(
-  wb: WorkbookData,
-  edit: ReferenceEdit,
-  options: ReferenceEditOptions
-): PlannedWrites {
+/** The values written before the cells move, which the move then carries. */
+function planCellWrites(wb: WorkbookData, edit: ReferenceEdit): Array<[CellData, CellValue]> {
   const writes: Array<[CellData, CellValue]> = [];
-  const after: Array<[WorksheetData, string, CellValue]> = [];
   for (const ws of getWorksheets(wb)) {
     if (edit.kind === "removeSheet" && sameSheet(ws._name, edit.sheet)) {
       continue;
@@ -204,14 +189,11 @@ function planCellWrites(
     const members = new Map<string, FormulaCell[]>();
     for (const row of ws._rows) {
       for (const cell of row?.cells ?? []) {
-        if (cell && cellType(cell) === Enums.ValueType.Hyperlink) {
-          planHyperlinkFormula(ws, cell, edit, local, options, after);
+        // The stored value: a linked formula is a formula like any other, and its link is the sheet's.
+        if (!cell || cellStoredType(cell) !== Enums.ValueType.Formula) {
           continue;
         }
-        if (!cell || cellType(cell) !== Enums.ValueType.Formula) {
-          continue;
-        }
-        const entry = { cell, value: cellGetValue(cell) as FormulaValueData };
+        const entry = { cell, value: cellStoredValue(cell) as FormulaValueData };
         if (entry.value.sharedFormula !== undefined) {
           const group = members.get(entry.value.sharedFormula) ?? [];
           group.push(entry);
@@ -236,51 +218,7 @@ function planCellWrites(
       }
     }
   }
-  return { before: writes, after };
-}
-
-/**
- * A hyperlink cell whose value is a formula (`HYPERLINK(…)` with its target): the formula is rewritten like any other,
- * and written after the move, which carries the formula as it was.
- */
-function planHyperlinkFormula(
-  ws: WorksheetData,
-  cell: CellData,
-  edit: ReferenceEdit,
-  local: LineEdit | undefined,
-  options: ReferenceEditOptions,
-  after: Array<[WorksheetData, string, CellValue]>
-): void {
-  const model = cellGetModel(cell) as {
-    formula?: unknown;
-    result?: FormulaValueData["result"];
-    hyperlink?: string;
-    tooltip?: string;
-  };
-  if (typeof model.formula !== "string") {
-    return;
-  }
-  const line = local?.kind === "rows" ? cell.row.number : cell.column.number;
-  const overwritten = options.overwritten ?? 0;
-  if (local && overwritten > 0 && line >= local.at - overwritten && line < local.at) {
-    return;
-  }
-  const address = moveAddress(cell.row.number, cell.column.number, local);
-  if (address === undefined) {
-    return;
-  }
-  const formula = rewriteFormula(model.formula, edit, ws._name);
-  if (address === cell.address && formula === model.formula) {
-    return;
-  }
-  const value: Record<string, unknown> = { formula, hyperlink: model.hyperlink ?? "" };
-  if (model.result !== undefined) {
-    value.result = model.result;
-  }
-  if (model.tooltip !== undefined) {
-    value.tooltip = model.tooltip;
-  }
-  after.push([ws, address, value as unknown as CellValue]);
+  return writes;
 }
 
 interface FormulaCell {
@@ -499,6 +437,22 @@ function rewriteSparklines(
     }
     return [group];
   });
+}
+
+/**
+ * The links the sheet holds beside its values follow the cells they cover, as a cell's own link does by moving with
+ * its cell: a range shrinks or grows with the lines inside it, and a link whose cells are all deleted goes with them.
+ * The destination is left alone, as Excel leaves it — see the module header.
+ */
+function rewriteSheetHyperlinks(ws: WorksheetData, edit: LineEdit): void {
+  if (ws._hyperlinks === undefined) {
+    return;
+  }
+  const kept = ws._hyperlinks.flatMap(link => {
+    const ref = rewriteArea(link.ref, edit);
+    return ref === undefined ? [] : [{ ...link, ref: normalizeLinkRef(ref) }];
+  });
+  ws._hyperlinks = kept.length === 0 ? undefined : kept;
 }
 
 function rewriteAutoFilter(ws: WorksheetData, edit: LineEdit): void {

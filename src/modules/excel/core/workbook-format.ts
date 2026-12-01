@@ -35,18 +35,28 @@
  * hoisted into the main chunk, so nobody's dynamic import of it can move it out.
  */
 
-import { refuseUnsupported } from "@excel/core/unsupported";
+import { startsLikeZip } from "@archive/core/read-failure";
+import { refuseReadLosses, refuseUnsupported } from "@excel/core/unsupported";
 import type { WorkbookData } from "@excel/core/workbook-core";
 import { getWorkbookModel } from "@excel/core/workbook-model";
 import { ExcelPackageError } from "@excel/errors";
 import { containerReadLimits } from "@excel/utils/container-errors";
 import type { ContainerReadOptions } from "@excel/utils/container-errors";
+import { isXlsWorkbook } from "@excel/xls/detect";
+import type { XlsReadDiagnostics } from "@excel/xls/read/workbook";
+import { sniffTextWorkbook } from "@excel/xls/text/detect";
+import type { TextWorkbookReadDiagnostics } from "@excel/xls/text/read-common";
 import { isXlsbPackage } from "@excel/xlsb/detect";
 import type { ZipWriterOptions } from "@excel/xlsx/types";
 import { base64ToUint8Array } from "@utils/utils";
 
-/** Package formats the canonical IO functions can read and write. */
-export type WorkbookFormat = "xlsx" | "xlsb";
+/**
+ * Package formats the canonical IO functions can read and write.
+ *
+ * `"xls"` reads what Excel opens as a `.xls`: a BIFF8 workbook in an OLE compound file, and the two text formats
+ * that commonly carry that extension — an HTML table export and Excel 2003 XML (SpreadsheetML). It writes BIFF8.
+ */
+export type WorkbookFormat = "xlsx" | "xlsb" | "xls";
 
 /**
  * Normalise a byte input to a `Uint8Array`, decoding base64 at most once.
@@ -91,15 +101,22 @@ export function isArrayBufferLike(value: unknown): value is ArrayBuffer {
 /**
  * Decide which format some bytes are.
  *
- * Falls back to `"xlsx"` for anything unrecognisable so the XLSX loader produces the error.
- * A message from a loader that tried to read the file says more than one from a sniffer that
- * declined to.
+ * A ZIP package is XLSB or XLSX by its workbook part; a compound file holding a `Workbook` stream, an HTML table
+ * export or a SpreadsheetML document is `"xls"` — each test looks at the first bytes or the CFB directory only.
+ * Falls back to `"xlsx"` for anything unrecognisable so the XLSX loader produces the error. A message from a loader
+ * that tried to read the file says more than one from a sniffer that declined to.
  */
 export function detectFormat(
   bytes: Uint8Array | undefined,
   zip?: ContainerReadOptions
 ): WorkbookFormat {
-  return bytes && isXlsbPackage(bytes, containerReadLimits(zip).maxEntries) ? "xlsb" : "xlsx";
+  if (!bytes) {
+    return "xlsx";
+  }
+  if (isXlsbPackage(bytes, containerReadLimits(zip).maxEntries)) {
+    return "xlsb";
+  }
+  return isXlsWorkbook(bytes) || sniffTextWorkbook(bytes) !== undefined ? "xls" : "xlsx";
 }
 
 /**
@@ -110,8 +127,9 @@ export function detectFormat(
  * `xl/workbook.xml` too, and says the same of an XLSB package, but only once it has walked the
  * parts.
  *
- * The reverse direction needs no special handling: the XLSB reader already reports a missing
- * `xl/workbook.bin` by name.
+ * The XLSX → XLSB direction needs no special handling: the XLSB reader already reports a missing
+ * `xl/workbook.bin` by name. A `.xls` asked for as either OOXML format, or an OOXML package asked
+ * for as `"xls"`, is refused here, since neither reader would get past its first bytes.
  *
  * Detection costs one central-directory scan, which is O(entries) and measured within noise of
  * a read that then parses the package anyway — so it is not worth a second code path to skip.
@@ -130,12 +148,28 @@ export function resolveReadFormat(
         `Omit the format to detect it, or pass format: "xlsb".`
     );
   }
+  if (requested !== undefined && requested !== "xls" && detected === "xls") {
+    throw new ExcelPackageError(
+      "<buffer>",
+      "format-mismatch",
+      `the input is a .xls workbook, but format: "${requested}" was requested. ` +
+        `Omit the format to detect it, or pass format: "xls".`
+    );
+  }
+  if (requested === "xls" && bytes && detected !== "xls" && startsLikeZip(bytes)) {
+    throw new ExcelPackageError(
+      "<buffer>",
+      "format-mismatch",
+      `the input is an ${detected.toUpperCase()} package, but format: "xls" was requested. ` +
+        `Omit the format to detect it, or pass format: "${detected}".`
+    );
+  }
   return requested ?? detected;
 }
 
-/** Whether a file path names an XLSB package. */
+/** The format a file path's extension names: `.xlsb`, `.xls`, or XLSX for anything else. */
 export function formatFromPath(path: string): WorkbookFormat {
-  return /\.xlsb$/i.test(path) ? "xlsb" : "xlsx";
+  return /\.xlsb$/i.test(path) ? "xlsb" : /\.xls$/i.test(path) ? "xls" : "xlsx";
 }
 
 /** The options of a workbook read the XLSB reader acts on. */
@@ -184,10 +218,10 @@ export function xlsbReadOptions(options: XlsbReadInput | undefined): XlsbReadInp
  *
  * Either way the thrown error carries the list on `items`, so a caller does not parse the message.
  *
- * **The check happens before anything is applied.** The package is read into a model of its own, the
- * policy is evaluated against that model's diagnostics, and only then is the caller's workbook
- * replaced — so a rejected read leaves the target exactly as it was. Checking afterwards, which is
- * what this did first, made `"error"` mean "replace the workbook, then report failure": a rejection
+ * **The check happens before anything is applied.** The package is read into a workbook of its own, the
+ * policy is evaluated against that read's diagnostics, and only then is the caller's workbook
+ * given its contents (`adoptWorkbookContents`) — so a rejected read leaves the target exactly as it
+ * was. Checking afterwards, which is what this did first, made `"error"` mean "replace the workbook, then report failure": a rejection
  * the caller could not recover from, and the opposite of what the scratch workbook was added for.
  */
 export async function readXlsbInto(
@@ -198,23 +232,139 @@ export async function readXlsbInto(
 ): Promise<WorkbookData> {
   const { commitXlsbRead, parseXlsbPackage } = await import("@excel/xlsb/read/package");
   const parsed = await parseXlsbPackage(bytes, source, xlsbReadOptions(options));
-  if (parsed.diagnostics.lost.length > 0 && options.unsupported === "error") {
-    const { ExcelUnsupportedFeatureError } = await import("@excel/errors");
-    throw new ExcelUnsupportedFeatureError(
-      "Read XLSB",
-      `${parsed.diagnostics.lost.length} item(s) could not be recovered: ` +
-        `${parsed.diagnostics.lost.slice(0, 10).join(", ")}` +
-        `${parsed.diagnostics.lost.length > 10 ? ", …" : ""}. ` +
-        `Omit { unsupported: "error" } to read the workbook without them.`,
-      { items: parsed.diagnostics.lost }
-    );
-  }
+  refuseReadLosses(parsed.diagnostics.lost, options, "XLSB");
   commitXlsbRead(workbook, parsed);
   // The origin travels with the commit, so a workbook read from a buffer does not keep the path of a
   // file it used to hold — which is what the XLSX reader does, and what a relative path resolved
   // against a stale origin would get wrong.
   workbook.sourceFilePath = source;
   return workbook;
+}
+
+/** The options of a workbook read the `.xls` readers act on. */
+export interface XlsReadInput {
+  readonly blankCells?: "keep" | "collapse";
+  readonly formulas?: "preserve" | "cached" | "error";
+  readonly maxRows?: number;
+  readonly maxCols?: number;
+  readonly password?: string;
+  readonly unsupported?: "error" | "ignore";
+  /** Applied to a BIFF8 file's compound-file streams; a text `.xls` has no container — see `XlsReadInput.zip`. */
+  readonly zip?: ContainerReadOptions;
+}
+
+/**
+ * Which `.xls` reader `bytes` need: the BIFF8 one for a compound file, or one of the text readers for the HTML and
+ * SpreadsheetML files Excel also opens under that extension. `undefined` for anything else.
+ */
+export function xlsKind(bytes: Uint8Array): "biff" | "html" | "spreadsheetml" | undefined {
+  return isXlsWorkbook(bytes) ? "biff" : sniffTextWorkbook(bytes);
+}
+
+/**
+ * Read `.xls` bytes into a workbook — BIFF8, an HTML table export or SpreadsheetML, whichever they are — with the
+ * contract of {@link readXlsbInto}: read into a scratch workbook, refuse under `unsupported: "error"` before the target
+ * is touched, then replace its contents. Every reader is loaded on demand.
+ */
+export async function readXlsInto(
+  workbook: WorkbookData,
+  bytes: Uint8Array,
+  source: string | undefined,
+  options: XlsReadInput = {}
+): Promise<WorkbookData> {
+  const parsed = await parseXlsBytes(bytes, source, options);
+  refuseReadLosses(parsed.diagnostics.lost, options, XLS_CONTAINER[parsed.kind]);
+  const { adoptWorkbookContents } = await import("@excel/core/model-load");
+  adoptWorkbookContents(workbook, parsed.workbook);
+  workbook.sourceFilePath = source;
+  return workbook;
+}
+
+/** A `.xls` read but not yet applied, with which of the three readers produced it. */
+export type ParsedXlsBytes =
+  | {
+      readonly kind: "biff";
+      readonly workbook: WorkbookData;
+      readonly diagnostics: XlsReadDiagnostics;
+    }
+  | {
+      readonly kind: "html" | "spreadsheetml";
+      readonly workbook: WorkbookData;
+      readonly diagnostics: TextWorkbookReadDiagnostics;
+    };
+
+/** The name each `.xls` reader refuses under, for the error's `operation`. */
+const XLS_CONTAINER = { biff: "XLS", html: "HTML", spreadsheetml: "SpreadsheetML" } as const;
+
+/**
+ * Read `.xls` bytes — whichever of the three kinds they are — into a workbook of their own, touching no caller's.
+ * The one parse both `readXlsInto` and `Workbook.readWithDiagnostics` commit from.
+ */
+export async function parseXlsBytes(
+  bytes: Uint8Array,
+  source: string | undefined,
+  options: XlsReadInput = {}
+): Promise<ParsedXlsBytes> {
+  // Each reader remembers what it dropped on the model it returns (`droppedWhenRead`, see `readLossItems`), leaving out
+  // what it reports but keeps — a text read's "kept as text", the BIFF8 reader's `keptButReported`.
+  return parseXlsKind(bytes, source, options);
+}
+
+async function parseXlsKind(
+  bytes: Uint8Array,
+  source: string | undefined,
+  options: XlsReadInput
+): Promise<ParsedXlsBytes> {
+  const limits = {
+    ...(options.maxRows === undefined ? {} : { maxRows: options.maxRows }),
+    ...(options.maxCols === undefined ? {} : { maxCols: options.maxCols })
+  };
+  const kind = xlsKind(bytes);
+  switch (kind) {
+    case "biff": {
+      const { parseXlsWorkbook } = await import("@excel/xls/read/workbook");
+      const parsed = await parseXlsWorkbook(bytes, source, {
+        ...limits,
+        ...(options.blankCells === undefined ? {} : { blankCells: options.blankCells }),
+        ...(options.formulas === undefined ? {} : { formulas: options.formulas }),
+        ...(options.password === undefined ? {} : { password: options.password }),
+        ...(options.zip === undefined ? {} : { zip: options.zip })
+      });
+      return { kind, ...parsed };
+    }
+    case "html": {
+      const { parseHtmlWorkbook } = await import("@excel/xls/text/html/read");
+      return { kind, ...parseHtmlWorkbook(bytes, limits) };
+    }
+    case "spreadsheetml": {
+      const { parseSpreadsheetMl } = await import("@excel/xls/text/spreadsheetml/read");
+      return { kind, ...parseSpreadsheetMl(bytes, limits) };
+    }
+    default:
+      throw new ExcelPackageError(
+        source ?? "<buffer>",
+        "not-a-workbook",
+        "not a .xls workbook — neither a BIFF8 compound file, an HTML table nor an Excel 2003 XML spreadsheet"
+      );
+  }
+}
+
+/**
+ * Serialise a workbook as a BIFF8 `.xls`, encrypted with RC4 CryptoAPI — what Excel writes for a password to open —
+ * when `options.password` is given. Content the writer cannot carry is reported and, by default, refused, as
+ * {@link writeXlsbBytes} does.
+ */
+export async function writeXlsBytes(
+  workbook: WorkbookData,
+  options: { readonly unsupported?: "error" | "ignore"; readonly password?: string } = {}
+): Promise<Uint8Array> {
+  const { writeXlsPackage } = await import("@excel/xls/write/package");
+  const written = await writeXlsPackage(getWorkbookModel(workbook), {
+    registeredFunctions: workbook.userFunctions,
+    ...(options.password === undefined ? {} : { password: options.password })
+  });
+  refuseUnsupported(written.unsupported, options, "XLS");
+  return written.bytes;
 }
 
 /**

@@ -303,7 +303,8 @@ function wrap(child: Printed, required: number): string {
  * differently.
  */
 function printNumber(value: number): string {
-  const text = String(value);
+  // `String(-0)` is "0"; a stored negative zero (a folded `-0` literal) is printed as written.
+  const text = Object.is(value, -0) ? "-0" : String(value);
   return text.includes("e") ? text.toUpperCase() : text;
 }
 

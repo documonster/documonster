@@ -85,6 +85,140 @@ export interface SheetValidation {
 }
 
 /**
+ * The flag word a rule is stored with — BIFF12's `BrtDVal` and BIFF8's `DV` ([MS-XLS] 2.4.81) share its layout bit
+ * for bit, so both writers build it here. `undefined` for a type neither can express.
+ *
+ * Bit 7 differs: XLSB calls it `unused`, BIFF8 `fStrLookup` (an explicit list). It is left clear; the BIFF8 writer
+ * sets it itself.
+ */
+export function validationFlags(
+  rule: DataValidationRule
+): { readonly flags: number; readonly takesTwo: boolean } | undefined {
+  const type = VALIDATION_TYPE.indexOf(rule.type as (typeof VALIDATION_TYPE)[number]);
+  if (type < 0) {
+    return undefined;
+  }
+  const formulae = (rule as { formulae?: readonly unknown[] }).formulae ?? [];
+  // `typOperator` is undefined for `any`, `list` and `custom` — the specification says so and says it
+  // MUST be ignored — so writing an operator there would be writing into a field nothing reads.
+  const usesOperator = rule.type !== "any" && rule.type !== "list" && rule.type !== "custom";
+  const operator = usesOperator
+    ? Math.max(
+        0,
+        OPERATOR.indexOf((rule as { operator?: DataValidationOperator }).operator ?? "between")
+      )
+    : 0;
+
+  let flags = type & 0x0f;
+  flags |= (Math.max(0, ERROR_STYLE.indexOf(errorStyleName(rule.errorStyle))) & 0x07) << 4;
+  flags |= rule.allowBlank ? 1 << 8 : 0;
+  // `fSuppressCombo` only means anything for a list. The model expresses the same idea as
+  // `showDropDown`, and — this is the trap — it is inverted: XLSX's `showDropDown="1"` *suppresses* the
+  // dropdown, which is why the attribute is famously misread. The model follows XLSX, so the bit is a
+  // straight copy rather than a negation.
+  flags |= suppressCombo(rule) ? 1 << 9 : 0;
+  // `mdImeMode` occupies bits 10–17. The model carries no IME mode, so it is "no control".
+  flags |= rule.showInputMessage ? 1 << 18 : 0;
+  flags |= rule.showErrorMessage ? 1 << 19 : 0;
+  flags |= (operator & 0x0f) << 20;
+  // Bits 24–31 are `reserved` and MUST be 0.
+  return {
+    flags: flags >>> 0,
+    // `formula2` is only read when the operator takes two bounds; otherwise it is empty.
+    takesTwo:
+      (usesOperator && (operator === 0 || operator === 1)) ||
+      (rule.type === "any" && formulae.length > 1)
+  };
+}
+
+/** The value type a flag word names (`"time"` included, which the model keeps as the XLSX reader does), or `undefined`. */
+export function validationTypeOf(flags: number): (typeof VALIDATION_TYPE)[number] | undefined {
+  return VALIDATION_TYPE[flags & 0x0f];
+}
+
+/** Whether a rule with these flags reads its second formula: an `any` rule, or a two-bound comparison. */
+export function validationTakesTwo(flags: number): boolean {
+  const type = validationTypeOf(flags);
+  if (type === "any") {
+    return true;
+  }
+  const operator = (flags >>> 20) & 0x0f;
+  return type !== "list" && type !== "custom" && (operator === 0 || operator === 1);
+}
+
+/** A validation's four texts, as a reader found them; `undefined` for one the record leaves out. */
+export interface ValidationTexts {
+  readonly errorTitle?: string | undefined;
+  readonly error?: string | undefined;
+  readonly promptTitle?: string | undefined;
+  readonly prompt?: string | undefined;
+}
+
+/**
+ * A rule back from its flag word, its texts and its decoded formulas — the inverse of {@link validationFlags}, shared
+ * by the XLSB and BIFF8 readers. `undefined` for a type the flags do not name.
+ *
+ * `formulas` are the decoded bound texts in order; a second one is ignored unless the rule takes two (some writers
+ * fill the unused slot with `0`, which is no bound at all). A date bound is stored as a serial literal, exactly as a
+ * date cell's value is, and a numeric bound as a number literal: both come back as the model holds them, an
+ * expression stays text.
+ */
+export function validationRuleFromFlags(
+  flags: number,
+  texts: ValidationTexts,
+  formulas: readonly string[],
+  date1904: boolean
+): DataValidationRule | undefined {
+  const type = validationTypeOf(flags);
+  if (type === undefined) {
+    return undefined;
+  }
+  const bounds = validationTakesTwo(flags) ? formulas.slice(0, 2) : formulas.slice(0, 1);
+  const errorStyle = (flags >>> 4) & 0x07;
+  const base = {
+    ...(texts.errorTitle === undefined ? {} : { errorTitle: texts.errorTitle }),
+    ...(texts.error === undefined ? {} : { error: texts.error }),
+    ...(texts.promptTitle === undefined ? {} : { promptTitle: texts.promptTitle }),
+    ...(texts.prompt === undefined ? {} : { prompt: texts.prompt }),
+    ...((flags >>> 8) & 1 ? { allowBlank: true } : {}),
+    ...(type === "list" && (flags >>> 9) & 1 ? { showDropDown: true } : {}),
+    ...((flags >>> 18) & 1 ? { showInputMessage: true } : {}),
+    ...((flags >>> 19) & 1 ? { showErrorMessage: true } : {}),
+    // `stop` is what an absent `errorStyle` means, and Excel's XLSX leaves it out — so does this.
+    ...(errorStyle === 0 ? {} : { errorStyle: ERROR_STYLE[errorStyle] ?? "stop" })
+  };
+  if (type === "any") {
+    // The specification says `formula1.cce` MUST be 0 for `any`, and Excel writes them anyway: its XLSB of a
+    // validation with no type and `<formula1>0</formula1><formula2>0</formula2>` carries both, as `1e 00 00`. The
+    // XLSX reader keeps them as text, so this does too.
+    return {
+      type: "any",
+      ...(bounds.length === 0 ? {} : { formulae: [...bounds] }),
+      ...base
+    } as DataValidationRule;
+  }
+  const formulae: (string | number | Date)[] =
+    type === "date"
+      ? bounds.map(text =>
+          NUMERIC_LITERAL.test(text) ? excelToDate(Number(text), date1904) : text
+        )
+      : type === "whole" || type === "textLength" || type === "decimal"
+        ? bounds.map(text => (NUMERIC_LITERAL.test(text) ? Number(text) : text))
+        : [...bounds];
+  // `typOperator` is undefined for a list and a custom rule — the specification says to ignore it —
+  // so reading one there would invent a constraint the record does not express.
+  const usesOperator = type !== "list" && type !== "custom";
+  return {
+    // `time` is kept, with its bounds as the record's text (`0.5` is noon), as the XLSX reader keeps it:
+    // read as `date` it would be written back as a date rule, which Excel shows and checks differently.
+    type,
+    formulae,
+    ...(usesOperator ? { operator: OPERATOR[(flags >>> 20) & 0x0f] ?? "between" } : {}),
+    ...base
+  } as DataValidationRule;
+}
+
+/**
  * Serialise a `BrtDVal`, or return `undefined` when the rule cannot be expressed.
  *
  * A formula this library cannot tokenise is the one real failure mode, and it returns rather than
@@ -98,8 +232,8 @@ export function encodeValidation(
   date1904 = false
 ): Uint8Array | undefined {
   const rule = validation.rule;
-  const type = VALIDATION_TYPE.indexOf(rule.type as (typeof VALIDATION_TYPE)[number]);
-  if (type < 0) {
+  const flagged = validationFlags(rule);
+  if (flagged === undefined) {
     return undefined;
   }
   const ranges = validation.ranges
@@ -109,31 +243,9 @@ export function encodeValidation(
     // `BrtDVal` requires `crfx >= 1`. A rule covering nothing is not a rule.
     return undefined;
   }
-
-  const withFormulae = rule.type === "any" ? undefined : rule;
   // An `any` rule may carry formulas too — Excel writes them (see `readValidation`) — so they are kept.
   const formulae = (rule as { formulae?: readonly (string | number | Date)[] }).formulae ?? [];
-  // `typOperator` is undefined for `any`, `list` and `custom` — the specification says so and says it
-  // MUST be ignored — so writing an operator there would be writing into a field nothing reads.
-  const usesOperator = rule.type !== "any" && rule.type !== "list" && rule.type !== "custom";
-  const operator = usesOperator
-    ? Math.max(0, OPERATOR.indexOf(withFormulae?.operator ?? "between"))
-    : 0;
-
-  let flags = type & 0x0f;
-  flags |= (Math.max(0, ERROR_STYLE.indexOf(errorStyleName(rule.errorStyle))) & 0x07) << 4;
-  // Bit 7 is `unused` and MUST be ignored, so it stays 0 rather than being folded into anything.
-  flags |= rule.allowBlank ? 1 << 8 : 0;
-  // `fSuppressCombo` only means anything for a list. The model expresses the same idea as
-  // `showDropDown`, and — this is the trap — it is inverted: XLSX's `showDropDown="1"` *suppresses* the
-  // dropdown, which is why the attribute is famously misread. The model follows XLSX, so the bit is a
-  // straight copy rather than a negation.
-  flags |= suppressCombo(rule) ? 1 << 9 : 0;
-  // `mdImeMode` occupies bits 10–17. The model carries no IME mode, so it is "no control".
-  flags |= rule.showInputMessage ? 1 << 18 : 0;
-  flags |= rule.showErrorMessage ? 1 << 19 : 0;
-  flags |= (operator & 0x0f) << 20;
-  // Bits 24–31 are `reserved` and MUST be 0.
+  const { flags } = flagged;
 
   const head = new BinaryWriter().writeUint32(flags >>> 0);
   // `crfx` is signed, and the count comes before the ranges.
@@ -162,11 +274,9 @@ export function encodeValidation(
   );
   // `formula2` is only read when the operator takes two bounds. The specification requires `cce` to be
   // 0 otherwise, so an unused second formula is an empty one rather than a copy of the first.
-  const second =
-    (usesOperator && (operator === 0 || operator === 1)) ||
-    (rule.type === "any" && formulae.length > 1)
-      ? encodeFormulaField(formulae[1], rule.type, formulaContext, `${where} formula2`, date1904)
-      : encodeParsedFormula(new Uint8Array(0));
+  const second = flagged.takesTwo
+    ? encodeFormulaField(formulae[1], rule.type, formulaContext, `${where} formula2`, date1904)
+    : encodeParsedFormula(new Uint8Array(0));
   if (first === undefined || second === undefined) {
     return undefined;
   }
@@ -220,25 +330,10 @@ export function readValidation(
     for (let index = 0; index < count; index++) {
       ranges.push(rangeReference(readSheetRange(reader, "BrtDVal")));
     }
-    const operatorIndex = (flags >>> 20) & 0x0f;
     const errorTitle = readNullableWideString(reader, part);
     const error = readNullableWideString(reader, part);
     const promptTitle = readNullableWideString(reader, part);
     const prompt = readNullableWideString(reader, part);
-
-    const base = {
-      ...(errorTitle === undefined ? {} : { errorTitle }),
-      ...(error === undefined ? {} : { error }),
-      ...(promptTitle === undefined ? {} : { promptTitle }),
-      ...(prompt === undefined ? {} : { prompt }),
-      ...((flags >>> 8) & 1 ? { allowBlank: true } : {}),
-      ...((flags >>> 18) & 1 ? { showInputMessage: true } : {}),
-      ...((flags >>> 19) & 1 ? { showErrorMessage: true } : {}),
-      // `stop` is what an absent `errorStyle` means, and Excel's XLSX leaves it out — so does this.
-      ...(((flags >>> 4) & 0x07) === 0
-        ? {}
-        : { errorStyle: ERROR_STYLE[(flags >>> 4) & 0x07] ?? "stop" })
-    };
 
     // `DVParsedFormula` may carry the relative tokens — `PtgRefN`, `PtgAreaN` — whose offsets are from the rule's
     // anchor: the top-left of the bounding box of *all* its ranges, which is where Excel measures them from (see
@@ -254,49 +349,16 @@ export function readValidation(
     };
     const first = readFormulaField(reader, part, formulaContext);
     const second = readFormulaField(reader, part, formulaContext);
-    const texts = [first, second].filter((value): value is string => value !== undefined);
-    if (type === "any") {
-      // The specification says `formula1.cce` MUST be 0 for `any`, and Excel writes them anyway: its XLSB of a
-      // validation with no type and `<formula1>0</formula1><formula2>0</formula2>` carries both, as `1e 00 00`. The
-      // XLSX reader keeps them as text, so this does too.
-      return {
-        ranges,
-        rule: {
-          type: "any",
-          ...(texts.length === 0 ? {} : { formulae: texts }),
-          ...base
-        } as DataValidationRule
-      };
-    }
-    // A date bound is stored as a serial literal, exactly as a date cell's value is, so it is read back the
-    // same way. A bound that is an expression rather than a literal stays text — there is no date to recover.
-    const formulae: (string | number | Date)[] =
-      type === "date" || type === "time"
-        ? texts.map(text => {
-            const serial = Number(text);
-            return text.trim() !== "" && Number.isFinite(serial)
-              ? excelToDate(serial, date1904)
-              : text;
-          })
-        : type === "whole" || type === "textLength" || type === "decimal"
-          ? // A numeric bound is a number in the model, as the XLSX reader makes it; an expression stays text.
-            texts.map(text => (NUMERIC_LITERAL.test(text) ? Number(text) : text))
-          : texts;
-    // `typOperator` is undefined for a list and a custom rule — the specification says to ignore it —
-    // so reading one there would invent a constraint the record does not express.
-    const usesOperator = type !== "list" && type !== "custom";
-
-    return {
-      ranges,
-      rule: {
-        // `time` has no model counterpart; a time bound is a fraction of a day, which is what a date
-        // bound already is, so it maps to `date` rather than being dropped.
-        type: type === "time" ? "date" : type,
-        formulae,
-        ...(usesOperator ? { operator: OPERATOR[operatorIndex] ?? "between" } : {}),
-        ...base
-      } as DataValidationRule
-    };
+    const formulas = [first, ...(validationTakesTwo(flags) ? [second] : [])].filter(
+      (value): value is string => value !== undefined
+    );
+    const rule = validationRuleFromFlags(
+      flags,
+      { errorTitle, error, promptTitle, prompt },
+      formulas,
+      date1904
+    );
+    return rule === undefined ? undefined : { ranges, rule };
   } catch {
     return undefined;
   }

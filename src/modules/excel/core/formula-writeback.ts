@@ -396,6 +396,10 @@ function applyScalar(wb: WorkbookData, operation: ScalarWrite): void {
  */
 function applyCSE(wb: WorkbookData, operation: CSEWrite): void {
   const ws = requireWorksheetByName(wb, operation.sheetName);
+  writeCSE(ws, operation);
+}
+
+function writeCSE(ws: WorksheetData, operation: CSEWrite): void {
   for (let r = operation.top; r <= operation.bottom; r++) {
     for (let c = operation.left; c <= operation.right; c++) {
       const value =
@@ -417,6 +421,10 @@ function applyCSE(wb: WorkbookData, operation: CSEWrite): void {
 
 function applySpill(wb: WorkbookData, operation: SpillWrite): void {
   const ws = requireWorksheetById(wb, operation.sheetId, operation.sheetName);
+  writeSpill(ws, operation);
+}
+
+function writeSpill(ws: WorksheetData, operation: SpillWrite): void {
   const owner = spillCellKeyFromId(operation.sheetId, operation.row, operation.col);
   for (let r = 0; r < operation.results.length; r++) {
     for (let c = 0; c < (operation.results[0]?.length ?? 0); c++) {

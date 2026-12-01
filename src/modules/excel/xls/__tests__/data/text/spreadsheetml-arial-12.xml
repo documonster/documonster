@@ -1,0 +1,12 @@
+<?xml version="1.0"?>
+<?mso-application progid="Excel.Sheet"?>
+<Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet" xmlns:x="urn:schemas-microsoft-com:office:excel" xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet">
+ <Styles><Style ss:ID="Default" ss:Name="Normal"><Font ss:FontName="Arial" ss:Size="12"/></Style></Styles>
+ <Worksheet ss:Name="S"><Table ss:DefaultRowHeight="15">
+  <Column ss:Width="120"/><Column ss:Width="80"/><Column ss:Width="60"/><Column ss:Width="30"/><Column ss:Width="10"/>
+  <Row><Cell><Data ss:Type="String">a</Data></Cell></Row>
+  <Row ss:Hidden="1"><Cell><Data ss:Type="String">hidden plain</Data></Cell></Row>
+  <Row ss:Hidden="1" ss:AutoFitHeight="0"><Cell><Data ss:Type="String">hidden autofit0</Data></Cell></Row>
+  <Row ss:Hidden="1" ss:Height="15"><Cell><Data ss:Type="String">hidden height</Data></Cell></Row>
+  <Row ss:Hidden="1" ss:AutoFitHeight="0" ss:Height="15"><Cell><Data ss:Type="String">hidden both</Data></Cell></Row>
+ </Table></Worksheet></Workbook>

@@ -308,8 +308,9 @@ export class ExcelDecryptionError extends ExcelFileError {
  * (that is {@link ExcelEncryptedError} / {@link ExcelDecryptionError}) or a limit (`ExcelLimitExceededError`).
  * `reason` says what was found, so a caller can tell the user what to do without reading the message:
  *
- * - `"legacy-format"` — an OLE compound file that is not an encrypted package: a legacy `.xls` workbook (BIFF) or
- *   another Office binary format, which this library does not read. Save it as `.xlsx` and read that.
+ * - `"legacy-format"` — an OLE compound file that is not an encrypted package and that this read cannot take: another
+ *   Office binary format (`.doc`, `.ppt`), or a legacy `.xls` workbook given to a reader that streams OOXML only
+ *   (`Stream.WorkbookReader`). `Workbook.read`, `readFile` and `readStream` detect a `.xls` and read it.
  * - `"damaged"` — a ZIP package that cannot be read through: truncated, its directory or a part's compressed data
  *   broken, or a part whose bytes do not match the CRC-32 the package records for it. The archive's diagnosis is
  *   the `cause`.
@@ -512,6 +513,34 @@ export class XlsbParseError extends ExcelError {
 }
 
 /**
+ * Error thrown when a `.xls` file cannot be read because it is malformed — whichever of the kinds Excel opens under
+ * that name it is.
+ *
+ * - **BIFF8** (an OLE compound file): a record shorter than its layout, a substream that does not end, a reference
+ *   outside the file. `part` names the stream and the record — the counterpart of {@link XlsbParseError}, whose
+ *   `part` is a package part.
+ * - **SpreadsheetML 2003** (Excel 2003 XML): a file Excel itself refuses to open — rows, columns or cells whose
+ *   `ss:Index` goes backwards or leaves the grid, a cell inside a range merged down from above. `part` is the element's
+ *   place in the document, as `Sheet: Table/Row[3]/Cell[2] (row 3)`.
+ *
+ * - SpreadsheetML that is not well-formed XML: `part` is `"SpreadsheetML"`, and the XML parser's error is the `cause`.
+ *
+ * One class for every kind because the caller's question is the same — "this `.xls` is damaged" — and the format is
+ * what they named the file. An HTML `.xls` is read leniently, as a browser reads it, and does not throw this.
+ */
+export class XlsParseError extends ExcelError {
+  override name = "XlsParseError";
+
+  constructor(
+    public readonly part: string,
+    detail: string,
+    options?: BaseErrorOptions
+  ) {
+    super(`${part}: ${detail}`, options);
+  }
+}
+
+/**
  * Error thrown when a formula expression cannot be decoded and the caller asked for `formulas: "error"`.
  *
  * Carries the sheet and the addresses rather than only a count, because the useful next step is to look at those cells
@@ -520,6 +549,28 @@ export class XlsbParseError extends ExcelError {
  */
 export class XlsbFormulaDecodeError extends ExcelError {
   override name = "XlsbFormulaDecodeError";
+
+  constructor(
+    public readonly sheet: string,
+    public readonly addresses: readonly string[],
+    public readonly source: string,
+    options?: BaseErrorOptions
+  ) {
+    const shown = addresses.slice(0, 10).join(", ");
+    const rest = addresses.length > 10 ? `, and ${addresses.length - 10} more` : "";
+    super(
+      `${source}: ${addresses.length} formula expression(s) on sheet "${sheet}" could not be decoded (${shown}${rest})`,
+      options
+    );
+  }
+}
+
+/**
+ * {@link XlsbFormulaDecodeError}'s counterpart for a legacy `.xls` (BIFF8) read: a formula expression could not be
+ * decoded and the caller asked for `formulas: "error"`. Carries the same fields.
+ */
+export class XlsFormulaDecodeError extends ExcelError {
+  override name = "XlsFormulaDecodeError";
 
   constructor(
     public readonly sheet: string,

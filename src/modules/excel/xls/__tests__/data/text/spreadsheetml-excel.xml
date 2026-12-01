@@ -1,0 +1,376 @@
+<?xml version="1.0"?>
+<?mso-application progid="Excel.Sheet"?>
+<Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet"
+ xmlns:o="urn:schemas-microsoft-com:office:office"
+ xmlns:x="urn:schemas-microsoft-com:office:excel"
+ xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet"
+ xmlns:html="http://www.w3.org/TR/REC-html40">
+ <DocumentProperties xmlns="urn:schemas-microsoft-com:office:office">
+  <Created>2026-12-01T04:36:13Z</Created>
+  <LastSaved>2026-12-01T04:36:13Z</LastSaved>
+  <Version>16.00</Version>
+ </DocumentProperties>
+ <OfficeDocumentSettings xmlns="urn:schemas-microsoft-com:office:office">
+  <AllowPNG/>
+  <RemovePersonalInformation/>
+ </OfficeDocumentSettings>
+ <ExcelWorkbook xmlns="urn:schemas-microsoft-com:office:excel">
+  <WindowHeight>17740</WindowHeight>
+  <WindowWidth>30240</WindowWidth>
+  <WindowTopX>32767</WindowTopX>
+  <WindowTopY>660</WindowTopY>
+  <ProtectStructure>False</ProtectStructure>
+  <ProtectWindows>False</ProtectWindows>
+ </ExcelWorkbook>
+ <Styles>
+  <Style ss:ID="Default" ss:Name="Normal">
+   <Alignment ss:Vertical="Bottom"/>
+   <Borders/>
+   <Font ss:FontName="Calibri" x:Family="Swiss" ss:Size="11" ss:Color="#000000"/>
+   <Interior/>
+   <NumberFormat/>
+   <Protection/>
+  </Style>
+  <Style ss:ID="s16">
+   <NumberFormat ss:Format="Short Date"/>
+  </Style>
+  <Style ss:ID="s17">
+   <Alignment ss:Horizontal="Center" ss:Vertical="Top" ss:WrapText="1"/>
+   <Borders>
+    <Border ss:Position="Bottom" ss:LineStyle="Double" ss:Weight="3"/>
+    <Border ss:Position="Left" ss:LineStyle="Continuous" ss:Weight="2"/>
+    <Border ss:Position="Right" ss:LineStyle="Dash" ss:Weight="1"/>
+    <Border ss:Position="Top" ss:LineStyle="Continuous" ss:Weight="1"
+     ss:Color="#0000FF"/>
+   </Borders>
+   <Font ss:FontName="Arial" x:Family="Swiss" ss:Size="14" ss:Color="#FF0000"
+    ss:Bold="1" ss:Italic="1" ss:Underline="Single"/>
+   <Interior ss:Color="#FFFF00" ss:Pattern="Solid"/>
+  </Style>
+  <Style ss:ID="s18">
+   <Alignment ss:Horizontal="Left" ss:Vertical="Bottom" ss:Indent="2"
+    ss:Rotate="45"/>
+  </Style>
+  <Style ss:ID="s19">
+   <NumberFormat ss:Format="Percent"/>
+  </Style>
+  <Style ss:ID="s20">
+   <NumberFormat ss:Format="#,##0.00\ &quot;EUR&quot;"/>
+  </Style>
+  <Style ss:ID="s21">
+   <Protection x:HideFormula="1" ss:Protected="0"/>
+  </Style>
+  <Style ss:ID="s22">
+   <Alignment ss:Vertical="Bottom" ss:ShrinkToFit="1"/>
+   <Interior ss:Color="#0000FF" ss:Pattern="DiagCross" ss:PatternColor="#00FF00"/>
+  </Style>
+  <Style ss:ID="s23">
+   <NumberFormat ss:Format="yyyy\-mm\-dd\ hh:mm"/>
+  </Style>
+ </Styles>
+ <Names>
+  <NamedRange ss:Name="Choices" ss:RefersTo="='Hidden Sheet'!R2C1:R4C1"/>
+  <NamedRange ss:Name="MyRange" ss:RefersTo="=Other!R1C1"/>
+  <NamedRange ss:Name="Rate" ss:RefersTo="=0.2"/>
+ </Names>
+ <Worksheet ss:Name="Data">
+  <Names>
+   <NamedRange ss:Name="Print_Area" ss:RefersTo="=Data!R1C1:R20C8"/>
+   <NamedRange ss:Name="Print_Titles" ss:RefersTo="=Data!R1"/>
+  </Names>
+  <Table ss:ExpandedColumnCount="8" ss:ExpandedRowCount="17" x:FullColumns="1"
+   x:FullRows="1" ss:DefaultColumnWidth="53" ss:DefaultRowHeight="15">
+   <Column ss:AutoFitWidth="0" ss:Width="120"/>
+   <Column ss:Index="3" ss:AutoFitWidth="0" ss:Width="33"/>
+   <Column ss:Hidden="1" ss:AutoFitWidth="0"/>
+   <Row>
+    <Cell><Data ss:Type="String">Text</Data><NamedCell ss:Name="Print_Titles"/><NamedCell
+      ss:Name="Print_Area"/></Cell>
+    <Cell><Data ss:Type="Number">42</Data><NamedCell ss:Name="Print_Titles"/><NamedCell
+      ss:Name="Print_Area"/></Cell>
+    <Cell><Data ss:Type="Number">3.1415899999999999</Data><NamedCell
+      ss:Name="Print_Titles"/><NamedCell ss:Name="Print_Area"/></Cell>
+    <Cell><Data ss:Type="Boolean">1</Data><NamedCell ss:Name="Print_Titles"/><NamedCell
+      ss:Name="Print_Area"/></Cell>
+    <Cell><Data ss:Type="Error">#N/A</Data><NamedCell ss:Name="Print_Titles"/><NamedCell
+      ss:Name="Print_Area"/></Cell>
+    <Cell ss:StyleID="s16"><Data ss:Type="DateTime">2024-01-15T00:00:00.000</Data><NamedCell
+      ss:Name="Print_Titles"/><NamedCell ss:Name="Print_Area"/></Cell>
+    <Cell><Data ss:Type="Number">-123456789</Data><NamedCell ss:Name="Print_Titles"/><NamedCell
+      ss:Name="Print_Area"/></Cell>
+    <Cell><Data ss:Type="Number">1E+20</Data><NamedCell ss:Name="Print_Titles"/><NamedCell
+      ss:Name="Print_Area"/></Cell>
+   </Row>
+   <Row ss:AutoFitHeight="0" ss:Height="30">
+    <Cell><Data ss:Type="String">Ünïcödé 中文 text</Data><NamedCell
+      ss:Name="Print_Area"/></Cell>
+    <Cell ss:Formula="=R[-1]C*2"><Data ss:Type="Number">84</Data><NamedCell
+      ss:Name="Print_Area"/></Cell>
+    <Cell ss:Formula="=SUM(R[-1]C[-1]:R[-1]C)"><Data ss:Type="Number">45.141590000000001</Data><NamedCell
+      ss:Name="Print_Area"/></Cell>
+    <Cell ss:Formula="=IF(R[-1]C[-2]&gt;10,&quot;big&quot;,&quot;small&quot;)"><Data
+      ss:Type="String">big</Data><NamedCell ss:Name="Print_Area"/></Cell>
+    <Cell ss:Formula="=Other!R[-1]C[-4]+1"><Data ss:Type="Number">2</Data><NamedCell
+      ss:Name="Print_Area"/></Cell>
+    <Cell ss:Formula="='Hidden Sheet'!R[-1]C[-5]"><Data ss:Type="String">x</Data><NamedCell
+      ss:Name="Print_Area"/></Cell>
+    <Cell ss:Formula="=AND(R[-1]C[-3],TRUE)"><Data ss:Type="Boolean">1</Data><NamedCell
+      ss:Name="Print_Area"/></Cell>
+    <Cell ss:Formula="=1/0"><Data ss:Type="Error">#DIV/0!</Data><NamedCell
+      ss:Name="Print_Area"/></Cell>
+   </Row>
+   <Row>
+    <Cell ss:Formula="=MyRange"><Data ss:Type="Number">1</Data><NamedCell
+      ss:Name="Print_Area"/></Cell>
+    <Cell ss:Formula="=ROUND(R[-2]C[1],2)&amp;&quot; units&quot;"><Data
+      ss:Type="String">3.14 units</Data><NamedCell ss:Name="Print_Area"/></Cell>
+    <Cell ss:Formula="=VLOOKUP(R[-2]C[-1],Other!R[-2]C[-2]:RC[-1],2,FALSE)"><Data
+      ss:Type="Error">#N/A</Data><NamedCell ss:Name="Print_Area"/></Cell>
+    <Cell ss:Formula="=SUM({1,2;3,4})"><Data ss:Type="Number">10</Data><NamedCell
+      ss:Name="Print_Area"/></Cell>
+    <Cell ss:Formula="=COUNTIF(R[-2]C[-4]:R[-2]C[3],&quot;&gt;0&quot;)"><Data
+      ss:Type="Number">4</Data><NamedCell ss:Name="Print_Area"/></Cell>
+    <Cell ss:Formula="=-R[-2]C[-4]%"><Data ss:Type="Number">-0.42</Data><NamedCell
+      ss:Name="Print_Area"/></Cell>
+    <Cell ss:Formula="=CHOOSE(2,&quot;a&quot;,&quot;b&quot;,&quot;c&quot;)"><Data
+      ss:Type="String">b</Data><NamedCell ss:Name="Print_Area"/></Cell>
+    <Cell ss:Formula="=SUM(Other:'Hidden Sheet'!R[-2]C[-7])"><Data ss:Type="Error">#NAME?</Data><NamedCell
+      ss:Name="Print_Area"/></Cell>
+   </Row>
+   <Row ss:Hidden="1"/>
+   <Row>
+    <Cell><Data ss:Type="Number">5</Data><NamedCell ss:Name="Print_Area"/></Cell>
+    <Cell ss:Formula="=RC[-1]*10"><Data ss:Type="Number">50</Data><NamedCell
+      ss:Name="Print_Area"/></Cell>
+   </Row>
+   <Row>
+    <Cell><Data ss:Type="Number">6</Data><NamedCell ss:Name="Print_Area"/></Cell>
+    <Cell ss:Formula="=RC[-1]*10"><Data ss:Type="Number">60</Data><NamedCell
+      ss:Name="Print_Area"/></Cell>
+   </Row>
+   <Row>
+    <Cell><Data ss:Type="Number">7</Data><NamedCell ss:Name="Print_Area"/></Cell>
+    <Cell ss:Formula="=RC[-1]*10"><Data ss:Type="Number">70</Data><NamedCell
+      ss:Name="Print_Area"/></Cell>
+   </Row>
+   <Row>
+    <Cell><Data ss:Type="Number">8</Data><NamedCell ss:Name="Print_Area"/></Cell>
+    <Cell ss:Formula="=RC[-1]*10"><Data ss:Type="Number">80</Data><NamedCell
+      ss:Name="Print_Area"/></Cell>
+   </Row>
+   <Row>
+    <Cell><Data ss:Type="Number">9</Data><NamedCell ss:Name="Print_Area"/></Cell>
+    <Cell ss:Formula="=RC[-1]*10"><Data ss:Type="Number">90</Data><NamedCell
+      ss:Name="Print_Area"/></Cell>
+   </Row>
+   <Row>
+    <Cell><Data ss:Type="Number">10</Data><NamedCell ss:Name="Print_Area"/></Cell>
+    <Cell ss:Formula="=RC[-1]*10"><Data ss:Type="Number">100</Data><NamedCell
+      ss:Name="Print_Area"/></Cell>
+   </Row>
+   <Row ss:Index="12" ss:Height="38">
+    <Cell ss:StyleID="s17"><Data ss:Type="String">bold red</Data><NamedCell
+      ss:Name="Print_Area"/></Cell>
+    <Cell ss:StyleID="s18"><Data ss:Type="String">rotated</Data><NamedCell
+      ss:Name="Print_Area"/></Cell>
+    <Cell ss:StyleID="s19"><Data ss:Type="Number">0.25</Data><NamedCell
+      ss:Name="Print_Area"/></Cell>
+    <Cell ss:StyleID="s20"><Data ss:Type="Number">1234.5</Data><NamedCell
+      ss:Name="Print_Area"/></Cell>
+    <Cell ss:StyleID="s21"><Data ss:Type="String">unlocked</Data><NamedCell
+      ss:Name="Print_Area"/></Cell>
+    <Cell ss:StyleID="s22"><Data ss:Type="String">pattern</Data><NamedCell
+      ss:Name="Print_Area"/></Cell>
+    <Cell ss:StyleID="s23"><Data ss:Type="DateTime">2024-06-30T13:45:00.000</Data><NamedCell
+      ss:Name="Print_Area"/></Cell>
+   </Row>
+   <Row ss:Index="14">
+    <Cell ss:MergeAcross="2" ss:MergeDown="1"><Data ss:Type="String">merged</Data><NamedCell
+      ss:Name="Print_Area"/></Cell>
+   </Row>
+   <Row ss:Index="17">
+    <Cell ss:HRef="https://example.com/"><Data ss:Type="String">link</Data><NamedCell
+      ss:Name="Print_Area"/></Cell>
+    <Cell><Comment ss:Author="Author"><ss:Data
+       xmlns="http://www.w3.org/TR/REC-html40"><Font html:Color="#000000">A note</Font></ss:Data></Comment><NamedCell
+      ss:Name="Print_Area"/></Cell>
+   </Row>
+  </Table>
+  <WorksheetOptions xmlns="urn:schemas-microsoft-com:office:excel">
+   <PageSetup>
+    <Header x:Margin="0.3"/>
+    <Footer x:Margin="0.3"/>
+    <PageMargins x:Bottom="0.75" x:Left="0.7" x:Right="0.7" x:Top="0.75"/>
+   </PageSetup>
+   <Print>
+    <ValidPrinterInfo/>
+    <HorizontalResolution>600</HorizontalResolution>
+    <VerticalResolution>600</VerticalResolution>
+   </Print>
+   <TabColorIndex>10</TabColorIndex>
+   <Selected/>
+   <FreezePanes/>
+   <FrozenNoSplit/>
+   <SplitHorizontal>1</SplitHorizontal>
+   <TopRowBottomPane>1</TopRowBottomPane>
+   <SplitVertical>1</SplitVertical>
+   <LeftColumnRightPane>1</LeftColumnRightPane>
+   <ActivePane>0</ActivePane>
+   <Panes>
+    <Pane>
+     <Number>3</Number>
+    </Pane>
+    <Pane>
+     <Number>1</Number>
+     <ActiveCol>0</ActiveCol>
+    </Pane>
+    <Pane>
+     <Number>2</Number>
+     <ActiveRow>0</ActiveRow>
+    </Pane>
+    <Pane>
+     <Number>0</Number>
+    </Pane>
+   </Panes>
+   <ProtectObjects>False</ProtectObjects>
+   <ProtectScenarios>False</ProtectScenarios>
+  </WorksheetOptions>
+  <DataValidation xmlns="urn:schemas-microsoft-com:office:excel">
+   <Range>R20C2:R22C2</Range>
+   <Type>List</Type>
+   <CellRangeList/>
+   <Value>&quot;Yes,No,Maybe&quot;</Value>
+   <InputHide/>
+   <ErrorHide/>
+  </DataValidation>
+  <DataValidation xmlns="urn:schemas-microsoft-com:office:excel">
+   <Range>R20C1</Range>
+   <Type>List</Type>
+   <Value>Choices</Value>
+   <InputHide/>
+   <ErrorMessage>Pick one</ErrorMessage>
+   <ErrorTitle>Bad</ErrorTitle>
+  </DataValidation>
+  <DataValidation xmlns="urn:schemas-microsoft-com:office:excel">
+   <Range>R20C3</Range>
+   <Type>Whole</Type>
+   <UseBlank/>
+   <Min>1</Min>
+   <Max>10</Max>
+   <InputTitle>Number</InputTitle>
+   <InputMessage>1 to 10</InputMessage>
+   <ErrorHide/>
+  </DataValidation>
+  <DataValidation xmlns="urn:schemas-microsoft-com:office:excel">
+   <Range>R20C4</Range>
+   <Type>Decimal</Type>
+   <Qualifier>Greater</Qualifier>
+   <UseBlank/>
+   <Value>0.5</Value>
+   <InputHide/>
+   <ErrorHide/>
+   <ErrorStyle>Warn</ErrorStyle>
+  </DataValidation>
+  <DataValidation xmlns="urn:schemas-microsoft-com:office:excel">
+   <Range>R20C5</Range>
+   <Type>TextLength</Type>
+   <Qualifier>LessOrEqual</Qualifier>
+   <UseBlank/>
+   <Value>5</Value>
+   <InputHide/>
+   <ErrorHide/>
+  </DataValidation>
+  <DataValidation xmlns="urn:schemas-microsoft-com:office:excel">
+   <Range>R20C6</Range>
+   <Type>Custom</Type>
+   <UseBlank/>
+   <Value>ISNUMBER(RC)</Value>
+   <InputHide/>
+   <ErrorHide/>
+  </DataValidation>
+ </Worksheet>
+ <Worksheet ss:Name="Other">
+  <Names>
+   <NamedRange ss:Name="LocalName" ss:RefersTo="=Other!R2C1"/>
+  </Names>
+  <Table ss:ExpandedColumnCount="2" ss:ExpandedRowCount="2" x:FullColumns="1"
+   x:FullRows="1" ss:DefaultColumnWidth="53" ss:DefaultRowHeight="15">
+   <Row>
+    <Cell><Data ss:Type="Number">1</Data><NamedCell ss:Name="MyRange"/></Cell>
+    <Cell><Data ss:Type="String">one</Data></Cell>
+   </Row>
+   <Row>
+    <Cell><Data ss:Type="Number">2</Data><NamedCell ss:Name="LocalName"/></Cell>
+   </Row>
+  </Table>
+  <WorksheetOptions xmlns="urn:schemas-microsoft-com:office:excel">
+   <PageSetup>
+    <Header x:Margin="0.3"/>
+    <Footer x:Margin="0.3"/>
+    <PageMargins x:Bottom="0.75" x:Left="0.7" x:Right="0.7" x:Top="0.75"/>
+   </PageSetup>
+   <Print>
+    <ValidPrinterInfo/>
+    <HorizontalResolution>600</HorizontalResolution>
+    <VerticalResolution>600</VerticalResolution>
+   </Print>
+   <ProtectObjects>False</ProtectObjects>
+   <ProtectScenarios>False</ProtectScenarios>
+  </WorksheetOptions>
+ </Worksheet>
+ <Worksheet ss:Name="Hidden Sheet">
+  <Table ss:ExpandedColumnCount="1" ss:ExpandedRowCount="4" x:FullColumns="1"
+   x:FullRows="1" ss:DefaultColumnWidth="53" ss:DefaultRowHeight="15">
+   <Row>
+    <Cell><Data ss:Type="String">x</Data></Cell>
+   </Row>
+   <Row>
+    <Cell><Data ss:Type="String">Alpha</Data><NamedCell ss:Name="Choices"/></Cell>
+   </Row>
+   <Row>
+    <Cell><Data ss:Type="String">Beta</Data><NamedCell ss:Name="Choices"/></Cell>
+   </Row>
+   <Row>
+    <Cell><Data ss:Type="String">Gamma</Data><NamedCell ss:Name="Choices"/></Cell>
+   </Row>
+  </Table>
+  <WorksheetOptions xmlns="urn:schemas-microsoft-com:office:excel">
+   <PageSetup>
+    <Header x:Margin="0.3"/>
+    <Footer x:Margin="0.3"/>
+    <PageMargins x:Bottom="0.75" x:Left="0.7" x:Right="0.7" x:Top="0.75"/>
+   </PageSetup>
+   <Visible>SheetHidden</Visible>
+   <Print>
+    <ValidPrinterInfo/>
+    <HorizontalResolution>600</HorizontalResolution>
+    <VerticalResolution>600</VerticalResolution>
+   </Print>
+   <ProtectObjects>False</ProtectObjects>
+   <ProtectScenarios>False</ProtectScenarios>
+  </WorksheetOptions>
+ </Worksheet>
+ <Worksheet ss:Name="VeryHidden">
+  <Table ss:ExpandedColumnCount="1" ss:ExpandedRowCount="1" x:FullColumns="1"
+   x:FullRows="1" ss:DefaultColumnWidth="53" ss:DefaultRowHeight="15">
+   <Row>
+    <Cell><Data ss:Type="Number">7</Data></Cell>
+   </Row>
+  </Table>
+  <WorksheetOptions xmlns="urn:schemas-microsoft-com:office:excel">
+   <PageSetup>
+    <Header x:Margin="0.3"/>
+    <Footer x:Margin="0.3"/>
+    <PageMargins x:Bottom="0.75" x:Left="0.7" x:Right="0.7" x:Top="0.75"/>
+   </PageSetup>
+   <Visible>SheetVeryHidden</Visible>
+   <Print>
+    <ValidPrinterInfo/>
+    <HorizontalResolution>600</HorizontalResolution>
+    <VerticalResolution>600</VerticalResolution>
+   </Print>
+   <ProtectObjects>False</ProtectObjects>
+   <ProtectScenarios>False</ProtectScenarios>
+  </WorksheetOptions>
+ </Worksheet>
+</Workbook>

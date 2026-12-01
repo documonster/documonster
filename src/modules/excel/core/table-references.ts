@@ -1,3 +1,4 @@
+import type { RowModel } from "@excel/core/row";
 import { sanitizeTableName } from "@excel/core/table-name";
 import type { WorkbookModel } from "@excel/core/workbook-model";
 
@@ -14,22 +15,10 @@ import type { WorkbookModel } from "@excel/core/workbook-model";
  *
  * The XLSX reader applies it to the model it read, for a file whose table is named `T2`: the workbook stores that
  * table as `_T2`, and the formulas read with it say `_T2[x]` too, so the workbook a caller holds is the one the next
- * write produces. (The XLSB reader reaches the same result through the `getWorkbookModel` it loads the workbook from.)
+ * write produces. (The XLSB reader decodes a `PtgList` under the stored name to begin with.)
  */
 export function restateRenamedTableReferences(model: WorkbookModel): void {
-  const tables = new Set<string>();
-  for (const sheet of model.worksheets ?? []) {
-    for (const table of sheet.tables ?? []) {
-      // Under the name it is stored as. A table model the library built is sanitised already; one just read from a
-      // file may still carry the name the file gave it (`T2`), which the workbook stores as `_T2` — and its formulas,
-      // still saying `T2[x]`, are restated to match.
-      for (const name of [table.name, table.displayName]) {
-        if (typeof name === "string" && name !== "") {
-          tables.add(sanitizeTableName(name).toLowerCase());
-        }
-      }
-    }
-  }
+  const tables = renamedTableKeys(model);
   if (tables.size === 0) {
     return;
   }
@@ -52,17 +41,8 @@ export function restateRenamedTableReferences(model: WorkbookModel): void {
 
   model.worksheets = model.worksheets.map(sheet => {
     let next = sheet;
-    const rows = mapChanged(sheet.rows, row => {
-      const cells = mapChanged(row.cells, cell => {
-        const formula = (cell as { formula?: unknown }).formula;
-        if (typeof formula !== "string") {
-          return cell;
-        }
-        const restated = restate(formula);
-        return restated === formula ? cell : { ...cell, formula: restated };
-      });
-      return cells === row.cells ? row : { ...row, cells };
-    });
+    // Not an array when the rows are deferred (`getWorkbookModelForHash`), which restates each as it is built.
+    const rows = mapChanged(sheet.rows, row => restateRowModel(row, tables));
     if (rows !== sheet.rows) {
       next = { ...next, rows };
     }
@@ -119,6 +99,37 @@ export function restateRenamedTableReferences(model: WorkbookModel): void {
       ? name
       : { ...name, ranges: ranges!, formulaExpression: expression };
   });
+}
+
+/** The keys, as `restateFormula` takes them, of the tables `model` holds. */
+export function renamedTableKeys(model: WorkbookModel): Set<string> {
+  const tables = new Set<string>();
+  for (const sheet of model.worksheets ?? []) {
+    for (const table of sheet.tables ?? []) {
+      // Under the name it is stored as. A table model the library built is sanitised already; one just read from a
+      // file may still carry the name the file gave it (`T2`), which the workbook stores as `_T2` — and its formulas,
+      // still saying `T2[x]`, are restated to match.
+      for (const name of [table.name, table.displayName]) {
+        if (typeof name === "string" && name !== "") {
+          tables.add(sanitizeTableName(name).toLowerCase());
+        }
+      }
+    }
+  }
+  return tables;
+}
+
+/** A row's model with the formulas of its cells restated, or the row itself when none changes. */
+export function restateRowModel(row: RowModel, tables: ReadonlySet<string>): RowModel {
+  const cells = mapChanged(row.cells, cell => {
+    const formula = (cell as { formula?: unknown }).formula;
+    if (typeof formula !== "string") {
+      return cell;
+    }
+    const restated = restateFormula(formula, tables);
+    return restated === formula ? cell : { ...cell, formula: restated };
+  });
+  return cells === row.cells ? row : { ...row, cells };
 }
 
 /** `list` with `fn` applied, or `list` itself when `fn` returned every item unchanged. */

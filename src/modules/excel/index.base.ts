@@ -33,6 +33,7 @@ export * as Table from "@excel/surface/table";
 export * as Image from "@excel/surface/image";
 export * as Pivot from "@excel/surface/pivot";
 export * as Sparkline from "@excel/surface/sparkline";
+export * as Hyperlink from "@excel/surface/hyperlink";
 export * as Form from "@excel/surface/form";
 export * as Chartsheet from "@excel/surface/chartsheet";
 export * as DataValidation from "@excel/surface/data-validation";
@@ -315,6 +316,8 @@ export type {
   FormControlAnchor,
   FormControlRange
 } from "@excel/core/form-control";
+export type { SheetHyperlink } from "@excel/core/hyperlink";
+export type { AddHyperlinkOptions } from "@excel/surface/hyperlink";
 export type {
   AddSparklineGroupOptions,
   SparklineAxisType,
@@ -429,12 +432,16 @@ export {
   // Thrown by the XLSB reader for a malformed record stream, and reachable now that
   // `Workbook.read` dispatches to it.
   XlsbParseError,
+  // The legacy `.xls` reader's counterpart of `XlsbParseError`, for a malformed BIFF8 record stream.
+  XlsParseError,
   // **Promised by `WorkbookReadOptions.formulas: "error"` and previously unreachable.**
   //
   // The option's documentation tells a caller to expect this type, and its own tests use `instanceof` — but the class was
   // only exported from the internal `@excel/errors` path, so a consumer of `documonster/excel` could not name it and had
   // to match on the message. An error a public option promises has to be part of the public surface.
   XlsbFormulaDecodeError,
+  // Its `.xls` counterpart, which the same `formulas: "error"` promises for a BIFF8 read.
+  XlsFormulaDecodeError,
   // The XLSX reader's counterpart of `XlsbParseError`, thrown for a malformed part — reachable through every
   // `Workbook.read*`, so a caller has to be able to name it.
   XlsxParseError

@@ -47,6 +47,21 @@ describe("hyperlinks through XLSB", () => {
     expect(Cell.getValue(sheet, "C1")).toBe("no link");
   });
 
+  it("round-trips a link's screen tip", async () => {
+    const workbook = Workbook.create();
+    const sheet = Workbook.addWorksheet(workbook, "Tips");
+    Cell.setValue(sheet, "A1", {
+      text: "docs",
+      hyperlink: "https://example.com/docs",
+      tooltip: "Open the docs"
+    } as never);
+    const reopened = await Workbook.read(await Workbook.toBuffer(workbook, { format: "xlsb" }));
+    expect(Cell.getValue(Workbook.getWorksheet(reopened, "Tips")!, "A1")).toMatchObject({
+      hyperlink: "https://example.com/docs",
+      tooltip: "Open the docs"
+    });
+  });
+
   it("declares each destination as an external relationship", async () => {
     const entries = await extractAll(await Workbook.toBuffer(linked(), { format: "xlsb" }));
     const rels = new TextDecoder().decode(entries.get("xl/worksheets/_rels/sheet1.bin.rels")!.data);

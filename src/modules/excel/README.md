@@ -131,12 +131,12 @@ structure and encrypts nothing.
 Bytes that are not a workbook this library can read — and not because of a password or a read limit — are an
 `ExcelPackageError`, from every reader. Its `reason` says what was found:
 
-| `reason`            | What it means                                                                                       |
-| ------------------- | --------------------------------------------------------------------------------------------------- |
-| `"legacy-format"`   | An OLE compound file that is not encrypted: a legacy `.xls` (BIFF), which is not read               |
-| `"damaged"`         | A ZIP package that cannot be read through: truncated, a broken record, a part failing its CRC-32    |
-| `"not-a-workbook"`  | Not a ZIP package at all, or a package with no workbook part                                        |
-| `"format-mismatch"` | The other format than the one read: XLSB read as XLSX (`format`, or a `.xlsx` name), or the reverse |
+| `reason`            | What it means                                                                                           |
+| ------------------- | ------------------------------------------------------------------------------------------------------- |
+| `"legacy-format"`   | An OLE compound file holding no workbook (`.doc`, `.ppt`), or a `.xls` given to `Stream.WorkbookReader` |
+| `"damaged"`         | A ZIP package that cannot be read through: truncated, a broken record, a part failing its CRC-32        |
+| `"not-a-workbook"`  | Not a ZIP package at all, or a package with no workbook part                                            |
+| `"format-mismatch"` | Another format than the one asked for: XLSB read as XLSX, a `.xls` read as either, or the reverse       |
 
 ```javascript
 import {
@@ -153,7 +153,7 @@ try {
   if (error instanceof ExcelEncryptedError || error instanceof ExcelDecryptionError) {
     // password-protected
   } else if (error instanceof ExcelPackageError && error.reason === "legacy-format") {
-    // a .xls: ask for it to be saved as .xlsx
+    // not a workbook: a .doc or .ppt, or a .xls given to Stream.WorkbookReader
   } else if (error instanceof ExcelLimitExceededError) {
     // error.limit names the option, e.g. "maxRows"
   }
@@ -754,6 +754,51 @@ Cell.getNote(worksheet, "D1"); // "Reviewed"
 Cell.getNoteAuthor(worksheet, "D1"); // "Alice"
 Cell.removeNote(worksheet, "D1"); // true
 ```
+
+### Hyperlinks
+
+A hyperlink annotates a cell or a range and leaves the value under it alone, as in Excel: a linked number stays a
+number and a linked date a date. Give it a `target` outside the workbook (a URL, `mailto:` or a file path) or a
+`location` inside it (`"Sheet2!A1"`, a defined name), and optionally a `tooltip`:
+
+```typescript
+import { Cell, Hyperlink } from "documonster/excel";
+
+Cell.setValue(worksheet, "B2", 42);
+Hyperlink.add(worksheet, "B2", { target: "https://example.com", tooltip: "Open the site" });
+Hyperlink.add(worksheet, "A5:C5", { location: "Summary!A1" }); // one link over a range
+
+Cell.getValue(worksheet, "B2"); // 42
+Cell.getHyperlink(worksheet, "B5"); // "#Summary!A1" — any cell inside the range
+Hyperlink.find(worksheet, "B5"); // { ref: "A5:C5", location: "Summary!A1" }
+Hyperlink.get(worksheet, "A5:C5"); // the same link, by its range
+Hyperlink.list(worksheet); // every link on the sheet, as copies
+Hyperlink.remove(worksheet, "B2"); // true — B2 is still 42
+```
+
+A link over a single text or formula cell is the cell value form, which `Cell.setValue` takes and `Cell.getValue`
+returns:
+
+```typescript
+Cell.setValue(worksheet, "A1", {
+  text: "Docs",
+  hyperlink: "https://example.com",
+  tooltip: "Read me"
+});
+Cell.setValue(worksheet, "A2", { text: "Back to top", hyperlink: "#Sheet1!A1" });
+Cell.getValue(worksheet, "A1"); // { text: "Docs", hyperlink: "https://example.com", tooltip: "Read me" }
+```
+
+`Hyperlink.*` answers for both forms, and every reader (XLSX, XLSB, `.xls`, HTML, SpreadsheetML) and writer (XLSX,
+XLSB, `.xls`, both streaming writers — `Hyperlink.add` takes a `Stream.WorksheetWriter`) carries them, ranges and
+screen tips included. Inserting and deleting rows and columns moves a link with its cells; a link's own location is
+text and is not rewritten, as in Excel.
+
+A link stays when the value under it changes — setting new text, or a number, on a linked cell keeps it linked, as
+typing over a linked cell does in Excel — and `Hyperlink.remove` is how it goes. A cell has one link: a value that
+brings its own replaces the cell's, and inside a linked range the range gives that cell up. Both `target` and
+`location` together name a place inside an external file (`other.xlsx` and `Sheet1!A1`); such a link is kept beside
+the value and written back in its two parts.
 
 ### Auto-Fit Column Width
 
@@ -1739,9 +1784,9 @@ format produce one entry.
 
 **Hyperlinks.** `BrtHLink` carries a range and a relationship id; the destination is a
 `TargetMode="External"` entry in the sheet's own `.rels`, so neither half is useful without the other.
-The layout is MS-XLSB 2.4.693 and is confirmed by two corpus fixtures that carry one. A link with no
-label is the one lossy case — the cell model classifies a value as a hyperlink only when it has non-empty
-text, so reading one back puts the destination there and says so.
+The layout is MS-XLSB 2.4.693 and is confirmed by two corpus fixtures that carry one. A record is read as
+the range it names and leaves the values under it alone — see [Hyperlinks](#hyperlinks) — so a link over
+a number or an empty cell is not given its URL as text.
 
 **Images** — the bytes in `xl/media/`, the placement in `xl/drawings/drawingN.xml`, the sheet's own
 `.rels`. All of it is the same XML an XLSX carries, produced by the same code; only the reference is
@@ -1818,6 +1863,21 @@ report's list is what the read found.
 usually a newer schema's extension rather than missing content — every workbook in the reference
 corpus has some — so counting them as losses would make `unsupported: "error"` reject ordinary files
 and teach callers to switch it off. They are reported separately for anyone who wants them.
+
+**A workbook remembers what its read dropped.** A `Workbook.read` that loses a chart, a control or a rule the model
+cannot hold reports it in `readWithDiagnostics`, and every later write — XLSX, XLSB or `.xls` — reports it again,
+suffixed `(dropped when read)` (`ChartData: 1 embedded chart(s) (dropped when read)`). So the write's default
+`unsupported: "error"` refuses to ship the file without them, and `{ unsupported: "ignore" }` is the decision to.
+
+Only what is genuinely gone is remembered: what a read reports but keeps — text that did not parse as the number or
+date it was typed as, a number format id with no code, a chartsheet whose part is preserved, a printer preference such
+as a copy count — is in `lost` and not repeated by a write, so an unedited file of that kind writes back as it is. Each
+entry belongs to the sheet it was on and follows it: renaming the sheet renames the entry, and removing the sheet
+removes it (the content is gone either way). To proceed with a refused write, either pass `{ unsupported: "ignore" }`
+— the file is then written without the listed content — or remove the sheet the content was on; re-creating the
+content (a conditional format, a validation) does not clear the entry, because the write cannot tell it was restored.
+A clone made with `Workbook.setModel(clone, Workbook.getModel(wb))` keeps the entries; a model you build yourself
+carries none.
 
 That asymmetry is deliberate. A workbook being _written_ is in memory and complete, so a loss is this
 library's limitation and stopping costs the caller nothing they had. A workbook being _read_ was
@@ -2677,6 +2737,57 @@ That last point is the whole posture of this module: a layout that has not been 
 recorded as unestablished. Guessing an offset produces a reader and a writer that agree with
 each other and disagree with Excel, which no round-trip test can detect because both sides
 share the mistake.
+
+## Excel 97–2003 Workbook (`.xls`)
+
+`.xls` is a format choice too. Reading detects what Excel itself opens under that extension:
+
+- a genuine Excel 97–2003 workbook (BIFF8 in an OLE compound file), including one with a password to open (RC4 and
+  RC4 CryptoAPI; pass `password`);
+- an HTML table export — a whole page or a bare `<table>`, `<thead>` or `<tr>` fragment, in its declared charset;
+- an Excel 2003 XML spreadsheet (SpreadsheetML).
+
+Writing produces BIFF8, so a template received as `.xls` can be filled in and sent back as one:
+
+```javascript
+import { Cell, Workbook } from "documonster/excel";
+
+const workbook = await Workbook.readFile("rfp-template.xls");
+Cell.setValue(Workbook.getWorksheet(workbook, "Form"), "B4", "Acme Ltd.");
+await Workbook.writeFile(workbook, "rfp-answer.xls"); // the extension picks BIFF8
+
+const bytes = await Workbook.toBuffer(workbook, { format: "xls" });
+const again = await Workbook.read(bytes); // detected, as XLSX and XLSB are
+```
+
+Values, formulas with their cached results, rich text, cell styles and fill colours, number formats, column widths,
+row heights, merged cells, hidden and very hidden sheets, hidden rows and columns, defined names, print areas and
+titles, data validations (a list fed by a name on a hidden sheet included), conditional formatting (cell-value
+and formula rules, colour scales, data bars and icon sets), autofilters,
+comments, hyperlinks, freeze panes, tab colours, headers and footers, protection and document properties are read and
+written; pictures are read. `{ password }` reads and writes a `.xls` with a password to open (RC4 CryptoAPI, what
+Excel writes; RC4 is read too). A written file declares itself as Excel does, so Excel opens it without asking to
+recalculate and recalculates it silently.
+
+What the `.xls` writer does not carry — pictures, tables, pivot tables, charts, sparklines, and the conditional-format rules
+an `.xls` cannot hold (top-10, above-average, text, dates …) among them — is reported by the writer and, as with XLSB, refused unless the write passes
+`{ unsupported: "ignore" }`; the reader lists what it passed over in `Workbook.readWithDiagnostics` (for the HTML and SpreadsheetML formats, in
+`lost`, with the text encoding the file was read in as `encoding` and the elements passed over as `unknownElements`), and
+a later write of the workbook reports them again (see "Nothing is dropped quietly"). A protection password is written as
+the legacy 16-bit verifier BIFF8 stores (`legacyPasswordHash`, which `protect` computes and every reader keeps); a
+password known only by its SHA-512 hash — a sheet read from an XLSX Excel saved — cannot be, and is reported, as is one
+with a character outside ASCII, whose verifier depends on the code page of the machine that typed it (a password longer
+than 15 characters is hashed whole, as Excel hashes it). The grid is
+65,536 rows by 256 columns.
+
+HTML cells are typed as Excel types them, in the conventions the file states rather than a guessed locale. Excel's own
+`x:num` / `x:str` / `mso-number-format` hints are honoured first. Otherwise numbers are read with grouping (`3,200.00`),
+currency (`$`, `€`, `USD`, …), percentages, parentheses or a trailing minus, and get Excel's format for them; `.` is the
+decimal separator unless the page's `x:DecimalSeparator`, its `lang`, or the column's own values (`12,5`) say `,`. ISO
+dates and times become dates; a day-and-month date (`03/11/2026`) takes its order from the page's `lang` or from its
+column (`13/02/2026` makes it day-first), and a column with no such evidence keeps those dates as text and reports them
+in `lost`. `=…` that parses becomes a formula. A value Excel would damage — leading zeros (`007`) or more than 15
+significant digits — stays text.
 
 ## Streaming API
 

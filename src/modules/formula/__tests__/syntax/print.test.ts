@@ -316,3 +316,10 @@ describe("fuzz", () => {
     }
   });
 });
+
+describe("printing a negative zero", () => {
+  it("prints -0 as written, not as 0", () => {
+    expect(printAst({ type: NodeType.Number, value: -0 })).toBe("-0");
+    expect(printAst({ type: NodeType.Number, value: 0 })).toBe("0");
+  });
+});

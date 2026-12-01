@@ -34,7 +34,8 @@ class WorkbookProtectionXform extends BaseXform {
     if (model.lockRevision) {
       attributes.lockRevision = "1";
     }
-    if (model.workbookPassword) {
+    // Only where there is no modern hash, as for a sheet — see `SheetProtectionXform.render`.
+    if (model.workbookPassword && !model.hashValue) {
       attributes.workbookPassword = model.workbookPassword;
     }
     if (model.revisionsPassword) {

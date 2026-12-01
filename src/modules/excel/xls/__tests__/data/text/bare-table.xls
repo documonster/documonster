@@ -1,0 +1,6 @@
+<table border="1">
+<tr><th>Name</th><th>Qty</th><th>Rate</th></tr>
+<tr><td>Apples</td><td>12</td><td>12.5%</td></tr>
+<tr><td>  Pears &amp; plums </td><td>1e3</td><td>false</td></tr>
+<tr><td>&nbsp;</td><td>1,234</td><td>01/02/2024</td></tr>
+</table>

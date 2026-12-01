@@ -1,4 +1,5 @@
-import { internalLinkLocation } from "@excel/core/hyperlink";
+import type { SheetHyperlink } from "@excel/core/hyperlink";
+import { internalLinkLocation, linkBounds, linkDestination } from "@excel/core/hyperlink";
 import type { WorkbookModel } from "@excel/core/workbook.browser";
 import type {
   Alignment,
@@ -907,16 +908,20 @@ export function breaksFromModel(worksheet: WorkbookModel["worksheets"][number]):
 }
 
 /**
- * Hyperlinks a worksheet's cells declare, as one entry per cell.
+ * Every hyperlink a worksheet declares: one entry per linked text or formula cell, whose value carries its link, and
+ * one per link the sheet holds beside its values (`WorksheetModel.hyperlinks`), which may span a range.
  *
- * Excel writes one `BrtHLink` per range; the model holds one destination per cell, so this produces
- * single-cell entries rather than trying to recover the ranges the author drew. That is lossless — a
- * range of identical links and a run of identical single-cell links display the same — and the
- * alternative would be inventing a grouping the model does not record.
+ * A link a cell carries is a single cell; nothing in the model records that a run of them was drawn as one range, so
+ * none is invented. A sheet-level link keeps the range it was read or added with.
  */
 export function hyperlinksFromModel(worksheet: WorkbookModel["worksheets"][number]): readonly {
+  /** Zero-based top-left cell. */
   readonly row: number;
   readonly column: number;
+  /** Zero-based bottom-right cell, when the link spans more than one. */
+  readonly lastRow?: number;
+  readonly lastColumn?: number;
+  /** The destination in the cell value's single-string form: a URL, or `#` and a place in the workbook. */
   readonly target: string;
   /**
    * The relationship id a streamed sheet's part already names for this link. A streamed sheet is closed before the
@@ -932,6 +937,19 @@ export function hyperlinksFromModel(worksheet: WorkbookModel["worksheets"][numbe
    * navigated nowhere. Excel's own save of the same workbook is the reference — `location="Linked!A1"`, empty id.
    */
   readonly location?: string;
+  /**
+   * For a place inside an external destination (a link with both `target` and `location`): the destination alone,
+   * which the relationship names, and the place inside it, which `BrtHLink`'s location field carries. `target` is the
+   * two joined by `#`, the form `.xls` writes.
+   */
+  readonly relationshipTarget?: string;
+  readonly externalLocation?: string;
+  /** The link's screen tip, when it has one. */
+  readonly tooltip?: string;
+  /** The cell's display text, when it states one — the label the link is shown under. */
+  readonly text?: string;
+  /** The display string a sheet-level link records, when it has one. */
+  readonly display?: string;
 }[] {
   // A streamed sheet has no rows left, so it carries its links directly — see `commentsFromModel`.
   const retained = (worksheet as { retainedHyperlinks?: readonly HyperlinkLike[] })
@@ -939,7 +957,8 @@ export function hyperlinksFromModel(worksheet: WorkbookModel["worksheets"][numbe
   if (retained !== undefined && retained.length > 0) {
     return retained;
   }
-  const links: { row: number; column: number; target: string; location?: string }[] = [];
+  const links: Mutable<HyperlinkLike>[] = [];
+  const carried = new Set<string>();
   for (const row of worksheet.rows ?? []) {
     for (const cell of row.cells ?? []) {
       const target = hyperlinkOf(cell);
@@ -949,16 +968,45 @@ export function hyperlinksFromModel(worksheet: WorkbookModel["worksheets"][numbe
         // by the streaming rels writer, and asking it a third way is how this path came to allocate a relationship for
         // every link — see `core/hyperlink.ts`.
         const location = internalLinkLocation(target);
-        links.push(
-          location === undefined
-            ? { row: row.number - 1, column, target }
-            : { row: row.number - 1, column, target, location }
-        );
+        const tooltip = (cell as { tooltip?: unknown }).tooltip;
+        carried.add(cell.address);
+        links.push({
+          row: row.number - 1,
+          column,
+          target,
+          ...(location === undefined ? {} : { location }),
+          ...(typeof tooltip === "string" && tooltip !== "" ? { tooltip } : {}),
+          ...(typeof cell.text === "string" ? { text: cell.text } : {})
+        });
       }
     }
   }
+  for (const link of (worksheet as { hyperlinks?: readonly SheetHyperlink[] }).hyperlinks ?? []) {
+    // A cell whose value carries a link of its own answers for itself; a second link at the same address would be two
+    // records for one cell.
+    if (carried.has(link.ref)) {
+      continue;
+    }
+    const bounds = linkBounds(link.ref);
+    const spans = bounds.bottom !== bounds.top || bounds.right !== bounds.left;
+    links.push({
+      row: bounds.top - 1,
+      column: bounds.left - 1,
+      ...(spans ? { lastRow: bounds.bottom - 1, lastColumn: bounds.right - 1 } : {}),
+      target: linkDestination(link),
+      ...(link.location === undefined
+        ? {}
+        : link.target === undefined
+          ? { location: link.location }
+          : { relationshipTarget: link.target, externalLocation: link.location }),
+      ...(link.tooltip === undefined || link.tooltip === "" ? {} : { tooltip: link.tooltip }),
+      ...(link.display === undefined ? {} : { display: link.display })
+    });
+  }
   return links;
 }
+
+type Mutable<T> = { -readonly [K in keyof T]: T[K] };
 
 /** One element of {@link hyperlinksFromModel}. */
 export type HyperlinkLike = ReturnType<typeof hyperlinksFromModel>[number];
@@ -1297,6 +1345,9 @@ export function sheetOptionsFromModel(worksheet: WorkbookModel["worksheets"][num
   }
   if (setup?.verticalDpi !== undefined) {
     pageSetup.verticalDpi = setup.verticalDpi;
+  }
+  if (setup?.copies !== undefined) {
+    pageSetup.copies = setup.copies;
   }
   if (setup?.orientation !== undefined) {
     pageSetup.orientation = setup.orientation;

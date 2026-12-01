@@ -85,10 +85,10 @@ async function everyXlsxReader(name: string, bytes: Uint8Array): Promise<[string
 }
 
 describe("ExcelPackageError", () => {
-  it('reports a compound file that is not encrypted as "legacy-format"', async () => {
+  it('reports a compound file that is not encrypted and holds no workbook as "legacy-format"', async () => {
     for (const [reader, error] of await everyXlsxReader("legacy", compoundFile())) {
       expectReason(error, "legacy-format");
-      expect((error as Error).message, reader).toContain("legacy .xls");
+      expect((error as Error).message, reader).toContain("holding no Excel workbook");
     }
   });
 

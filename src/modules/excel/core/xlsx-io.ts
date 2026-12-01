@@ -14,7 +14,9 @@ import {
   formatFromPath,
   normalizeBytes,
   readXlsbInto,
+  readXlsInto,
   writeBytesToStream,
+  writeXlsBytes,
   writeXlsbBytes,
   writeXlsbToStream
 } from "@excel/core/workbook-format";
@@ -125,6 +127,10 @@ async function packageBytes(
   wb: WorkbookData,
   options: WorkbookWriteOptions | undefined
 ): Promise<Uint8Array> {
+  if (options?.format === "xls") {
+    // A `.xls` is encrypted record by record (RC4 CryptoAPI) by its own writer, not wrapped as a package.
+    return writeXlsBytes(wb, options);
+  }
   const bytes =
     options?.format === "xlsb"
       ? await writeXlsbBytes(wb, options)
@@ -190,6 +196,9 @@ async function readInto(
   // An encrypted workbook is decrypted with `options.password` first, so its package's format is the one detected.
   const bytes = raw && (await openWorkbookPackage(raw, workbookDecryption(options)));
   const format = resolveReadFormat(bytes, options?.format, options?.zip);
+  if (format === "xls" && bytes) {
+    return readXlsInto(wb, bytes, undefined, options);
+  }
   if (format === "xlsb") {
     if (!bytes) {
       // Only reachable when a caller forces `format: "xlsb"` on a string without `base64`.
@@ -341,8 +350,9 @@ export async function writeStream(
   const { sink, finished } = isWebWritable(stream)
     ? await workbookSink("Workbook.writeStream", stream)
     : nodeSink("Workbook.writeStream", stream);
-  if (options?.password !== undefined) {
-    // An encrypted package is one encrypted stream with its size up front: assembled, encrypted, then written.
+  if (options?.password !== undefined || options?.format === "xls") {
+    // An encrypted package is one encrypted stream with its size up front: assembled, encrypted, then written. A
+    // `.xls` is written whole too: its globals record the offset of every sheet, so they are finished last.
     await writeBytesToStream(sink, await packageBytes(wb, options));
   } else if (options?.format === "xlsb") {
     // **Streamed part by part**, through the same `writeXlsbPackage` the buffered path uses. This used to
@@ -442,8 +452,9 @@ export function toStream(
 ): XlsxReadable & Readable {
   checkWorkbook(wb);
   checkIoOptions("Workbook.toStream", options, "stream");
-  if (options?.password !== undefined) {
-    // An encrypted package is assembled and encrypted before its first byte can be handed out.
+  if (options?.password !== undefined || options?.format === "xls") {
+    // An encrypted package is assembled and encrypted before its first byte can be handed out, and a `.xls` is
+    // assembled whole, its globals recording every sheet's offset.
     return createXlsxByteStream(
       async sink => writeBytesToStream(sink, await packageBytes(wb, options)),
       options
@@ -494,7 +505,8 @@ export type { WorkbookFormat } from "@excel/core/workbook-format";
 /**
  * Node-only: read a workbook from a file path and return it.
  *
- * The format comes from the extension: `.xlsb` reads the binary format, anything else keeps
+ * The format comes from the extension: `.xlsb` reads the binary format, `.xls` is read whole and
+ * detected by its content (BIFF8, an HTML table, SpreadsheetML, or a renamed XLSX), anything else keeps
  * the XLSX path — which streams the ZIP rather than buffering it, and giving that up to sniff
  * the tail of every file would be a poor trade. An explicit `options.format` overrides.
  */
@@ -537,6 +549,27 @@ async function readFileInto(
 ): Promise<WorkbookData> {
   checkFilePath("Workbook.readFile", filename);
   checkIoOptions("Workbook.readFile", options, "read");
+  if ((options?.format ?? formatFromPath(filename)) === "xls") {
+    // Read whole and detected by content, as Excel does: a `.xls` is BIFF8, an HTML table or SpreadsheetML — or, as
+    // often as not, an XLSX someone renamed. Only an explicit `format` is held to.
+    const { readFile: readFileBytes } = await import("node:fs/promises");
+    let bytes: Uint8Array;
+    try {
+      bytes = await readFileBytes(filename);
+    } catch (error) {
+      throw fileReadError(filename, error);
+    }
+    const opened = await openWorkbookPackage(bytes, workbookDecryption(options, filename));
+    const format = resolveReadFormat(opened, options?.format, options?.zip);
+    const workbook =
+      format === "xls"
+        ? await readXlsInto(wb, opened, filename, options)
+        : format === "xlsb"
+          ? await readXlsbInto(wb, opened, filename, options)
+          : await (await loadXlsxReader()).readXlsxInto(wb, opened, options);
+    workbook.sourceFilePath = filename;
+    return workbook;
+  }
   if ((options?.format ?? formatFromPath(filename)) === "xlsb") {
     const { readFile: readFileBytes } = await import("node:fs/promises");
     let bytes: Uint8Array;
@@ -574,7 +607,8 @@ async function readFileInto(
  * Node-only: write a workbook to a file path.
  *
  * The format comes from the extension unless `options.format` says otherwise, so
- * `writeFile(wb, "report.xlsb")` writes XLSB without a second argument. A file the system will not let us write is
+ * `writeFile(wb, "report.xlsb")` writes XLSB, and `writeFile(wb, "report.xls")` a BIFF8 `.xls`, without a second
+ * argument. A file the system will not let us write is
  * an `ExcelFileError` whose `cause` is the system's error.
  */
 export async function writeFile(
@@ -588,8 +622,8 @@ export async function writeFile(
   // `null` is taken as no options, as the check documents.
   options ??= undefined;
   const format = options?.format ?? formatFromPath(filename);
-  if (format === "xlsb" || options?.password !== undefined) {
-    // XLSB is written whole, and so is an encrypted package of either format.
+  if (format === "xlsb" || format === "xls" || options?.password !== undefined) {
+    // XLSB and XLS are written whole, and so is an encrypted package of either OOXML format.
     const { writeFile: writeFileBytes } = await import("node:fs/promises");
     const bytes = await packageBytes(wb, { ...options, format });
     try {

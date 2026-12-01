@@ -182,8 +182,9 @@ describe("a cell whose format is a code-less built-in, shown in a locale", () =>
     ["en-GB", 5, "£45,001 ", "(£1,235)"],
     ["zh-CN", 7, "¥45,000.75 ", "(¥1,234.50)"],
     ["zh-CN", 27, "2023年3月", "########"],
-    // A negative date under a time format shows the time of its day, as LibreOffice shows it.
-    ["zh-CN", 34, "下午6时00分", "下午12时00分"],
+    // A negative serial is no date Excel can show, under a time format too: it is read as the number it is, and
+    // shown as Excel shows it.
+    ["zh-CN", 34, "下午6时00分", "########"],
     ["zh-TW", 27, "112/3/15", "########"],
     ["zh-TW", 23, "US$45,001 ", "(US$1,235)"],
     ["zh-HK", 28, "15日3月112年", "########"],
@@ -200,9 +201,9 @@ describe("a cell whose format is a code-less built-in, shown in a locale", () =>
     // What Excel and LibreOffice both show in English, one built-in along from the Thai form from 72 on.
     ["en-US", 73, "15-Mar-23", "########"],
     ["en-US", 75, "Mar-23", "########"],
-    ["en-US", 77, "18:00:00", "12:00:00"],
-    ["en-US", 79, "00:00", "00:00"],
-    ["en-US", 81, "00:00.0", "00:00.0"]
+    ["en-US", 77, "18:00:00", "########"],
+    ["en-US", 79, "00:00", "########"],
+    ["en-US", 81, "00:00.0", "########"]
   ];
 
   it("shows as Excel or LibreOffice in that locale shows it", async () => {

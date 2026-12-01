@@ -13,15 +13,11 @@
  * iterative SHA-based hashing with salt.
  */
 
+import { stringToUtf16Le } from "@utils/binary";
 import { s } from "@utils/schema";
 import type { SchemaMatches } from "@utils/schema";
 import { checkHandle, checkString } from "@word/core/argument-checks";
-import {
-  bytesToBase64,
-  base64ToBytes,
-  stringToUtf16LE,
-  randomBytes
-} from "@word/core/internal-utils";
+import { bytesToBase64, base64ToBytes, randomBytes } from "@word/core/internal-utils";
 import { checkSchema, w } from "@word/core/option-schema";
 import { markDerived } from "@word/core/ownership";
 import { HASH_ALGORITHM_NAMES, canonicalHashAlgorithm } from "@word/security/hash-names";
@@ -308,7 +304,7 @@ async function computePasswordHash(
   const algName = algorithm;
   const saltBytes = base64ToBytes(saltBase64);
   // ECMA-376 §14.2.1: password must be encoded as UTF-16LE
-  const passwordBytes = encodeUtf16LE(password);
+  const passwordBytes = stringToUtf16Le(password);
 
   // Initial hash: H0 = Hash(salt + password)
   const initial = new Uint8Array(saltBytes.length + passwordBytes.length);
@@ -340,9 +336,6 @@ async function computePasswordHash(
 
   return bytesToBase64(hash);
 }
-
-/** Alias for UTF-16LE encoding (uses unified implementation). */
-const encodeUtf16LE = stringToUtf16LE;
 
 function generateSalt(): string {
   return bytesToBase64(randomBytes(16));

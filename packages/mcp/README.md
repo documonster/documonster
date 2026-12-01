@@ -228,8 +228,8 @@ server root with an untrusted local account or process while the server runs.
 | `text_write`            | Upload a long text file (Markdown, JSON, CSV) in numbered parts, for content too large for one tool call. See [Long content](#long-content).                                                                             |
 | **Spreadsheets**        |                                                                                                                                                                                                                          |
 | `sheet_read`            | Read a bounded window as a Markdown table with column letters and row numbers. Paginates; reports what it omitted.                                                                                                       |
-| `sheet_write`           | Create an `.xlsx` from a declarative spec. `fromCsv` pulls source data in server-side; `images` places pictures.                                                                                                         |
-| `sheet_edit`            | Patch an existing `.xlsx` — cells, ranges, formulas, rows, styles, sheets, images. Atomic, backed up, `dryRun` available.                                                                                                |
+| `sheet_write`           | Create an `.xlsx`, `.xlsb` or `.xls` from a declarative spec. `fromCsv` pulls source data in server-side; `images` places pictures.                                                                                      |
+| `sheet_edit`            | Patch an existing `.xlsx`/`.xlsb`/`.xls`, kept in its format — cells, ranges, formulas, rows, styles, sheets, images. Atomic, backed up, `dryRun` available.                                                             |
 | `formula_evaluate`      | Evaluate a formula against supplied values using the real engine (~450 functions). Touches no files.                                                                                                                     |
 | **Documents**           |                                                                                                                                                                                                                          |
 | `doc_read`              | Read `.docx` / `.pdf` / `.md` / `.txt` / `.mmd`. Word returns Markdown; PDFs page by page; a Markdown file's mermaid fences are indexed.                                                                                 |
@@ -237,7 +237,7 @@ server root with an untrusted local account or process while the server runs.
 | `doc_edit`              | Find and replace text in a `.docx`, including matches Word split across runs. Formatting preserved.                                                                                                                      |
 | `doc_search`            | Find text, or find text **by its formatting** — "which text is red", "what is highlighted".                                                                                                                              |
 | `doc_paginate`          | Real page count and per-heading page numbers without Word installed; optionally refresh fields and the TOC.                                                                                                              |
-| `doc_convert`           | `docx`→`md`/`html`/`pdf`/`txt`, `md`→`docx`/`pdf`, `xlsx`→`csv`/`pdf`, `csv`→`xlsx`. Lossy conversions state their loss.                                                                                                 |
+| `doc_convert`           | `docx`→`md`/`html`/`pdf`/`txt`, `md`→`docx`/`pdf`, `xlsx`/`xlsb`/`xls`→`csv`/`pdf`/each other, `csv`→`xlsx`/`xlsb`/`xls`. Lossy conversions state their loss.                                                            |
 | `pdf_edit`              | Watermark, page numbers, stamps, a Mermaid diagram drawn as vectors, rotate, delete/keep pages, append another PDF (with its form fields, or `formFields: "drop"` without). Overlays never rewrite the original content. |
 | **Forms and templates** |                                                                                                                                                                                                                          |
 | `template_inspect`      | List a template's placeholders and print the JSON shape needed to fill it.                                                                                                                                               |
@@ -439,7 +439,7 @@ a per-file limit cost the same memory as one enormous one.
 
 Not implemented, and the server tells the model to say so rather than improvise:
 password-protected files, PDF→Word (no faithful conversion exists), OCR, legacy
-binary `.doc`/`.xls`, and pivot tables — the library supports that last one, no
+binary `.doc` (a legacy `.xls` is read and written), and pivot tables — the library supports that last one, no
 tool does yet.
 
 A Word template's `{{%name}}` must sit in **a paragraph of its own** — in the body, a

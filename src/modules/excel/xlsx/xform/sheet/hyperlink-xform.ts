@@ -6,7 +6,14 @@ interface HyperlinkModel {
   address: string;
   rId?: string;
   tooltip?: string;
+  /**
+   * The destination: `#` and a location for a place in the workbook, otherwise the external target (the
+   * relationship's `Target`).
+   */
   target?: string;
+  /** The place inside an external target — `r:id` and `location` together. */
+  location?: string;
+  display?: string;
 }
 
 class HyperlinkXform extends BaseXform {
@@ -21,14 +28,17 @@ class HyperlinkXform extends BaseXform {
       xmlStream.leafNode("hyperlink", {
         ref: model.address,
         tooltip: model.tooltip,
-        location: model.target.slice(1)
+        location: model.target.slice(1),
+        display: model.display
       });
     } else {
-      // External link: use r:id relationship reference
+      // External link: use r:id relationship reference, and the place inside the destination when there is one.
       xmlStream.leafNode("hyperlink", {
         ref: model.address,
         "r:id": model.rId,
-        tooltip: model.tooltip
+        tooltip: model.tooltip,
+        location: model.location,
+        display: model.display
       });
     }
   }
@@ -38,7 +48,8 @@ class HyperlinkXform extends BaseXform {
       this.model = {
         address: node.attributes.ref,
         rId: node.attributes["r:id"],
-        tooltip: node.attributes.tooltip
+        tooltip: node.attributes.tooltip,
+        display: node.attributes.display
       };
 
       // Internal link: location attribute stores the target without "#"
@@ -47,7 +58,12 @@ class HyperlinkXform extends BaseXform {
       // (correct OOXML from Excel or the fixed writer).
       if (node.attributes.location) {
         const loc = node.attributes.location;
-        this.model.target = loc.startsWith("#") ? loc : `#${loc}`;
+        if (this.model.rId) {
+          // With a relationship, the location is a place inside the external target.
+          this.model.location = loc.startsWith("#") ? loc.slice(1) : loc;
+        } else {
+          this.model.target = loc.startsWith("#") ? loc : `#${loc}`;
+        }
       }
       return true;
     }

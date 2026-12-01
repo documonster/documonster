@@ -8,6 +8,7 @@ export {
   delay,
   dateToExcel,
   excelToDate,
+  excelToDateIfInRange,
   parseOoxmlDate,
   decodeOoxmlEscape,
   encodeOoxmlEscape,

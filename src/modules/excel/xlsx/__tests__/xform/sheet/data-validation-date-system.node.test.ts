@@ -16,7 +16,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { boundSerial, SERIAL_1900, SERIAL_1904, WHEN } from "./data-validation-date-system.helpers";
 
-describe.each<WorkbookFormat>(["xlsx", "xlsb"])(
+describe.each<Exclude<WorkbookFormat, "xls">>(["xlsx", "xlsb"])(
   "%s date validation bounds, through the streaming writer",
   format => {
     let dir: string;

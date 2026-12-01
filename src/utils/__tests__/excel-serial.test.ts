@@ -22,6 +22,7 @@ import {
   partsToUtcDate,
   serialHasTime,
   isExcelPhantomDay,
+  isDateSerialInRange,
   serialToParts,
   utcDateToParts
 } from "@utils/excel-serial";
@@ -319,5 +320,25 @@ describe("Excel's calendar arithmetic", () => {
     expect(serialToWeekday(45306.75)).toBe(1); // 2024-01-15 18:00, a Monday
     expect(serialToWeekday(0, true)).toBe(5); // 1904-01-01, a Friday
     expect(serialToWeekday(-1)).toBe(5);
+  });
+});
+
+describe("isDateSerialInRange", () => {
+  it("leaves out the fictitious 1900-02-29, which no Date can hold", () => {
+    expect(isDateSerialInRange(59.99)).toBe(true);
+    expect(isDateSerialInRange(60)).toBe(false);
+    expect(isDateSerialInRange(60.5)).toBe(false);
+    expect(isDateSerialInRange(61)).toBe(true);
+    expect(isDateSerialInRange(60, true)).toBe(true);
+  });
+
+  it("is bounded by 0 and the end of 9999 under each epoch", () => {
+    expect(isDateSerialInRange(0)).toBe(true);
+    expect(isDateSerialInRange(-0.5)).toBe(false);
+    expect(isDateSerialInRange(2958465.99)).toBe(true);
+    expect(isDateSerialInRange(2958466)).toBe(false);
+    expect(isDateSerialInRange(2957003.5, true)).toBe(true);
+    expect(isDateSerialInRange(2957004, true)).toBe(false);
+    expect(isDateSerialInRange(Number.NaN)).toBe(false);
   });
 });

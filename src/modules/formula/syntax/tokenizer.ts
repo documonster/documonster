@@ -240,6 +240,9 @@ function parseCellRef(
   return { col: colPart, row: rowPart, colAbsolute, rowAbsolute };
 }
 
+/** A whole-row range at the start of the text, `3:3` or `$3:$5`, not followed by more of a name or number. */
+const WHOLE_ROW_RANGE_AHEAD = /^\d+:\$?\d+(?![\w.(!])/;
+
 // ============================================================================
 // Structured Reference Bracket Parser
 // ============================================================================
@@ -552,10 +555,20 @@ function tokenizeInto(
   /**
    * True if `ch` can start a reference-producing token: a cell ref, range,
    * sheet-qualified ref (`Sheet!`, `'Sheet'!`), named range, external ref,
-   * or a parenthesised ref expression.
+   * or a parenthesised ref expression — or a whole-row range (`3:3`), the one reference that starts
+   * with a digit, so `A:A 3:3` is an intersection while `A1 3` stays a syntax error.
    */
-  function couldStartRef(ch: string): boolean {
-    return isAlpha(ch) || ch === "$" || ch === "_" || ch === "'" || ch === "[" || ch === "(";
+  function couldStartRef(at: number): boolean {
+    const ch = formula[at];
+    return (
+      isAlpha(ch) ||
+      ch === "$" ||
+      ch === "_" ||
+      ch === "'" ||
+      ch === "[" ||
+      ch === "(" ||
+      (ch >= "0" && ch <= "9" && WHOLE_ROW_RANGE_AHEAD.test(formula.slice(at, at + 24)))
+    );
   }
 
   while (i < len) {
@@ -585,7 +598,7 @@ function tokenizeInto(
       // Emit an intersection token only when the previous token is a ref
       // AND the next character can start another ref. Emits at most one
       // token per whitespace run.
-      if (i < len && lastTokenIsRef() && couldStartRef(formula[i])) {
+      if (i < len && lastTokenIsRef() && couldStartRef(i)) {
         tokens.push({ type: TokenType.Intersect });
       }
       continue;

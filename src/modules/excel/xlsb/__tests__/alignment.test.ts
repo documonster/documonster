@@ -89,6 +89,10 @@ describe("BrtXF alignment against Excel's own bytes", () => {
     expect([...encodeAlignmentAndProtection(undefined, undefined, 0)]).toEqual([
       0, 0, 0x10, 0x10, 0, 0
     ]);
+    // A model that states bottom (or general) explicitly encodes the same bytes, not `top`.
+    expect([
+      ...encodeAlignmentAndProtection({ vertical: "bottom", horizontal: "general" }, undefined, 0)
+    ]).toEqual([0, 0, 0x10, 0x10, 0, 0]);
   });
 
   it("treats locked as the default and reports only its absence", () => {

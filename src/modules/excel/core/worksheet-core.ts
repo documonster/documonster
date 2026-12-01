@@ -30,12 +30,12 @@ import {
   CellTypes,
   cellComment,
   cellCreate,
-  cellGetValue,
   cellReadValue,
   cellSetComment,
   cellSetModel,
   cellSetNumFmt,
   cellSetValue,
+  cellStoredValue,
   cellType,
   setFacet,
   setFacetShared
@@ -45,6 +45,7 @@ import { columnHeaders } from "@excel/core/column";
 import type { DataValidationsData } from "@excel/core/data-validations";
 import { Enums } from "@excel/core/enums";
 import type { FormCheckboxData, LegacyControlModel } from "@excel/core/form-control";
+import type { SheetHyperlink } from "@excel/core/hyperlink";
 import type { WorksheetImage } from "@excel/core/image";
 import type { OpaqueRelationship } from "@excel/core/opaque-part";
 import type { PivotTable } from "@excel/core/pivot-table";
@@ -131,6 +132,15 @@ export interface SheetProtection {
   hashValue?: string;
   saltValue?: string;
   spinCount?: number;
+  /**
+   * The legacy 16-bit password verifier, four hex digits (`"CCB4"`): the XLSX `password` attribute, the BIFF12
+   * `protpwd` field and the BIFF8 `Password` record. `protect` computes it beside the SHA-512 hash (see
+   * `legacyPasswordHash` for the passwords it cannot be computed for), and it is the only form a `.xls` carries — a
+   * sheet whose protection holds only the SHA-512 hash is written to `.xls` without its password, and reported. An
+   * XLSX or XLSB write carries it only when there is no SHA-512 hash, as Excel does: beside the hash, a 15-bit
+   * verifier would let anyone recover a working password by brute force in milliseconds.
+   */
+  legacyPasswordHash?: string;
 }
 
 /**
@@ -254,6 +264,13 @@ export interface WorksheetData {
    * @deprecated Internal state, not part of the API. Removed from the published type in 1.0.
    */
   _retainedHyperlinks?: readonly unknown[];
+  /**
+   * Every link of the sheet, the one place one is kept — a text or formula cell's `{ text, hyperlink }` value is built
+   * from it when the cell is read (see `core/hyperlink.ts`). Absent when there are none. Read and changed through
+   * `core/sheet-hyperlinks.ts` and `setCellLink`.
+   * @internal
+   */
+  _hyperlinks?: readonly SheetHyperlink[];
   /**
    * The styled blanks a `blankCells: "collapse"` read left as rectangles instead of cells — see `core/styled-blanks`.
    *
@@ -1256,8 +1273,10 @@ export function columnSetDefn(c: ColumnData, value: ColumnDefn | undefined): voi
 export function columnSetHeader(c: ColumnData, value: ColumnHeaderValue | undefined): void {
   if (value !== undefined) {
     c.header = value;
-    columnHeaders(c).forEach((cellValue, index) => {
-      cellSetValue(getCell(c.worksheet, index + 1, c.number), cellValue as never);
+    const ws = c.worksheet;
+    const headers = columnHeaders(c);
+    headers.forEach((cellValue, index) => {
+      cellSetValue(getCell(ws, index + 1, c.number), cellValue as never);
     });
   } else {
     c.header = undefined;
@@ -1469,6 +1488,11 @@ export function rowEachCell(
   }
 }
 
+/**
+ * Splice the cells of a row. The cells move with their stored values; the sheet's links are moved by the caller
+ * (`spliceRowHyperlinks`, `rewriteSheetHyperlinks`) before this runs, so an inserted value bringing a link of its own
+ * lands at the cell's final place.
+ */
 export function rowSplice(r: RowData, start: number, count: number, ...inserts: CellValue[]): void {
   const nKeep = start + count;
   const nExpand = inserts.length - count;
@@ -1483,7 +1507,7 @@ export function rowSplice(r: RowData, start: number, count: number, ...inserts: 
       cSrc = r.cells[i - nExpand - 1];
       if (cSrc) {
         cDst = rowGetCell(r, i);
-        cellSetValue(cDst, cSrc._formulaGhostOwner === undefined ? cellGetValue(cSrc) : null);
+        cellSetValue(cDst, cSrc._formulaGhostOwner === undefined ? cellStoredValue(cSrc) : null);
         cDst.style = copyStyle(cSrc.style) ?? {};
         cellSetComment(cDst, cellComment(cSrc));
       } else if (cDst) {
@@ -1504,7 +1528,7 @@ export function rowSplice(r: RowData, start: number, count: number, ...inserts: 
       cSrc = r.cells[i - 1];
       if (cSrc) {
         cDst = rowGetCell(r, i + nExpand);
-        cellSetValue(cDst, cSrc._formulaGhostOwner === undefined ? cellGetValue(cSrc) : null);
+        cellSetValue(cDst, cSrc._formulaGhostOwner === undefined ? cellStoredValue(cSrc) : null);
         cDst.style = copyStyle(cSrc.style) ?? {};
         cellSetComment(cDst, cellComment(cSrc));
       } else {

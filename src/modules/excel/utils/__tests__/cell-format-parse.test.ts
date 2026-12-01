@@ -47,8 +47,11 @@ describe("cell-format-parse", () => {
       expect(parseValueByFormat("dd/mm/yy", "09/07/2026")).toEqual(utcDate(2026, 7, 9));
     });
 
-    it("parses a 2-digit year with 1900/2000 pivot", () => {
+    it("expands a 2-digit year as Excel does: 00–29 to 2000s, 30–99 to 1900s", () => {
       expect(parseValueByFormat("dd/mm/yy", "09/07/26")).toEqual(utcDate(2026, 7, 9));
+      expect(parseValueByFormat("dd/mm/yy", "09/07/29")).toEqual(utcDate(2029, 7, 9));
+      expect(parseValueByFormat("dd/mm/yy", "09/07/30")).toEqual(utcDate(1930, 7, 9));
+      expect(parseValueByFormat("dd/mm/yy", "09/07/45")).toEqual(utcDate(1945, 7, 9));
       expect(parseValueByFormat("dd/mm/yy", "09/07/85")).toEqual(utcDate(1985, 7, 9));
     });
 

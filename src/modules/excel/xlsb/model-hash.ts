@@ -17,6 +17,7 @@
  * *better* answer than the writer can give, because the original carries the parts this library models imperfectly
  * exactly as they were.
  */
+import { DeferredList } from "@excel/utils/deferred-list";
 import { sha256 } from "@utils/crypto";
 
 /**
@@ -59,6 +60,14 @@ const TAG_DATE = 0x09;
 const TAG_BYTES = 0x0a;
 const TAG_OTHER = 0x0b;
 const TAG_CYCLE = 0x0c;
+/**
+ * Closes an object, an array, a map or a set. An array used to be prefixed with its length instead, which a list
+ * produced as it is walked ({@link DeferredList}) cannot state up front; and an object had no end at all, so
+ * `[{}, x]` and `[{ k: x }]` could only be told apart by the array's count.
+ */
+const TAG_END = 0x0d;
+/** Opens a key of an object or a map, so that the end of one cannot be read as the start of a key. */
+const TAG_KEY = 0x0e;
 
 /**
  * A 32-byte digest of `value`, stable across runs and independent of key insertion order.
@@ -127,32 +136,39 @@ export function modelHash(value: unknown): Uint8Array {
       writer.byte(TAG_BYTES);
       writer.uint32(object.length);
       writer.bytes(object);
-    } else if (Array.isArray(object)) {
+    } else if (Array.isArray(object) || object instanceof DeferredList) {
+      // A deferred list hashes as the array of its items, so a model whose rows are produced as they are walked
+      // hashes as the model that holds them.
       writer.byte(TAG_ARRAY);
-      writer.uint32(object.length);
-      for (const item of object) {
+      for (const item of object as Iterable<unknown>) {
         walk(item);
       }
+      writer.byte(TAG_END);
     } else if (object instanceof Map) {
       writer.byte(TAG_OBJECT);
       for (const key of [...object.keys()].map(String).sort()) {
+        writer.byte(TAG_KEY);
         writer.text(encoder, key);
         walk(object.get(key));
       }
+      writer.byte(TAG_END);
     } else if (object instanceof Set) {
       writer.byte(TAG_ARRAY);
       for (const item of [...object].map(String).sort()) {
         writer.text(encoder, item);
       }
+      writer.byte(TAG_END);
     } else {
       writer.byte(TAG_OBJECT);
       for (const key of Object.keys(object).sort()) {
         if (SERIALISATION_ARTIFACTS.has(key)) {
           continue;
         }
+        writer.byte(TAG_KEY);
         writer.text(encoder, key);
         walk((object as Record<string, unknown>)[key]);
       }
+      writer.byte(TAG_END);
     }
     seen.delete(object);
   };

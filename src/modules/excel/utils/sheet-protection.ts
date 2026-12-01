@@ -1,4 +1,5 @@
 import { Encryptor } from "@excel/utils/encryptor";
+import { legacyPasswordHash, parseLegacyPasswordHash } from "@excel/utils/legacy-password";
 import { decodeBase64, isBase64 } from "@utils/base64";
 import { isRecordArgument } from "@utils/object";
 import { base64ToUint8Array, uint8ArrayToBase64 } from "@utils/utils";
@@ -17,6 +18,7 @@ export interface SheetProtectionHash {
   hashValue?: string;
   saltValue?: string;
   spinCount?: number;
+  legacyPasswordHash?: string;
   [key: string]: unknown;
 }
 
@@ -54,6 +56,11 @@ export async function buildSheetProtection<T extends { spinCount?: number }>(
       protection.saltValue,
       protection.spinCount!
     );
+    // The form a `.xls` (and Excel 2003 and earlier) can check the password against.
+    const legacy = legacyPasswordHash(password);
+    if (legacy !== undefined) {
+      protection.legacyPasswordHash = legacy;
+    }
   }
 
   if (options) {
@@ -79,11 +86,22 @@ export async function buildSheetProtection<T extends { spinCount?: number }>(
  */
 export async function verifySheetPassword(
   protection:
-    | Pick<SheetProtectionHash, "hashValue" | "saltValue" | "algorithmName" | "spinCount">
+    | Pick<
+        SheetProtectionHash,
+        "hashValue" | "saltValue" | "algorithmName" | "spinCount" | "legacyPasswordHash"
+      >
     | null
     | undefined,
   password: string
 ): Promise<boolean> {
+  // A sheet read from a `.xls` (or a file Excel 2003 wrote) holds only the legacy verifier. It is checked the way
+  // Excel checks it — which, being 15 bits, also accepts the passwords that collide with the real one.
+  if (!protection?.hashValue && protection?.legacyPasswordHash !== undefined) {
+    // Compared as numbers: a file may store the verifier with fewer than four digits (`1A`) or in lower case, both
+    // of which name the same 16-bit value.
+    const stored = parseLegacyPasswordHash(protection.legacyPasswordHash);
+    return stored !== undefined && parseLegacyPasswordHash(legacyPasswordHash(password)) === stored;
+  }
   if (!protection?.hashValue || !protection.saltValue || !protection.algorithmName) {
     return false;
   }

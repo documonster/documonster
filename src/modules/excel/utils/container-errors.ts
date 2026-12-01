@@ -28,6 +28,7 @@ import {
   ExcelPackageError
 } from "@excel/errors";
 import type { ExcelFileError, ExcelLimit } from "@excel/errors";
+import { isXlsWorkbook } from "@excel/xls/detect";
 
 /** Whether `bytes` start with the compound-file signature. */
 export const isCompoundFile = isCfb;
@@ -61,14 +62,19 @@ export function decryptionOf(
 
 /**
  * The workbook package in `bytes`: an encrypted workbook decrypted with `decryption.password` — an
- * {@link ExcelEncryptedError} without one, an {@link ExcelDecryptionError} with a wrong one — and a legacy `.xls` the
- * {@link compoundFileError} it is. Anything else is returned as it is.
+ * {@link ExcelEncryptedError} without one, an {@link ExcelDecryptionError} with a wrong one — and any other compound
+ * file that is not a `.xls` the {@link compoundFileError} it is. Anything else, a `.xls` included, is returned as it
+ * is: the `.xls` reader decrypts its own records.
  */
 export async function openWorkbookPackage(
   bytes: Uint8Array,
   decryption: WorkbookDecryption
 ): Promise<Uint8Array> {
   if (!isCfb(bytes)) {
+    return bytes;
+  }
+  if (isXlsWorkbook(bytes)) {
+    // A `.xls` is a workbook in its own right, not a container of one: its reader decrypts it, if it must.
     return bytes;
   }
   const source = decryption.source ?? "<input>";
@@ -148,11 +154,19 @@ export function compoundFileError(
   if (hasEncryptedPackageStreams(bytes)) {
     return new ExcelEncryptedError(source);
   }
+  if (isXlsWorkbook(bytes)) {
+    return new ExcelPackageError(
+      source,
+      "legacy-format",
+      `not an ${format} package — a legacy .xls workbook, which this reader does not stream. ` +
+        "Read it whole with Workbook.read, Workbook.readFile or Workbook.readStream, which detect it"
+    );
+  }
   return new ExcelPackageError(
     source,
     "legacy-format",
-    `not an ${format} package — an OLE compound file: a legacy .xls workbook (BIFF) or another Office binary format, ` +
-      "which this library does not read"
+    `not an ${format} package — an OLE compound file holding no Excel workbook (another Office binary format, ` +
+      "such as .doc or .ppt), which this library does not read"
   );
 }
 
@@ -217,6 +231,9 @@ export class CompoundFileSniffer {
       const bytes = concat(this.head, this.headLength);
       this.head = [];
       this.headLength = 0;
+      if (isXlsWorkbook(bytes)) {
+        throw compoundFileError(bytes, this.decryption.source, this.decryption.format);
+      }
       const opened = await openWorkbookPackage(bytes, this.decryption);
       this.leadingBytes = opened.slice(0, 8);
       return [opened];

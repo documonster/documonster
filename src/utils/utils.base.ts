@@ -5,7 +5,15 @@
  */
 
 import { decodeBase64OrThrow, encodeBase64 } from "@utils/base64";
-import { partsToSerial, partsToUtcDate, serialToParts, utcDateToParts } from "@utils/excel-serial";
+import {
+  isDateSerialInRange,
+  partsToSerial,
+  partsToUtcDate,
+  serialToParts,
+  utcDateToParts
+} from "@utils/excel-serial";
+
+export { stringToUtf16Le } from "@utils/binary";
 
 // =============================================================================
 // Base64 utilities (with native Buffer optimization for Node.js)
@@ -60,6 +68,15 @@ export function dateToExcel(d: Date, date1904?: boolean): number {
  */
 export function excelToDate(v: number, date1904?: boolean): Date {
   return partsToUtcDate(serialToParts(v, date1904));
+}
+
+/**
+ * A date-formatted number as a reader returns it: a `Date` when Excel can show the serial as a
+ * date ({@link isDateSerialInRange}), and the number itself otherwise — Excel shows such a cell
+ * as `#####` and keeps its value, so a reader must not turn it into an invalid `Date` or fail.
+ */
+export function excelToDateIfInRange(v: number, date1904?: boolean): number | Date {
+  return isDateSerialInRange(v, date1904) ? excelToDate(v, date1904) : v;
 }
 
 /**
@@ -442,17 +459,4 @@ export function bufferToString(chunk: ArrayBuffer | Uint8Array | string): string
 /** `bytes` as standard, padded base64. */
 export function uint8ArrayToBase64(bytes: Uint8Array): string {
   return encodeBase64(bytes);
-}
-
-/**
- * Convert string to UTF-16LE Uint8Array (used for Excel password hashing)
- */
-export function stringToUtf16Le(str: string): Uint8Array {
-  const bytes = new Uint8Array(str.length * 2);
-  for (let i = 0; i < str.length; i++) {
-    const code = str.charCodeAt(i);
-    bytes[i * 2] = code & 0xff;
-    bytes[i * 2 + 1] = (code >> 8) & 0xff;
-  }
-  return bytes;
 }

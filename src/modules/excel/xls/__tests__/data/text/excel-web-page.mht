@@ -1,0 +1,672 @@
+MIME-Version: 1.0
+X-Document-Type: Workbook
+Content-Type: multipart/related; boundary="----=_NextPart_01DD81A9.B3F7F1D0"
+
+
+
+------=_NextPart_01DD81A9.B3F7F1D0
+Content-Location: file:///C:/D0525983/basic.htm
+Content-Transfer-Encoding: quoted-printable
+Content-Type: text/html
+
+<html xmlns:v=3D"urn:schemas-microsoft-com:vml"
+xmlns:o=3D"urn:schemas-microsoft-com:office:office"
+xmlns:x=3D"urn:schemas-microsoft-com:office:excel"
+xmlns=3D"http://www.w3.org/TR/REC-html40">
+
+<head>
+<meta name=3D"Excel Workbook Frameset">
+<meta http-equiv=3DContent-Type content=3D"text/html; charset=3Dutf-8">
+<meta name=3DProgId content=3DExcel.Sheet>
+<meta name=3DGenerator content=3D"Microsoft Excel 15">
+<link rel=3DFile-List href=3D"basic_filelist.xml">
+<![if !supportTabStrip]>
+<link id=3D"shLink" href=3D"basic_sheet001.htm">
+<link id=3D"shLink" href=3D"basic_sheet002.htm">
+=0A<link id=3D"shLink">=0A=0A<script language=3D"JavaScript">=0A<!--=0A var =
+g_iIEVer=3D0;=0A =0A var c_lTabs=3D2;=0A=0A var c_rgszSh=3Dnew Array(c_lTabs=
+);=0A c_rgszSh[0] =3D "Data";
+ c_rgszSh[1] =3D "Other";
+=0A=0A var c_rgszClr=3Dnew Array(8);=0A c_rgszClr[0]=3D"window";=0A c_rgszCl=
+r[1]=3D"buttonface";=0A c_rgszClr[2]=3D"windowframe";=0A c_rgszClr[3]=3D"win=
+dowtext";=0A c_rgszClr[4]=3D"threedlightshadow";=0A c_rgszClr[5]=3D"threedhi=
+ghlight";=0A c_rgszClr[6]=3D"threeddarkshadow";=0A c_rgszClr[7]=3D"threedsha=
+dow";=0A=0A var g_iShCur;=0A var g_rglTabX=3Dnew Array(c_lTabs);=0A=0Afuncti=
+on fnBuildFrameset()=0A{=0A var szHTML=3D"<frameset rows=3D\"*,18\" border=
+=3D0 width=3D0 frameborder=3Dno framespacing=3D0>"+=0A  "<frame src=3D\""+do=
+cument.all.item("shLink")[0].href+"\" name=3D\"frSheet\" noresize>"+=0A  "<f=
+rameset cols=3D\"54,*\" border=3D0 width=3D0 frameborder=3Dno framespacing=
+=3D0>"+=0A  "<frame src=3D\"\" name=3D\"frScroll\" marginwidth=3D0 marginhei=
+ght=3D0 scrolling=3Dno>"+=0A  "<frame src=3D\"\" name=3D\"frTabs\" marginwid=
+th=3D0 marginheight=3D0 scrolling=3Dno>"+=0A  "</frameset></frameset><plaint=
+ext>";=0A=0Adocument.open("text/html","replace");=0Adocument.write(szHTML);=
+=0Adocument.close();=0A=0A fnBuildTabStrip();=0A}=0A=0Afunction fnBuildTabSt=
+rip()=0A{=0A var szHTML=3D=0A  "<html><head><style>.clScroll {font:8pt Couri=
+er New;color:"+c_rgszClr[2]+";cursor:default;line-height:10pt;}"+=0A  ".clSc=
+roll2 {font:10pt Arial;color:"+c_rgszClr[2]+";cursor:default;line-height:11p=
+t;}</style></head>"+=0A  "<body onclick=3D\"event.returnValue=3Dfalse;\" ond=
+ragstart=3D\"event.returnValue=3Dfalse;\" onselectstart=3D\"event.returnValu=
+e=3Dfalse;\" bgcolor=3D"+c_rgszClr[4]+" topmargin=3D0 leftmargin=3D0><table =
+cellpadding=3D0 cellspacing=3D0 width=3D100%>"+=0A  "<tr><td colspan=3D6 hei=
+ght=3D1 bgcolor=3D"+c_rgszClr[2]+"></td></tr>"+=0A  "<tr><td style=3D\"font:=
+1pt\">&nbsp;<td>"+=0A  "<td valign=3Dtop id=3DtdScroll class=3D\"clScroll\" =
+onclick=3D\"parent.fnFastScrollTabs(0);\" onmouseover=3D\"parent.fnMouseOver=
+Scroll(0);\" onmouseout=3D\"parent.fnMouseOutScroll(0);\"><a>&#171;</a></td>=
+"+=0A  "<td valign=3Dtop id=3DtdScroll class=3D\"clScroll2\" onclick=3D\"par=
+ent.fnScrollTabs(0);\" ondblclick=3D\"parent.fnScrollTabs(0);\" onmouseover=
+=3D\"parent.fnMouseOverScroll(1);\" onmouseout=3D\"parent.fnMouseOutScroll(1=
+);\"><a>&lt</a></td>"+=0A  "<td valign=3Dtop id=3DtdScroll class=3D\"clScrol=
+l2\" onclick=3D\"parent.fnScrollTabs(1);\" ondblclick=3D\"parent.fnScrollTab=
+s(1);\" onmouseover=3D\"parent.fnMouseOverScroll(2);\" onmouseout=3D\"parent=
+.fnMouseOutScroll(2);\"><a>&gt</a></td>"+=0A  "<td valign=3Dtop id=3DtdScrol=
+l class=3D\"clScroll\" onclick=3D\"parent.fnFastScrollTabs(1);\" onmouseover=
+=3D\"parent.fnMouseOverScroll(3);\" onmouseout=3D\"parent.fnMouseOutScroll(3=
+);\"><a>&#187;</a></td>"+=0A  "<td style=3D\"font:1pt\">&nbsp;<td></tr></tab=
+le></body></html>";=0A=0Aframes['frScroll'].document.open("text/html","repla=
+ce");=0Aframes['frScroll'].document.write(szHTML);=0Aframes['frScroll'].docu=
+ment.close();=0A=0A szHTML =3D=0A  "<html><head>"+=0A  "<style>A:link,A:visi=
+ted,A:active {text-decoration:none;"+"color:"+c_rgszClr[3]+";}"+=0A  ".clTab=
+ {cursor:hand;background:"+c_rgszClr[1]+";font:8pt Arial;padding-left:3px;pa=
+dding-right:3px;text-align:center;}"+=0A  ".clBorder {background:"+c_rgszClr=
+[2]+";font:1pt;}"+=0A  "</style></head><body onload=3D\"parent.fnInit();\" o=
+nselectstart=3D\"event.returnValue=3Dfalse;\" ondragstart=3D\"event.returnVa=
+lue=3Dfalse;\" bgcolor=3D"+c_rgszClr[4]+=0A  " topmargin=3D0 leftmargin=3D0>=
+<table id=3DtbTabs cellpadding=3D0 cellspacing=3D0>";=0A=0A var iCellCount=
+=3D(c_lTabs+1)*2;=0A=0A var i;=0A for (i=3D0;i<iCellCount;i+=3D2)=0A  szHTML=
++=3D"<col width=3D1><col>";=0A=0A var iRow;=0A for (iRow=3D0;iRow<6;iRow++) =
+{=0A=0A  szHTML+=3D"<tr>";=0A=0A  if (iRow=3D=3D5)=0A   szHTML+=3D"<td colsp=
+an=3D"+iCellCount+"></td>";=0A  else {=0A   if (iRow=3D=3D0) {=0A    for(i=
+=3D0;i<iCellCount;i++)=0A     szHTML+=3D"<td height=3D1 class=3D\"clBorder\"=
+></td>";=0A   } else if (iRow=3D=3D1) {=0A    for(i=3D0;i<c_lTabs;i++) {=0A =
+    szHTML+=3D"<td height=3D1 nowrap class=3D\"clBorder\">&nbsp;</td>";=0A  =
+   szHTML+=3D=0A      "<td id=3DtdTab height=3D1 nowrap class=3D\"clTab\" on=
+mouseover=3D\"parent.fnMouseOverTab("+i+");\" onmouseout=3D\"parent.fnMouseO=
+utTab("+i+");\">"+=0A      "<a href=3D\""+document.all.item("shLink")[i].hre=
+f+"\" target=3D\"frSheet\" id=3DaTab>&nbsp;"+c_rgszSh[i]+"&nbsp;</a></td>";=
+=0A    }=0A    szHTML+=3D"<td id=3DtdTab height=3D1 nowrap class=3D\"clBorde=
+r\"><a id=3DaTab>&nbsp;</a></td><td width=3D100%></td>";=0A   } else if (iRo=
+w=3D=3D2) {=0A    for (i=3D0;i<c_lTabs;i++)=0A     szHTML+=3D"<td height=3D1=
+></td><td height=3D1 class=3D\"clBorder\"></td>";=0A    szHTML+=3D"<td heigh=
+t=3D1></td><td height=3D1></td>";=0A   } else if (iRow=3D=3D3) {=0A    for (=
+i=3D0;i<iCellCount;i++)=0A     szHTML+=3D"<td height=3D1></td>";=0A   } else=
+ if (iRow=3D=3D4) {=0A    for (i=3D0;i<c_lTabs;i++)=0A     szHTML+=3D"<td he=
+ight=3D1 width=3D1></td><td height=3D1></td>";=0A    szHTML+=3D"<td height=
+=3D1 width=3D1></td><td></td>";=0A   }=0A  }=0A  szHTML+=3D"</tr>";=0A }=0A=
+=0A szHTML+=3D"</table></body></html>";=0A=0Aframes['frTabs'].document.open(=
+"text/html","replace");=0Aframes['frTabs'].document.charset=3Ddocument.chars=
+et;=0Aframes['frTabs'].document. write(szHTML);=0Aframes['frTabs'].document.=
+close();=0A=0A}=0A=0Afunction fnInit()=0A{=0A if (parent.window.g_iIEVer>=
+=3D4) {=0A  if (document.readyState=3D=3D"complete"=0A   && frames['frTabs']=
+.document.readyState=3D=3D"complete")=0A    {=0A     g_rglTabX[0]=3D0;=0A   =
+  var i;=0A     for (i=3D1;i<=3Dc_lTabs;i++)=0A      with (frames['frTabs'].=
+document.all.tbTabs.rows[1].cells[fnTabToCol(i-1)])=0A       g_rglTabX[i]=
+=3DoffsetLeft+offsetWidth-6;=0A    }=0A    else=0A     window.setTimeout("fn=
+Init()",150);=0A   }=0A}=0A=0Afunction fnGetIEVer()=0A{=0A var stzAgent=3Dna=
+vigator.userAgent;=0A var iVer=3DparseInt(navigator.appVersion);=0A if (stzA=
+gent.indexOf("MSIE")!=3D-1 && iVer<4)=0A  g_iIEVer=3D3;=0A else if (stzAgent=
+.indexOf("MSIE 4")!=3D-1)=0A  g_iIEVer=3D4;=0A else=0A  g_iIEVer=3D5;=0A}=
+=0A=0Afunction fnTabToCol(iTab)=0A{=0A return 2*iTab+1;=0A}=0A=0Afunction fn=
+NextTab(fDir)=0A{=0A var iNextTab=3D-1;=0A var i;=0A=0A with (frames['frTabs=
+'].document.body) {=0A  if (fDir=3D=3D0) {=0A   if (scrollLeft>0) {=0A    fo=
+r (i=3D0;i<c_lTabs&&g_rglTabX[i]<scrollLeft;i++);=0A    if (i<c_lTabs)=0A   =
+  iNextTab=3Di-1;=0A   }=0A  } else {=0A   if (g_rglTabX[c_lTabs]+6>offsetWi=
+dth+scrollLeft) {=0A    for (i=3D0;i<c_lTabs&&g_rglTabX[i]<=3DscrollLeft;i++=
+);=0A    if (i<c_lTabs)=0A     iNextTab=3Di;=0A   }=0A  }=0A }=0A return iNe=
+xtTab;=0A}=0A=0Afunction fnScrollTabs(fDir)=0A{=0A var iNextTab=3DfnNextTab(=
+fDir);=0A=0A if (iNextTab>=3D0) {=0A  frames['frTabs'].scroll(g_rglTabX[iNex=
+tTab],0);=0A  return true;=0A } else=0A  return false;=0A}=0A=0Afunction fnF=
+astScrollTabs(fDir)=0A{=0A if (c_lTabs>16)=0A  frames['frTabs'].scroll(g_rgl=
+TabX[fDir?c_lTabs-1:0],0);=0A else=0A  if (fnScrollTabs(fDir)>0) window.setT=
+imeout("fnFastScrollTabs("+fDir+");",5);=0A}=0A=0Afunction fnSetTabProps(iTa=
+b,fActive)=0A{=0A var iCol=3DfnTabToCol(iTab);=0A var i;=0A=0A if (iTab>=3D0=
+) {=0A  with (frames['frTabs'].document.all) {=0A   with (tbTabs) {=0A    fo=
+r (i=3D0;i<=3D4;i++) {=0A     with (rows[i]) {=0A      if (i=3D=3D0)=0A     =
+  cells[iCol].style.background=3Dc_rgszClr[fActive?0:2];=0A      else if (i>=
+0 && i<4) {=0A       if (fActive) {=0A        cells[iCol-1].style.background=
+=3Dc_rgszClr[2];=0A        cells[iCol].style.background=3Dc_rgszClr[0];=0A  =
+      cells[iCol+1].style.background=3Dc_rgszClr[2];=0A       } else {=0A   =
+     if (i=3D=3D1) {=0A         cells[iCol-1].style.background=3Dc_rgszClr[2=
+];=0A         cells[iCol].style.background=3Dc_rgszClr[1];=0A         cells[=
+iCol+1].style.background=3Dc_rgszClr[2];=0A        } else {=0A         cells=
+[iCol-1].style.background=3Dc_rgszClr[4];=0A         cells[iCol].style.backg=
+round=3Dc_rgszClr[(i=3D=3D2)?2:4];=0A         cells[iCol+1].style.background=
+=3Dc_rgszClr[4];=0A        }=0A       }=0A      } else=0A       cells[iCol].=
+style.background=3Dc_rgszClr[fActive?2:4];=0A     }=0A    }=0A   }=0A   with=
+ (aTab[iTab].style) {=0A    cursor=3D(fActive?"default":"hand");=0A    color=
+=3Dc_rgszClr[3];=0A   }=0A  }=0A }=0A}=0A=0Afunction fnMouseOverScroll(iCtl)=
+=0A{=0A frames['frScroll'].document.all.tdScroll[iCtl].style.color=3Dc_rgszC=
+lr[5];=0A}=0A=0Afunction fnMouseOutScroll(iCtl)=0A{=0A frames['frScroll'].do=
+cument.all.tdScroll[iCtl].style.color=3Dc_rgszClr[2];=0A}=0A=0Afunction fnMo=
+useOverTab(iTab)=0A{=0A if (iTab!=3Dg_iShCur) {=0A  var iCol=3DfnTabToCol(iT=
+ab);=0A  with (frames['frTabs'].document.all) {=0A   tdTab[iTab].style.backg=
+round=3Dc_rgszClr[5];=0A  }=0A }=0A}=0A=0Afunction fnMouseOutTab(iTab)=0A{=
+=0A if (iTab>=3D0) {=0A  var elFrom=3Dframes['frTabs'].event.srcElement;=0A =
+ var elTo=3Dframes['frTabs'].event.toElement;=0A=0A  if ((!elTo) ||=0A   (el=
+From.tagName=3D=3DelTo.tagName) ||=0A   (elTo.tagName=3D=3D"A" && elTo.paren=
+tElement!=3DelFrom) ||=0A   (elFrom.tagName=3D=3D"A" && elFrom.parentElement=
+!=3DelTo)) {=0A=0A   if (iTab!=3Dg_iShCur) {=0A    with (frames['frTabs'].do=
+cument.all) {=0A     tdTab[iTab].style.background=3Dc_rgszClr[1];=0A    }=
+=0A   }=0A  }=0A }=0A}=0A=0Afunction fnSetActiveSheet(iSh)=0A{=0A if (iSh!=
+=3Dg_iShCur) {=0A  fnSetTabProps(g_iShCur,false);=0A  fnSetTabProps(iSh,true=
+);=0A  g_iShCur=3DiSh;=0A }=0A}=0A fnGetIEVer();=0A fnBuildFrameset();=0A//-=
+->=0A</script>=0A<![endif]><!--[if gte mso 9]><xml>
+ <x:ExcelWorkbook>
+  <x:ExcelWorksheets>
+   <x:ExcelWorksheet>
+    <x:Name>Data</x:Name>
+    <x:WorksheetSource HRef=3D"basic_sheet001.htm"/>
+   </x:ExcelWorksheet>
+   <x:ExcelWorksheet>
+    <x:Name>Other</x:Name>
+    <x:WorksheetSource HRef=3D"basic_sheet002.htm"/>
+   </x:ExcelWorksheet>
+  </x:ExcelWorksheets>
+  <x:Stylesheet HRef=3D"basic_stylesheet.css"/>
+  <x:WindowHeight>17740</x:WindowHeight>
+  <x:WindowWidth>30240</x:WindowWidth>
+  <x:WindowTopX>32767</x:WindowTopX>
+  <x:WindowTopY>660</x:WindowTopY>
+  <x:ProtectStructure>False</x:ProtectStructure>
+  <x:ProtectWindows>False</x:ProtectWindows>
+ </x:ExcelWorkbook>
+</xml><![endif]-->
+</head>
+
+<frameset rows=3D"*,39" border=3D0 width=3D0 frameborder=3Dno framespacing=
+=3D0>=0A <frame src=3D"basic_sheet001.htm" name=3D"frSheet">=0A <frame src=
+=3D"basic_tabstrip.htm" name=3D"frTabs" marginwidth=3D0 marginheight=3D0>=
+=0A <noframes>=0A  <body>=0A   <p>This page uses frames, but your browser do=
+esn't support them.</p>=0A  </body>=0A </noframes>=0A</frameset>=0A</html>
+
+------=_NextPart_01DD81A9.B3F7F1D0
+Content-Location: file:///C:/D0525983/basic_stylesheet.css
+Content-Transfer-Encoding: quoted-printable
+Content-Type: text/css
+
+tr
+	{mso-height-source:auto;}
+col
+	{mso-width-source:auto;}
+br
+	{mso-data-placement:same-cell;}
+.style0
+	{mso-number-format:General;
+	text-align:general;
+	vertical-align:bottom;
+	white-space:nowrap;
+	mso-rotate:0;
+	mso-background-source:auto;
+	mso-pattern:auto;
+	color:black;
+	font-size:11.0pt;
+	font-weight:400;
+	font-style:normal;
+	text-decoration:none;
+	font-family:Calibri, sans-serif;
+	mso-font-charset:0;
+	border:none;
+	mso-protection:locked visible;
+	mso-style-name:Normal;
+	mso-style-id:0;}
+.font0
+	{color:black;
+	font-size:11.0pt;
+	font-weight:400;
+	font-style:normal;
+	text-decoration:none;
+	font-family:Calibri, sans-serif;
+	mso-font-charset:0;}
+td
+	{mso-style-parent:style0;
+	padding:0px;
+	mso-ignore:padding;
+	color:black;
+	font-size:11.0pt;
+	font-weight:400;
+	font-style:normal;
+	text-decoration:none;
+	font-family:Calibri, sans-serif;
+	mso-font-charset:0;
+	mso-number-format:General;
+	text-align:general;
+	vertical-align:bottom;
+	border:none;
+	mso-background-source:auto;
+	mso-pattern:auto;
+	mso-protection:locked visible;
+	white-space:nowrap;
+	mso-rotate:0;}
+.xl65
+	{mso-style-parent:style0;
+	mso-number-format:"Short Date";}
+.xl66
+	{mso-style-parent:style0;
+	color:red;
+	font-size:14.0pt;
+	font-weight:700;
+	font-style:italic;
+	text-decoration:underline;
+	text-underline-style:single;
+	font-family:Arial, sans-serif;
+	mso-font-charset:0;
+	text-align:center;
+	vertical-align:top;
+	border-top:.5pt solid blue;
+	border-right:.5pt dashed windowtext;
+	border-bottom:2.0pt double windowtext;
+	border-left:1.0pt solid windowtext;
+	background:yellow;
+	mso-pattern:black none;
+	white-space:normal;}
+.xl67
+	{mso-style-parent:style0;
+	text-align:left;
+	mso-rotate:45;
+	padding-left:12px;
+	mso-char-indent-count:2;}
+.xl68
+	{mso-style-parent:style0;
+	mso-number-format:Percent;}
+.xl69
+	{mso-style-parent:style0;
+	mso-number-format:"\#\,\#\#0\.00\\ \0022EUR\0022";}
+.xl70
+	{mso-style-parent:style0;
+	mso-protection:unlocked hidden;}
+.xl71
+	{mso-style-parent:style0;
+	background:blue;
+	mso-pattern:lime diag-cross;
+	white-space:nowrap;
+	mso-text-control:shrinktofit;}
+.xl72
+	{mso-style-parent:style0;
+	mso-number-format:"yyyy\\-mm\\-dd\\ hh\:mm";}
+
+------=_NextPart_01DD81A9.B3F7F1D0
+Content-Location: file:///C:/D0525983/basic_tabstrip.htm
+Content-Transfer-Encoding: quoted-printable
+Content-Type: text/html
+
+<html>
+<head>=0A<meta http-equiv=3DContent-Type content=3D"text/html; charset=3Dutf=
+-8">
+<meta name=3DProgId content=3DExcel.Sheet>
+<meta name=3DGenerator content=3D"Microsoft Excel 15">
+<link id=3DMain-File rel=3DMain-File href=3Dbasic.htm>
+=0A<script language=3D"JavaScript">=0A<!--=0Aif (window.name!=3D"frTabs")=
+=0A window.location.replace(document.all.item("Main-File").href);=0A//-->=
+=0A</script>=0A<style>=0A<!--=0AA {=0A    text-decoration:none;=0A    color:=
+#000000;=0A    font-size:9pt;=0A}=0A-->=0A</style>=0A</head>=0A<body topmarg=
+in=3D0 leftmargin=3D0 bgcolor=3D"#808080">=0A<table border=3D0 cellspacing=
+=3D1>=0A <tr>=0A <td bgcolor=3D"#FFFFFF" nowrap><b><small><small>&nbsp;<a hr=
+ef=3D"basic_sheet001.htm" target=3D"frSheet"><font face=3D"Arial" color=3D"#=
+000000">Data</font></a>&nbsp;</small></small></b></td>=0A <td bgcolor=3D"#FF=
+FFFF" nowrap><b><small><small>&nbsp;<a href=3D"basic_sheet002.htm" target=
+=3D"frSheet"><font face=3D"Arial" color=3D"#000000">Other</font></a>&nbsp;</=
+small></small></b></td>=0A=0A </tr>=0A</table>=0A</body>=0A</html>
+
+------=_NextPart_01DD81A9.B3F7F1D0
+Content-Location: file:///C:/D0525983/basic_sheet001.htm
+Content-Transfer-Encoding: quoted-printable
+Content-Type: text/html
+
+<html xmlns:v=3D"urn:schemas-microsoft-com:vml"
+xmlns:o=3D"urn:schemas-microsoft-com:office:office"
+xmlns:x=3D"urn:schemas-microsoft-com:office:excel"
+xmlns=3D"http://www.w3.org/TR/REC-html40">
+
+<head>
+<meta http-equiv=3DContent-Type content=3D"text/html; charset=3Dutf-8">
+<meta name=3DProgId content=3DExcel.Sheet>
+<meta name=3DGenerator content=3D"Microsoft Excel 15">
+<link id=3DMain-File rel=3DMain-File href=3Dbasic.htm>
+<link rel=3DFile-List href=3D"basic_filelist.xml">
+<!--[if !mso]>
+<style>
+v\:* {behavior:url(#default#VML);}
+o\:* {behavior:url(#default#VML);}
+x\:* {behavior:url(#default#VML);}
+.shape {behavior:url(#default#VML);}
+</style>
+<![endif]-->
+<link rel=3DStylesheet href=3D"basic_stylesheet.css">
+<style>
+<!--span[style*=3D"vglayout"]:not([style*=3D"vglayout2"])[style*=3D"position=
+"][style*=3D"absolute"]{overflow:hidden}
+span[style*=3D"vglayout"]:not([style*=3D"vglayout2"])[style*=3D"position"][s=
+tyle*=3D"absolute"] img{display:block;width:100%;height:auto;margin:0;paddin=
+g:0;border:0;vertical-align:top}
+table
+	{mso-displayed-decimal-separator:"\.";
+	mso-displayed-thousand-separator:"\,";}
+@page
+	{margin:.75in .7in .75in .7in;
+	mso-header-margin:.3in;
+	mso-footer-margin:.3in;}
+-->
+</style>
+<![if !supportTabStrip]><script language=3D"JavaScript">=0A<!--=0Afunction f=
+nUpdateTabs()=0A {=0A  if (parent.window.g_iIEVer>=3D4) {=0A   if (parent.do=
+cument.readyState=3D=3D"complete"=0A    && parent.frames['frTabs'].document.=
+readyState=3D=3D"complete")=0A   parent.fnSetActiveSheet(0);=0A  else=0A   w=
+indow.setTimeout("fnUpdateTabs();",150);=0A }=0A}=0A=0Aif (window.name!=3D"f=
+rSheet")=0A window.location.replace("basic.htm");=0Aelse=0A fnUpdateTabs();=
+=0A//-->=0A</script>=0A<![endif]><![if !supportAnnotations]><style id=3D"dyn=
+Com" type=3D"text/css"><!-- --></style>=0A=0A<script language=3D"JavaScript"=
+><!--=0A=0Afunction msoCommentShow(com_id,anchor_id) {=0A	if(msoBrowserCheck=
+()) {=0A	   c =3D document.all(com_id);=0A	   a =3D document.all(anchor_id);=
+=0A	   if (null !=3D c) {=0A		var cw =3D c.offsetWidth;=0A		var ch =3D c.off=
+setHeight;=0A		var aw =3D a.offsetWidth;=0A		var ah =3D a.offsetHeight;=0A		=
+var x =3D a.offsetLeft;=0A		var y =3D a.offsetTop;=0A		var el =3D a;=0A		whi=
+le (el.tagName !=3D "BODY") {=0A		   el =3D el.offsetParent;=0A		   x =3D x =
++ el.offsetLeft;=0A		   y =3D y + el.offsetTop;=0A		   }		=0A		var bw =3D do=
+cument.body.clientWidth;=0A		var bh =3D document.body.clientHeight;=0A		var =
+bsl =3D document.body.scrollLeft;=0A		var bst =3D document.body.scrollTop;=
+=0A		if (x + cw + ah/2 > bw + bsl && x + aw - ah/2 - cw >=3D bsl ) {=0A		   =
+c.style.left =3D x + aw - ah / 2 - cw; =0A		}=0A		else {=0A		   c.style.left=
+ =3D x + ah/2; =0A		}=0A		if (y + ch + ah/2 > bh + bst && y + ah/2 - ch >=
+=3D bst ) {=0A	 	   c.style.top =3D y + ah/2 - ch;=0A		} =0A		else {=0A		   =
+c.style.top =3D y + ah/2;=0A		}=0A		c.style.visibility =3D "visible";=0A	   =
+}=0A	}=0A}=0A=0Afunction msoCommentHide(com_id) {=0A	if(msoBrowserCheck()) {=
+=0A	  c =3D document.all(com_id)=0A	  if (null !=3D c) {=0A	    c.style.visi=
+bility =3D "hidden";=0A	    c.style.left =3D "-10000";=0A	    c.style.top =
+=3D "-10000";=0A	  }=0A	}=0A}=0A=0Afunction msoBrowserCheck() {=0A ms=3Dnavi=
+gator.appVersion.indexOf("MSIE");=0A vers =3D navigator.appVersion.substring=
+(ms+5, ms+6);=0A ie4 =3D (ms>0) && (parseInt(vers) >=3D4);=0A return ie4=0A}=
+=0A=0Aif (msoBrowserCheck()) {=0Adocument.styleSheets.dynCom.addRule(".msoco=
+mspan1","position:relative");=0Adocument.styleSheets.dynCom.addRule(".msocom=
+span2","position:absolute");=0Adocument.styleSheets.dynCom.addRule(".msocoms=
+pan2","left:-1.5ex");=0Adocument.styleSheets.dynCom.addRule(".msocomspan2","=
+width:2ex");=0Adocument.styleSheets.dynCom.addRule(".msocomspan2","height:0.=
+5em");=0Adocument.styleSheets.dynCom.addRule(".msocomanch","font-size:0.5em"=
+);=0Adocument.styleSheets.dynCom.addRule(".msocomanch","color:red");=0Adocum=
+ent.styleSheets.dynCom.addRule(".msocomhide","display: none");=0Adocument.st=
+yleSheets.dynCom.addRule(".msocomtxt","visibility: hidden");=0Adocument.styl=
+eSheets.dynCom.addRule(".msocomtxt","position: absolute");        =0Adocumen=
+t.styleSheets.dynCom.addRule(".msocomtxt","top:-10000");         =0Adocument=
+.styleSheets.dynCom.addRule(".msocomtxt","left:-10000");         =0Adocument=
+.styleSheets.dynCom.addRule(".msocomtxt","width: 33%");                 =0Ad=
+ocument.styleSheets.dynCom.addRule(".msocomtxt","background: infobackground"=
+);=0Adocument.styleSheets.dynCom.addRule(".msocomtxt","color: infotext");=
+=0Adocument.styleSheets.dynCom.addRule(".msocomtxt","border-top: 1pt solid t=
+hreedlightshadow");=0Adocument.styleSheets.dynCom.addRule(".msocomtxt","bord=
+er-right: 2pt solid threedshadow");=0Adocument.styleSheets.dynCom.addRule(".=
+msocomtxt","border-bottom: 2pt solid threedshadow");=0Adocument.styleSheets.=
+dynCom.addRule(".msocomtxt","border-left: 1pt solid threedlightshadow");=0Ad=
+ocument.styleSheets.dynCom.addRule(".msocomtxt","padding: 3pt 3pt 3pt 3pt");=
+=0Adocument.styleSheets.dynCom.addRule(".msocomtxt","z-index: 100");=0A}=0A=
+=0A// -->=0A</script>=0A<![endif]>
+</head>
+
+<body link=3D"#0563C1" vlink=3D"#954F72">
+
+<table border=3D0 cellpadding=3D0 cellspacing=3D0 width=3D559 style=3D'borde=
+r-collapse:
+ collapse;table-layout:fixed;width:418pt'>
+ <col width=3D160 style=3D'mso-width-source:userset;mso-width-alt:5120;width=
+:120pt'>
+ <col width=3D71 style=3D'width:53pt'>
+ <col width=3D44 style=3D'mso-width-source:userset;mso-width-alt:1408;width:=
+33pt'>
+ <col width=3D0 style=3D'display:none'>
+ <col width=3D71 span=3D4 style=3D'width:53pt'>
+ <tr height=3D20 style=3D'height:15.0pt'>
+  <td height=3D20 width=3D160 style=3D'height:15.0pt;width:120pt'>Text</td>
+  <td align=3Dright width=3D71 style=3D'width:53pt'>42</td>
+  <td align=3Dright width=3D44 style=3D'width:33pt'>3.14</td>
+  <td align=3Dcenter width=3D0>TRUE</td>
+  <td align=3Dcenter width=3D71 style=3D'width:53pt'>#N/A</td>
+  <td class=3Dxl65 align=3Dcenter width=3D71 style=3D'width:53pt'>#########<=
+/td>
+  <td align=3Dright width=3D71 style=3D'width:53pt'>-1.2E+08</td>
+  <td align=3Dright width=3D71 style=3D'width:53pt'>1E+20</td>
+ </tr>
+ <tr height=3D40 style=3D'mso-height-source:userset;height:30.0pt'>
+  <td height=3D40 style=3D'height:30.0pt'>=C3=9Cn=C3=AFc=C3=B6d=C3=A9 =E4=
+=B8=AD=E6=96=87 text</td>
+  <td align=3Dright>84</td>
+  <td align=3Dright>45.1</td>
+  <td>big</td>
+  <td align=3Dright>2</td>
+  <td>x</td>
+  <td align=3Dcenter>TRUE</td>
+  <td align=3Dcenter>#DIV/0!</td>
+ </tr>
+ <tr height=3D20 style=3D'height:15.0pt'>
+  <td height=3D20 align=3Dright style=3D'height:15.0pt'>1</td>
+  <td>3.14 units</td>
+  <td align=3Dcenter>#N/A</td>
+  <td align=3Dright>10</td>
+  <td align=3Dright>4</td>
+  <td align=3Dright>-0.42</td>
+  <td>b</td>
+  <td align=3Dcenter>#NAME?</td>
+ </tr>
+ <tr height=3D0 style=3D'display:none'>
+  <td height=3D0 colspan=3D8 style=3D'mso-ignore:colspan'></td>
+ </tr>
+ <tr height=3D20 style=3D'height:15.0pt'>
+  <td height=3D20 align=3Dright style=3D'height:15.0pt'>5</td>
+  <td align=3Dright>50</td>
+  <td colspan=3D6 style=3D'mso-ignore:colspan'></td>
+ </tr>
+ <tr height=3D20 style=3D'height:15.0pt'>
+  <td height=3D20 align=3Dright style=3D'height:15.0pt'>6</td>
+  <td align=3Dright>60</td>
+  <td colspan=3D6 style=3D'mso-ignore:colspan'></td>
+ </tr>
+ <tr height=3D20 style=3D'height:15.0pt'>
+  <td height=3D20 align=3Dright style=3D'height:15.0pt'>7</td>
+  <td align=3Dright>70</td>
+  <td colspan=3D6 style=3D'mso-ignore:colspan'></td>
+ </tr>
+ <tr height=3D20 style=3D'height:15.0pt'>
+  <td height=3D20 align=3Dright style=3D'height:15.0pt'>8</td>
+  <td align=3Dright>80</td>
+  <td colspan=3D6 style=3D'mso-ignore:colspan'></td>
+ </tr>
+ <tr height=3D20 style=3D'height:15.0pt'>
+  <td height=3D20 align=3Dright style=3D'height:15.0pt'>9</td>
+  <td align=3Dright>90</td>
+  <td colspan=3D6 style=3D'mso-ignore:colspan'></td>
+ </tr>
+ <tr height=3D20 style=3D'height:15.0pt'>
+  <td height=3D20 align=3Dright style=3D'height:15.0pt'>10</td>
+  <td align=3Dright>100</td>
+  <td colspan=3D6 style=3D'mso-ignore:colspan'></td>
+ </tr>
+ <tr height=3D20 style=3D'height:15.0pt'>
+  <td height=3D20 colspan=3D8 style=3D'height:15.0pt;mso-ignore:colspan'></t=
+d>
+ </tr>
+ <tr height=3D51 style=3D'height:38.0pt'>
+  <td height=3D51 class=3Dxl66 width=3D160 style=3D'height:38.0pt;width:120p=
+t'>bold red</td>
+  <td class=3Dxl67>rotated</td>
+  <td class=3Dxl68 align=3Dcenter>#####</td>
+  <td class=3Dxl69 align=3Dcenter>#########</td>
+  <td class=3Dxl70>unlocked</td>
+  <td class=3Dxl71>pattern</td>
+  <td class=3Dxl72 align=3Dcenter>#########</td>
+  <td></td>
+ </tr>
+ <tr height=3D20 style=3D'height:15.0pt'>
+  <td height=3D20 colspan=3D8 style=3D'height:15.0pt;mso-ignore:colspan'></t=
+d>
+ </tr>
+ <tr height=3D20 style=3D'height:15.0pt'>
+  <td colspan=3D3 rowspan=3D2 height=3D40 style=3D'height:30.0pt'>merged</td=
+>
+  <td></td>
+  <td colspan=3D4 style=3D'mso-ignore:colspan'></td>
+ </tr>
+ <tr height=3D20 style=3D'height:15.0pt'>
+  <td height=3D20 style=3D'height:15.0pt'></td>
+  <td colspan=3D4 style=3D'mso-ignore:colspan'></td>
+ </tr>
+ <tr height=3D20 style=3D'height:15.0pt'>
+  <td height=3D20 colspan=3D8 style=3D'height:15.0pt;mso-ignore:colspan'></t=
+d>
+ </tr>
+ <tr height=3D20 style=3D'height:15.0pt'>
+  <td height=3D20 style=3D'height:15.0pt'><a href=3D"https://example.com/"
+  target=3D"_parent"><span style=3D'color:black;text-decoration:none'>link</=
+span></a></td>
+  <td><![if !supportAnnotations]><span class=3Dmsocomspan1><span
+  class=3Dmsocomspan2 id=3D"_anchor_1"
+  onmouseover=3D"msoCommentShow('_com_1','_anchor_1')"
+  onmouseout=3D"msoCommentHide('_com_1')" language=3DJavaScript><a
+  class=3Dmsocomanch href=3D"#_msocom_1" name=3D"_msoanchor_1">[1]</a></span=
+></span><![endif]></td>
+  <td colspan=3D6 style=3D'mso-ignore:colspan'></td>
+ </tr>
+ <![if supportMisalignedColumns]>
+ <tr height=3D0 style=3D'display:none'>
+  <td width=3D160 style=3D'width:120pt'></td>
+  <td width=3D71 style=3D'width:53pt'></td>
+  <td width=3D44 style=3D'width:33pt'></td>
+  <td width=3D0></td>
+  <td width=3D71 style=3D'width:53pt'></td>
+  <td width=3D71 style=3D'width:53pt'></td>
+  <td width=3D71 style=3D'width:53pt'></td>
+  <td width=3D71 style=3D'width:53pt'></td>
+ </tr>
+ <![endif]>
+</table>
+
+<div style=3D'mso-element:comment-list'><![if !supportAnnotations]>
+
+<hr class=3Dmsocomhide align=3Dleft size=3D1 width=3D"33%">
+
+<![endif]>
+
+<div style=3D'mso-element:comment'><![if !supportAnnotations]>
+
+<div id=3D"_com_1" class=3Dmsocomtxt
+onmouseover=3D"msoCommentShow('_com_1','_anchor_1')"
+onmouseout=3D"msoCommentHide('_com_1')" language=3DJavaScript><![endif]>
+
+<div><![if !supportAnnotations]><a class=3Dmsocomhide href=3D"#_msoanchor_1"
+name=3D"_msocom_1">[1]</a><![endif]><!--[if gte mso 9]><xml>
+ <v:shapetype id=3D"_x0000_t202" coordsize=3D"21600,21600" o:spt=3D"202" pat=
+h=3D"m,l,21600r21600,l21600,xe">
+  <v:stroke joinstyle=3D"miter"/>
+  <v:path gradientshapeok=3D"t" o:connecttype=3D"rect"/>
+ </v:shapetype><v:shape id=3D"_x0000_s1025" type=3D"#_x0000_t202" style=3D'p=
+osition:absolute;
+  margin-left:179pt;margin-top:-1pt;width:29pt;height:61pt;z-index:1;
+  visibility:hidden' fillcolor=3D"infoBackground" strokecolor=3D"none [81]"
+  o:insetmode=3D"auto">
+  <v:fill color2=3D"infoBackground"/>
+  <v:shadow color=3D"none [81]" obscured=3D"t"/>
+  <v:path o:connecttype=3D"none"/>
+  <v:textbox style=3D'mso-direction-alt:auto' inset=3D"1.3mm,1.3mm,2.5mm,2.5=
+mm"/>
+  <x:ClientData ObjectType=3D"Note">
+   <x:MoveWithCells/>
+   <x:SizeWithCells/>
+   <x:Anchor>
+    2, 6, 15, 14, 4, 2, 19, 16</x:Anchor>
+   <x:AutoFill>False</x:AutoFill>
+   <x:Row>16</x:Row>
+   <x:Column>1</x:Column>
+   <x:Author>Author</x:Author>
+  </x:ClientData>
+ </v:shape></xml><![endif]--><![if !vml]><span style=3D'mso-ignore:vglayout'=
+><![endif]>
+
+<div v:shape=3D"_x0000_s1025" style=3D'padding:2.0pt 0pt 0pt 2.0pt;text-alig=
+n:left'
+class=3Dshape><font class=3D"font0">A note</font></div>
+
+<![if !vml]></span><![endif]></div>
+
+<![if !supportAnnotations]></div>
+
+<![endif]></div>
+
+</div>
+
+</body>
+
+</html>
+
+------=_NextPart_01DD81A9.B3F7F1D0
+Content-Location: file:///C:/D0525983/basic_sheet002.htm
+Content-Transfer-Encoding: quoted-printable
+Content-Type: text/html
+
+<html xmlns:o=3D"urn:schemas-microsoft-com:office:office"
+xmlns:x=3D"urn:schemas-microsoft-com:office:excel"
+xmlns=3D"http://www.w3.org/TR/REC-html40">
+
+<head>
+<meta http-equiv=3DContent-Type content=3D"text/html; charset=3Dutf-8">
+<meta name=3DProgId content=3DExcel.Sheet>
+<meta name=3DGenerator content=3D"Microsoft Excel 15">
+<link id=3DMain-File rel=3DMain-File href=3Dbasic.htm>
+<link rel=3DFile-List href=3D"basic_filelist.xml">
+<link rel=3DStylesheet href=3D"basic_stylesheet.css">
+<style>
+<!--table
+	{mso-displayed-decimal-separator:"\.";
+	mso-displayed-thousand-separator:"\,";}
+@page
+	{margin:.75in .7in .75in .7in;
+	mso-header-margin:.3in;
+	mso-footer-margin:.3in;}
+-->
+</style>
+<![if !supportTabStrip]><script language=3D"JavaScript">=0A<!--=0Afunction f=
+nUpdateTabs()=0A {=0A  if (parent.window.g_iIEVer>=3D4) {=0A   if (parent.do=
+cument.readyState=3D=3D"complete"=0A    && parent.frames['frTabs'].document.=
+readyState=3D=3D"complete")=0A   parent.fnSetActiveSheet(1);=0A  else=0A   w=
+indow.setTimeout("fnUpdateTabs();",150);=0A }=0A}=0A=0Aif (window.name!=3D"f=
+rSheet")=0A window.location.replace("basic.htm");=0Aelse=0A fnUpdateTabs();=
+=0A//-->=0A</script>=0A<![endif]>
+</head>
+
+<body link=3D"#0563C1" vlink=3D"#954F72">
+
+<table border=3D0 cellpadding=3D0 cellspacing=3D0 width=3D142 style=3D'borde=
+r-collapse:
+ collapse;table-layout:fixed;width:106pt'>
+ <col width=3D71 span=3D2 style=3D'width:53pt'>
+ <tr height=3D20 style=3D'height:15.0pt'>
+  <td height=3D20 align=3Dright width=3D71 style=3D'height:15.0pt;width:53pt=
+'><a
+  name=3DMyRange>1</a></td>
+  <td width=3D71 style=3D'width:53pt'>one</td>
+ </tr>
+ <tr height=3D20 style=3D'height:15.0pt'>
+  <td height=3D20 align=3Dright style=3D'height:15.0pt'><a name=3DLocalName>=
+2</a></td>
+  <td></td>
+ </tr>
+ <![if supportMisalignedColumns]>
+ <tr height=3D0 style=3D'display:none'>
+  <td width=3D71 style=3D'width:53pt'></td>
+  <td width=3D71 style=3D'width:53pt'></td>
+ </tr>
+ <![endif]>
+</table>
+
+</body>
+
+</html>
+
+------=_NextPart_01DD81A9.B3F7F1D0
+Content-Location: file:///C:/D0525983/basic_filelist.xml
+Content-Transfer-Encoding: quoted-printable
+Content-Type: text/xml; charset="utf-8"
+
+<xml xmlns:o=3D"urn:schemas-microsoft-com:office:office">
+ <o:MainFile HRef=3D"basic.htm"/>
+ <o:File HRef=3D"basic_stylesheet.css"/>
+ <o:File HRef=3D"basic_tabstrip.htm"/>
+ <o:File HRef=3D"basic_sheet001.htm"/>
+ <o:File HRef=3D"basic_sheet002.htm"/>
+ <o:File HRef=3D"basic_filelist.xml"/>
+</xml>
+------=_NextPart_01DD81A9.B3F7F1D0--
