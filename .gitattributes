@@ -1,16 +1,32 @@
 # Enforce LF line endings
 * text=auto eol=lf
 
-# Windows batch files require CRLF
-*.{cmd,[cC][mM][dD]} text eol=crlf
-*.{bat,[bB][aA][tT]} text eol=crlf
+# Windows batch files require CRLF. Git attribute patterns have no brace expansion, so each
+# extension needs a line of its own; the bracket classes match any letter case.
+*.[cC][mM][dD] text eol=crlf
+*.[bB][aA][tT] text eol=crlf
 
 # Binary files
-*.{png,jpg,jpeg,gif,ico,svg,woff,woff2,ttf,eot} binary
-*.{xlsx,xls,docx,doc,pdf,zip,gz} binary
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.ico binary
+*.svg binary
+*.woff binary
+*.woff2 binary
+*.ttf binary
+*.eot binary
+*.xlsx binary
+*.xlsb binary
+*.xls binary
+*.docx binary
+*.doc binary
+*.pdf binary
+*.zip binary
+*.gz binary
 
 # Files Excel exported, kept byte for byte (their CRLF line ends are part of what the readers are tested against)
 src/modules/excel/xls/__tests__/data/text/*.mht -text
 src/modules/excel/xls/__tests__/data/text/*.xml -text
 src/modules/excel/xls/__tests__/data/text/*.html -text
-src/modules/excel/xls/__tests__/data/text/*.xls -text
