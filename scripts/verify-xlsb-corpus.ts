@@ -30,7 +30,6 @@ import {
   XlsbFormulaDecodeError
 } from "../src/modules/excel/errors.ts";
 import { Cell, Row, Workbook, Worksheet } from "../src/modules/excel/index.ts";
-import type { XlsbReadDiagnostics } from "../src/modules/excel/xlsb/read/package.ts";
 
 const CORPUS_DIR = "tmp/xlsb-corpus";
 
@@ -224,12 +223,11 @@ function contentFingerprint(handle: Workbook.Handle): readonly string[] {
 /**
  * Differences an edited round trip is *expected* to show, by fixture, with the reason.
  *
- * **One entry, and it earned the shape by being the only thing left after five real defects were fixed** — the fifth
- * being `poi-bug66682`'s user-defined `unknownFunction()`, which used to come back as a future function
- * (`UNKNOWNFUNCTION()`) and now reads and rebuilds as `_xludf.unknownFunction()`, the spelling Excel's XLSX gives a
- * call through an empty defined name. The rebuild
- * check is otherwise exact in both directions, which is what makes an allowance affordable: anything not named here
- * still fails, including any other line of the same fixture.
+ * **Empty, and kept so the next one has a place to be written down with its reason.** It held one entry: `poi-testVarious`'s `COS(NA)`, whose `NA` is a defined name with an empty token stream. A rebuild used to keep
+ * only the cached `#NAME?`; since a name that defines nothing is reported and kept rather than dropped, the formula
+ * that names it is written back as it was read, and the entry went — as the check below requires of an allowance that
+ * stops applying. The rebuild check is otherwise exact in both directions, which is what makes an allowance
+ * affordable: anything not named here fails.
  *
  * `was` is what the file held; `becomes` is what a rebuild produces. Both are spelled out so a change to either side is
  * a failure rather than a silently widened licence.
@@ -239,21 +237,7 @@ const EXPECTED_REBUILD_DIFFERENCES: Readonly<
     string,
     readonly { readonly was: string; readonly becomes: string; readonly why: string }[]
   >
-> = {
-  "poi-testVarious": [
-    {
-      was: '  mySheet1!B14 {"formula":"COS(NA)","result":{"error":"#NAME?"}} =COS(NA)',
-      becomes: '  mySheet1!B14 {"error":"#NAME?"}',
-      why:
-        "`NA` is a defined name whose `BrtName` carries an empty token stream — it defines nothing. The model holds a " +
-        "name as `name → ranges`, so a definition-less one cannot enter it; the read reports it (`NA: defined name " +
-        "with no definition`) and the write reports the formula it therefore cannot re-encode. What the cell *shows* is " +
-        "unchanged: `COS(NA)` evaluates to `#NAME?`, and the cached `#NAME?` now survives as a literal — the fix that " +
-        "made this line say `{error}` instead of the blank it used to leave behind. Preserving the expression would " +
-        "need a model channel for names Excel does not write; both examples in the corpus are POI-authored."
-    }
-  ]
-};
+> = {};
 
 /**
  * What an XLSX conversion is *expected* to refuse, by fixture.
@@ -263,12 +247,39 @@ const EXPECTED_REBUILD_DIFFERENCES: Readonly<
  * parts still travel; only the sheet does not. `poi-bug66682.xlsb`'s external link is a BIFF12 part too, which this
  * library preserves rather than models, so it cannot cross either.
  *
+ * A write also reports again what the *read* dropped, so a workbook that arrived incomplete cannot be saved as if it
+ * were whole. Four fixtures lose something on the way in, each named in `lost` by the read itself:
+ *
+ * - `cal-issue_182`: two names whose 3D references go through an `XTI` whose first sheet is `-1`, which names no sheet
+ *   of the workbook. The reader refuses to retarget them at one that exists.
+ * - `poi-51519`: 49 shared strings carry trailing bytes that are not formatting runs; the text is read, those bytes
+ *   are not.
+ * - `poi-Simple`: its three `BrtBundleSh` records are malformed (`iTabID` 0, four integers where the record has two),
+ *   so the sheets keep their positions under placeholder names.
+ * - `poi-bug66682`: `C8` references a sheet of the external workbook, whose link names no sheets; its cached `#REF!`
+ *   stands and the expression is not invented.
+ *
  * Listed rather than ignored so that a *new* refusal is a failure. `unsupported` defaults to `"error"`, and a gate that
  * blanket-passed `"ignore"` would stop noticing the day a second thing became unwritable.
  */
 const EXPECTED_XLSX_LOSSES: Readonly<Record<string, readonly string[]>> = {
   "cal-any_sheets": ["xl/chartsheets/sheet1.bin: preserved part from the other container"],
-  "poi-bug66682": ["xl/externalLinks/externalLink1.bin: preserved part from the other container"]
+  "cal-issue_182": [
+    "MyDataTypes: defined name whose definition could not be decoded (dropped when read)",
+    "OneRange: defined name whose definition could not be decoded (dropped when read)"
+  ],
+  "poi-51519": [
+    "xl/sharedStrings.bin: unreadable trailing bytes on 49 string(s) (dropped when read)"
+  ],
+  "poi-Simple": [
+    "sheet 1: the workbook's record for it could not be decoded (dropped when read)",
+    "sheet 2: the workbook's record for it could not be decoded (dropped when read)",
+    "sheet 3: the workbook's record for it could not be decoded (dropped when read)"
+  ],
+  "poi-bug66682": [
+    "xl/externalLinks/externalLink1.bin: preserved part from the other container",
+    "test2!C8: formula expression (dropped when read)"
+  ]
 };
 
 /**
@@ -482,12 +493,12 @@ async function main(): Promise<void> {
     });
     const cachedHandle = Workbook.create();
     const cached = await Workbook.readWithDiagnostics(cachedHandle, bytes, { formulas: "cached" });
-    const xlsbOf = (report: typeof preserved): XlsbReadDiagnostics | undefined =>
-      report.xlsb === undefined ? undefined : report.xlsb;
-    const cachedReport = xlsbOf(cached);
-    if (cachedReport !== undefined && cachedReport.undecodedFormulas.length > 0) {
+    // The report carries the XLSB reader's diagnostics itself. Reading them from a nested `xlsb` field, which the
+    // report does not have, made both checks below compare against nothing — they passed only while no fixture had an
+    // undecodable formula.
+    if (cached.undecodedFormulas.length > 0) {
       failures.push(
-        `${key}: formulas:"cached" reported ${cachedReport.undecodedFormulas.length} undecodable expression(s), but it decodes none`
+        `${key}: formulas:"cached" reported ${cached.undecodedFormulas.length} undecodable expression(s), but it decodes none`
       );
     }
     const leftovers: string[] = [];
@@ -505,8 +516,7 @@ async function main(): Promise<void> {
         `${key}: formulas:"cached" left ${leftovers.length} formula(s) in the model (${leftovers.slice(0, 3).join(", ")})`
       );
     }
-    const preservedReport = xlsbOf(preserved);
-    const shouldThrow = (preservedReport?.undecodedFormulas.length ?? 0) > 0;
+    const shouldThrow = preserved.undecodedFormulas.length > 0;
     let threw = false;
     try {
       await Workbook.read(Workbook.create(), bytes, { formulas: "error" });
@@ -518,7 +528,7 @@ async function main(): Promise<void> {
     }
     if (threw !== shouldThrow) {
       failures.push(
-        `${key}: formulas:"error" ${threw ? "threw" : "did not throw"}, but "preserve" reported ${preservedReport?.undecodedFormulas.length ?? 0} undecodable expression(s)`
+        `${key}: formulas:"error" ${threw ? "threw" : "did not throw"}, but "preserve" reported ${preserved.undecodedFormulas.length} undecodable expression(s)`
       );
     }
 
