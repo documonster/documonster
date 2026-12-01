@@ -1991,13 +1991,11 @@ class SaxParser {
       let extra = 0;
       for (;;) {
         if (code < 0x80) {
-          if (
-            !(
-              (code >= 0x20 && code <= 0x7e && code !== LESS && code !== AMP) ||
-              code === TAB ||
-              (code === NL && !this.trackPosition)
-            )
-          ) {
+          if (!(
+            (code >= 0x20 && code <= 0x7e && code !== LESS && code !== AMP) ||
+            code === TAB ||
+            (code === NL && !this.trackPosition)
+          )) {
             break;
           }
         } else if (code < 0x800) {

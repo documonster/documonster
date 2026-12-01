@@ -28,7 +28,7 @@ export class EventEmitter {
   // Brand for Documonster browser stream objects.
   // Use a string key (not a Symbol) so it still works if the bundle ends up
   // containing multiple copies of this module.
-  readonly __documonster_stream: true = true;
+  readonly __documonster_stream = true as const;
 
   private _listeners: Map<string | symbol, ListenerValue> = new Map();
   private _maxListeners: number = EventEmitter.defaultMaxListeners;
