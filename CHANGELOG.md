@@ -1,5 +1,29 @@
 # Changelog
 
+## [0.29.0](https://github.com/documonster/documonster/compare/v0.28.0...v0.29.0) (2026-12-01)
+
+
+### ⚠ BREAKING CHANGES
+
+* **excel:** writeFile(wb, "x.xls") writes BIFF8 (it wrote XLSX bytes). A linked number/date read from XLSX stays a number/date (link via Cell.getHyperlink / Hyperlink.find); setting a value keeps the cell's link; the streaming reader no longer fills cell.text. Writes refuse content dropped when the workbook was read unless unsupported: "ignore". Row.spliceCells refuses to tear a merged range. WorkbookReadReport gains unknownElements. Word's HTML import decodes entities and CSS declarations per the HTML/CSS standards. See MIGRATION.md.
+
+### Features
+
+* **css:** Enhance CSS parsing with improved token handling and declaration parsing ([a918750](https://github.com/documonster/documonster/commit/a918750e1402eb1e2e783189d75921f8158ba68c))
+* **excel:** Read and write legacy .xls (BIFF8, HTML, SpreadsheetML) — closes [#256](https://github.com/documonster/documonster/issues/256) ([5292f42](https://github.com/documonster/documonster/commit/5292f4243a24b3f01fd745fc644116bb104b45ad))
+* **formula:** Support references to deleted sheets with #REF! error handling ([ac11057](https://github.com/documonster/documonster/commit/ac11057f6bd24e470681c47d3f66769779e29d34))
+
+
+### Bug Fixes
+
+* **archive:** Build the WinZip AES keystream in one call; test: stop flaky tests under load ([769c7ac](https://github.com/documonster/documonster/commit/769c7ac753169a3d175f6200737dd822a082c006))
+* **tests:** Update test scripts to ensure compatibility with Node and improve performance measurements ([e11bd3c](https://github.com/documonster/documonster/commit/e11bd3cf39a8641790b6ce7060857ca453b7822b))
+
+
+### Code Refactoring
+
+* **verify-xlsb-corpus:** Clean up unused imports and improve diagnostics handling ([0410568](https://github.com/documonster/documonster/commit/04105683e6fcd561db23dea14834e725fd2b8721))
+
 ## [0.28.0](https://github.com/documonster/documonster/compare/v0.27.0...v0.28.0) (2026-11-25)
 
 
