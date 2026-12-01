@@ -30,6 +30,7 @@ import type {
   MissingNode
 } from "../ast";
 import { parse } from "../parser";
+import { printAst } from "../print";
 import { tokenize } from "../tokenizer";
 
 function compile(formula: string): AstNode {
@@ -345,5 +346,57 @@ describe("parser — names and errors", () => {
     // `SUM()` should work (0-arity), `SUM(1,)` is also accepted with
     // Missing trailing. The truly broken case is a top-level `,`.
     expect(() => compile(",")).toThrow();
+  });
+});
+
+describe("parser — a reference whose sheet cannot be found", () => {
+  it("reads #REF!A1 and its kin as #REF! that keeps the reference", () => {
+    const cases: [string, ErrorNode["missingSheetReference"]][] = [
+      [
+        "#REF!A1",
+        { type: NodeType.CellRef, col: "A", row: "1", colAbsolute: false, rowAbsolute: false }
+      ],
+      [
+        "#ref!$a$1",
+        { type: NodeType.CellRef, col: "A", row: "1", colAbsolute: true, rowAbsolute: true }
+      ],
+      ["#REF!A:B", { type: NodeType.ColRangeRef, startCol: "A", endCol: "B" }],
+      [
+        "#REF!$1:$3",
+        {
+          type: NodeType.RowRangeRef,
+          startRow: 1,
+          endRow: 3,
+          startAbsolute: true,
+          endAbsolute: true
+        }
+      ]
+    ];
+    for (const [formula, reference] of cases) {
+      const ast = compile(formula) as ErrorNode;
+      expect(ast.type, formula).toBe(NodeType.Error);
+      expect(ast.value, formula).toBe("#REF!");
+      expect(ast.missingSheetReference, formula).toEqual(reference);
+    }
+    const range = (compile("#REF!$A$1:$A$6") as ErrorNode).missingSheetReference as RangeRefNode;
+    expect([range.type, range.start.row, range.end.row]).toEqual([NodeType.RangeRef, "1", "6"]);
+  });
+
+  it("is an operand like any reference, and the text prints back", () => {
+    for (const formula of [
+      "SUM(#REF!A1:B2)+1",
+      "#REF!A1:A3 A1:B1",
+      "A1:B1 #REF!A1:A3",
+      "-#REF!A1%"
+    ]) {
+      expect(printAst(compile(formula)), formula).toBe(formula);
+    }
+  });
+
+  it("takes only a whole reference, so a name or a call is still not one", () => {
+    for (const formula of ["#REF!A1B", "#REF!LOG10(1)", "#REF!XFE1", "#REF!A1!B2"]) {
+      expect(() => compile(formula), formula).toThrow();
+    }
+    expect(compile("#REF!")).toEqual({ type: NodeType.Error, value: "#REF!" });
   });
 });

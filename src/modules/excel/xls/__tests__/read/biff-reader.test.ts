@@ -331,8 +331,8 @@ describe("BIFF8 formula tokens", () => {
     ).toBe('_xlfn.CONCAT("a","b")');
   });
 
-  it("reads a reference to a deleted sheet as #REF!", () => {
-    expect(decode([0x3a, 2, 0, 0, 0, 0, 0xc0])).toBe("#REF!");
+  it("reads a reference to a deleted sheet as #REF! with its cell, as Excel shows it", () => {
+    expect(decode([0x3a, 2, 0, 0, 0, 0, 0xc0])).toBe("#REF!A1");
   });
 
   it("re-measures a PtgMemFunc's cce for BIFF12's wider tokens", () => {

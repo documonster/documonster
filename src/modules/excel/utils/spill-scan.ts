@@ -297,7 +297,10 @@ export function scanFormula(text: string): ScanToken[] | undefined {
           next === "_" ||
           next === "'" ||
           next === "[" ||
-          next === "(")
+          next === "(" ||
+          (next === "#" &&
+            text.slice(i, i + 5).toUpperCase() === "#REF!" &&
+            missingSheetReferenceEnd(text, i + 5) !== undefined))
       ) {
         push(ScanKind.Intersect, start, i);
       }
@@ -336,8 +339,10 @@ export function scanFormula(text: string): ScanToken[] | undefined {
       if (end === undefined) {
         return undefined;
       }
-      i = end;
-      push(ScanKind.Other, start, i, value);
+      // `#REF!A1`: a reference whose sheet cannot be found, one token as the tokenizer reads it.
+      const missing = end - i === 5 ? missingSheetReferenceEnd(text, end) : undefined;
+      i = missing ?? end;
+      push(ScanKind.Other, start, i, missing === undefined ? value : reference);
       continue;
     }
 
@@ -581,6 +586,54 @@ export function scanFormula(text: string): ScanToken[] | undefined {
     return undefined;
   }
   return tokens;
+}
+
+/**
+ * The end of the reference written straight after a `#REF!` that ends at `at` — `#REF!A1`, `#REF!$A$1:$B$2`,
+ * `#REF!A:A`, `#REF!1:1` — or `undefined` when no whole reference follows. The tokenizer's `missingSheetReferenceAt`.
+ */
+function missingSheetReferenceEnd(text: string, at: number): number | undefined {
+  const runEnd = (from: number): number => {
+    let j = from;
+    while (isWordPart(text[j])) {
+      j++;
+    }
+    return j;
+  };
+  const first = runEnd(at);
+  if (first === at) {
+    return undefined;
+  }
+  const second = text[first] === ":" ? runEnd(first + 1) : first;
+  for (const end of second > first + 1 ? [second, first] : [first]) {
+    const next = text[end];
+    if (next === "(" || next === "!" || next === "[") {
+      continue;
+    }
+    const word = text.slice(at, end);
+    const colon = word.indexOf(":");
+    if (colon === -1 ? isCellRef(word) : isReferencePair(word, colon)) {
+      return end;
+    }
+  }
+  return undefined;
+}
+
+/** Whether `word` is one range — `A1:B2`, `A:B` or `1:2` — split at `colon`. */
+function isReferencePair(word: string, colon: number): boolean {
+  const left = word.slice(0, colon);
+  const right = word.slice(colon + 1);
+  if (isCellRef(left)) {
+    return isCellRef(right);
+  }
+  if (/^\$?[A-Za-z]{1,3}$/.test(left)) {
+    return columnRangeEnd(word, left, colon) === word.length;
+  }
+  if (/^\$?\d+$/.test(left)) {
+    const row = Number.parseInt(left.replace("$", ""), 10);
+    return row >= 1 && row <= 1048576 && rowRangeEnd(word, `$${row}`, colon) === word.length;
+  }
+  return false;
 }
 
 /** The end of a whole-column range `A:B` whose first column is `word`, ending before `colon`; or `undefined`. */

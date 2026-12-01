@@ -19,13 +19,24 @@ import { FormulaParseError } from "@formula/errors";
 import type {
   AstNode,
   CellRefNode,
+  ColRangeRefNode,
+  ErrorNode,
   RangeRefNode,
+  RowRangeRefNode,
   FunctionCallNode,
   ArrayNode
 } from "@formula/syntax/ast";
 import { NodeType } from "@formula/syntax/ast";
 import { layoutOf, type FormulaLayout } from "@formula/syntax/layout";
-import type { Token, CellRefToken, RangeToken, FunctionToken } from "@formula/syntax/token-types";
+import type {
+  Token,
+  CellRefToken,
+  ColRangeToken,
+  ErrorToken,
+  RangeToken,
+  RowRangeToken,
+  FunctionToken
+} from "@formula/syntax/token-types";
 import { isSpillOperator, SPILL_OPERATOR, TokenType } from "@formula/syntax/token-types";
 import { tokenize, tokenizeWithSpans } from "@formula/syntax/tokenizer";
 import { check, s } from "@utils/schema";
@@ -422,6 +433,13 @@ class Parser {
       if (t.externalReference !== undefined) {
         return { type: NodeType.Error, value: t.value, externalReference: t.externalReference };
       }
+      if (t.missingSheetReference !== undefined) {
+        return {
+          type: NodeType.Error,
+          value: t.value,
+          missingSheetReference: this.referenceFromToken(t.missingSheetReference)
+        };
+      }
       const sheet = this.takeSheetFor(t.value === "#REF!");
       return { type: NodeType.Error, value: t.value, ...(sheet === undefined ? {} : { sheet }) };
     }
@@ -475,17 +493,7 @@ class Parser {
       const endSheet = this.pendingEndSheet;
       this.pendingSheet = undefined;
       this.pendingEndSheet = undefined;
-      const parts = t.value.split(":");
-      const startCol = parts[0].replace(/\$/g, "").toUpperCase();
-      const endCol = parts[1].replace(/\$/g, "").toUpperCase();
-      return {
-        type: NodeType.ColRangeRef,
-        startCol,
-        endCol,
-        ...absoluteMarkers(parts),
-        sheet,
-        endSheet
-      };
+      return { ...columnRangeFromToken(t), sheet, endSheet };
     }
 
     // Whole-row range (e.g. 1:5, $3:$7)
@@ -495,17 +503,7 @@ class Parser {
       const endSheet = this.pendingEndSheet;
       this.pendingSheet = undefined;
       this.pendingEndSheet = undefined;
-      const parts = t.value.split(":");
-      const startRow = parseInt(parts[0].replace(/\$/g, ""), 10);
-      const endRow = parseInt(parts[1].replace(/\$/g, ""), 10);
-      return {
-        type: NodeType.RowRangeRef,
-        startRow,
-        endRow,
-        ...absoluteMarkers(parts),
-        sheet,
-        endSheet
-      };
+      return { ...rowRangeFromToken(t), sheet, endSheet };
     }
 
     // Structured reference (e.g. Table1[Column], [@Column])
@@ -561,6 +559,22 @@ class Parser {
       sheet,
       endSheet
     };
+  }
+
+  /** The node of the reference a `#REF!` qualifies — see `ErrorNode.missingSheetReference`. It names no sheet. */
+  private referenceFromToken(
+    t: NonNullable<ErrorToken["missingSheetReference"]>
+  ): NonNullable<ErrorNode["missingSheetReference"]> {
+    switch (t.type) {
+      case TokenType.CellRef:
+        return this.parseCellRefFromToken(t);
+      case TokenType.Range:
+        return this.parseRangeFromToken(t);
+      case TokenType.ColRange:
+        return columnRangeFromToken(t);
+      case TokenType.RowRange:
+        return rowRangeFromToken(t);
+    }
   }
 
   private parseFunctionCall(): FunctionCallNode {
@@ -650,6 +664,28 @@ function absoluteMarkers(parts: readonly string[]): {
   return {
     ...(parts[0]?.startsWith("$") ? { startAbsolute: true } : {}),
     ...(parts[1]?.startsWith("$") ? { endAbsolute: true } : {})
+  };
+}
+
+/** A whole-column range (`A:B`, `$C:$D`), naming no sheet. */
+function columnRangeFromToken(t: ColRangeToken): ColRangeRefNode {
+  const parts = t.value.split(":");
+  return {
+    type: NodeType.ColRangeRef,
+    startCol: parts[0].replace(/\$/g, "").toUpperCase(),
+    endCol: parts[1].replace(/\$/g, "").toUpperCase(),
+    ...absoluteMarkers(parts)
+  };
+}
+
+/** A whole-row range (`1:5`, `$3:$7`), naming no sheet. */
+function rowRangeFromToken(t: RowRangeToken): RowRangeRefNode {
+  const parts = t.value.split(":");
+  return {
+    type: NodeType.RowRangeRef,
+    startRow: parseInt(parts[0].replace(/\$/g, ""), 10),
+    endRow: parseInt(parts[1].replace(/\$/g, ""), 10),
+    ...absoluteMarkers(parts)
   };
 }
 

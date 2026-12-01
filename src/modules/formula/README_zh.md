@@ -259,3 +259,4 @@ Pratt 解析器 — 从公式文本(自动分词)或 token 流构建类型化 AS
   对每个元素分别计算,和 Excel 一致;哪些参数接受单个值,依据 Excel 的操作数类别。
 - **迭代计算** — 默认关闭;通过 `workbook.calcProperties = { iterate: true, iterateCount: 100, iterateDelta: 0.001 }` 开启
 - **外部引用** — `[book.xlsx]Sheet!A1` 被解析为 `#REF!` 错误节点,并在 `externalReference` 中保留引用文本,`Formula.format` 会原样写回;不读取缓存值
+- **引用已删除的工作表** — `#REF!A1`、`#REF!$A$1:$B$2`(Excel 在被引用的工作表删除后显示的形式)计算为 `#REF!`;错误节点在 `missingSheetReference` 中保留引用,`Formula.format` 会原样写回

@@ -442,4 +442,70 @@ describe("references into another workbook", () => {
     const decoded = decodePtg(token(0x3a, [1, 2], [1, 4], [1, 2]), formulaContext, "t");
     expect("sharedRow" in decoded ? undefined : printAst(decoded)).toBe("[1]More!$B$2");
   });
+
+  it("reads the sheet names from the link part when the workbook part has none, as Excel writes them", () => {
+    const wide = (text: string) => token(0, [text.length, 4]).subarray(1);
+    const utf16 = (text: string) => Uint8Array.from([...text].flatMap(ch => [ch.charCodeAt(0), 0]));
+    const str = (text: string) => new Uint8Array([...wide(text), ...utf16(text)]);
+    const bytes = encodeBiffRecords([
+      { id: requireRecordSpec("BrtSupSelf").id },
+      { id: requireRecordSpec("BrtSupBookSrc").id, payload: str("rId2") },
+      {
+        id: requireRecordSpec("BrtExternSheet").id,
+        payload: Uint8Array.from([
+          ...token(0, [1, 4]).subarray(1),
+          ...token(0, [1, 4], [0, 4], [0, 4]).subarray(1)
+        ])
+      }
+    ]);
+    const { formulaContext } = readWorkbookPart(bytes, "xl/workbook.bin", relId =>
+      relId === "rId2" ? ["ab"] : undefined
+    );
+    const decoded = decodePtg(token(0x3a, [0, 2], [0, 4], [2, 2]), formulaContext, "t");
+    expect("sharedRow" in decoded ? undefined : printAst(decoded)).toBe("[1]ab!$C$1");
+  });
+
+  it("refuses an external writing it cannot express, rather than writing #REF! in its place", () => {
+    expect(() => encodePtg(parse(tokenize("[1]Sheet1!A1+1")), external, "t")).toThrow(
+      /another workbook \[1\]Sheet1!A1/
+    );
+  });
+});
+
+describe("a reference whose sheet cannot be found", () => {
+  // MS-XLSB 2.5.173: an `Xti` of this workbook whose `firstSheet` is -1.
+  const context: PtgContext = {
+    sheetNames: ["Own"],
+    externSheets: [
+      { first: 0, last: 0 },
+      { first: -1, last: -1 }
+    ],
+    supportingLinks: [{ kind: "self" }]
+  };
+  const text = (tokens: Uint8Array): string => {
+    const decoded = decodePtg(tokens, context, "t");
+    if ("sharedRow" in decoded) {
+      throw new Error("decoded as PtgExp");
+    }
+    return printAst(decoded);
+  };
+
+  it("reads as #REF! with the cells it names, as Excel shows it", () => {
+    expect(text(token(0x3a, [1, 2], [0, 4], [0, 2]))).toBe("#REF!$A$1");
+    expect(text(token(0x3b, [1, 2], [0, 4], [5, 4], [0, 2], [0, 2]))).toBe("#REF!$A$1:$A$6");
+  });
+
+  it("writes the same tokens back, through an entry of its own", () => {
+    const externSheets = [{ first: 0, last: 0 }];
+    const writing: PtgContext = { sheetNames: ["Own"], externSheets };
+    const tokens = encodePtg(parse(tokenize("SUM(#REF!$A$1:$A$6)+#REF!B2")), writing, "t");
+    expect(externSheets).toEqual([
+      { first: 0, last: 0 },
+      { first: -1, last: -1 }
+    ]);
+    const decoded = decodePtg(tokens, { ...writing, supportingLinks: [{ kind: "self" }] }, "t");
+    expect("sharedRow" in decoded ? undefined : printAst(decoded)).toBe(
+      "SUM(#REF!$A$1:$A$6)+#REF!B2"
+    );
+  });
 });

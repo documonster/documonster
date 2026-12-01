@@ -9,7 +9,7 @@
 
 import { formulaArgument } from "@formula/arguments";
 import { FormulaParseError } from "@formula/errors";
-import type { Token } from "@formula/syntax/token-types";
+import type { ErrorToken, Token } from "@formula/syntax/token-types";
 import { isSpillOperator, SPILL_OPERATOR, TokenType } from "@formula/syntax/token-types";
 import { check, s } from "@utils/schema";
 
@@ -443,6 +443,51 @@ function readEscapedItem(formula: string, pos: number): { value: string; close: 
  * a blank — two hundred valid formulas silently degraded because of one character. Handling it in
  * the tokeniser rather than at each call site is what stops the next consumer from rediscovering it.
  */
+/**
+ * The reference written straight after a `#REF!` that ends at `start` — `#REF!A1`, `#REF!$A$1:$B$2`, `#REF!A:A`,
+ * `#REF!1:1` — which is how Excel shows a reference whose sheet cannot be found. `undefined` when what follows is not
+ * a whole reference: a name, a function or a sheet that only begins like one (`#REF!A1B`, `#REF!LOG10(`) is not.
+ */
+function missingSheetReferenceAt(
+  formula: string,
+  start: number
+): { token: NonNullable<ErrorToken["missingSheetReference"]>; end: number } | undefined {
+  const runEnd = (from: number): number => {
+    let at = from;
+    while (at < formula.length && (isAlphaNumOrUnderscore(formula[at]!) || formula[at] === "$")) {
+      at++;
+    }
+    return at;
+  };
+  const first = runEnd(start);
+  if (first === start) {
+    return undefined;
+  }
+  const second = formula[first] === ":" ? runEnd(first + 1) : first;
+  for (const end of second > first + 1 ? [second, first] : [first]) {
+    const next = formula[end];
+    if (next === "(" || next === "!" || next === "[") {
+      continue;
+    }
+    let tokens: Token[];
+    try {
+      tokens = tokenizeInto(formula.slice(start, end), undefined);
+    } catch {
+      continue;
+    }
+    const token = tokens.length === 1 ? tokens[0]! : undefined;
+    if (
+      token?.type === TokenType.CellRef ||
+      token?.type === TokenType.Range ||
+      token?.type === TokenType.ColRange ||
+      token?.type === TokenType.RowRange
+    ) {
+      return { token, end };
+    }
+  }
+  return undefined;
+}
+
 export function tokenize(formula: string): Token[] {
   check(s.string(), formula, formulaArgument("Formula.tokenize", "formula"));
   return tokenizeInto(formula, undefined);
@@ -548,6 +593,8 @@ function tokenizeInto(
       last.type === TokenType.StructuredRef ||
       last.type === TokenType.CloseParen ||
       last.type === TokenType.Name ||
+      // `#REF!A1` is still a reference, to a sheet that cannot be found.
+      (last.type === TokenType.Error && last.missingSheetReference !== undefined) ||
       isSpillOperator(last)
     );
   }
@@ -567,7 +614,10 @@ function tokenizeInto(
       ch === "'" ||
       ch === "[" ||
       ch === "(" ||
-      (ch >= "0" && ch <= "9" && WHOLE_ROW_RANGE_AHEAD.test(formula.slice(at, at + 24)))
+      (ch >= "0" && ch <= "9" && WHOLE_ROW_RANGE_AHEAD.test(formula.slice(at, at + 24))) ||
+      (ch === "#" &&
+        formula.slice(at, at + 5).toUpperCase() === "#REF!" &&
+        missingSheetReferenceAt(formula, at + 5) !== undefined)
     );
   }
 
@@ -681,6 +731,17 @@ function tokenizeInto(
       }
       const matched = matchErrorLiteral(formula, i);
       if (matched) {
+        const missing =
+          matched.value === "#REF!" ? missingSheetReferenceAt(formula, matched.end) : undefined;
+        if (missing !== undefined) {
+          tokens.push({
+            type: TokenType.Error,
+            value: matched.value,
+            missingSheetReference: missing.token
+          });
+          i = missing.end;
+          continue;
+        }
         tokens.push({ type: TokenType.Error, value: matched.value });
         i = matched.end;
         continue;

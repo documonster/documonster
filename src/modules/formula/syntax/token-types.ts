@@ -64,6 +64,12 @@ export interface ErrorToken {
    * kept so a formula reformatted from its tokens or tree still names what it named.
    */
   externalReference?: string;
+  /**
+   * The reference of `#REF!A1`, `#REF!$A$1:$B$2`, `#REF!A:A` or `#REF!1:1` — a reference whose sheet cannot be found,
+   * which is what Excel shows once the sheet a reference named is deleted. It evaluates as `#REF!` (`value`); the
+   * reference, written without a sheet, is kept so the text survives.
+   */
+  missingSheetReference?: CellRefToken | RangeToken | ColRangeToken | RowRangeToken;
 }
 
 export interface CellRefToken {

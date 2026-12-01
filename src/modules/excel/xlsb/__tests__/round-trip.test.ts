@@ -613,3 +613,35 @@ describe("the column span in a row header", () => {
     expect(headers.every(payload => spanOf(payload).count === 1)).toBe(true);
   });
 });
+
+describe("shared strings with phonetic data", () => {
+  /** A `BrtSSTItem`: the flags, the text, then whatever the flags say follows. */
+  function item(flags: number, text: string, ...after: number[]): Uint8Array {
+    const chars = [...text].flatMap(ch => [ch.charCodeAt(0) & 0xff, ch.charCodeAt(0) >> 8]);
+    return Uint8Array.of(flags, text.length, 0, 0, 0, ...chars, ...after);
+  }
+  // `phoneticStr` and one `PhRun`, as `poi-51519.xlsb` carries them: the reading トヨタ of 豊田.
+  const phonetic = [
+    3, 0, 0, 0, 0xc8, 0x30, 0xe8, 0x30, 0xbf, 0x30, 2, 0, 0, 0, 0, 0, 0, 0, 1, 0, 2, 0, 1, 0, 1, 0,
+    1, 0, 0x35, 0
+  ];
+
+  it("counts them apart from unreadable bytes, and still reads the runs before them", () => {
+    const read = readSharedStrings(
+      biff([
+        ["BrtBeginSst", new Uint8Array([3, 0, 0, 0, 3, 0, 0, 0])],
+        ["BrtSSTItem", item(0x02, "豊田", ...phonetic)],
+        // `fRichStr` and `fExtStr`: one run from character 1 in font 2, then the phonetic data.
+        ["BrtSSTItem", item(0x03, "豊田", 1, 0, 0, 0, 1, 0, 2, 0, ...phonetic)],
+        // Neither flag, and bytes past the text: not a shape the record declares.
+        ["BrtSSTItem", item(0x00, "ab", 1, 0, 0, 0)],
+        ["BrtEndSst"]
+      ]),
+      "xl/sharedStrings.bin"
+    );
+    expect(read.texts).toEqual(["豊田", "豊田", "ab"]);
+    expect(read.phoneticCount).toBe(2);
+    expect(read.richCount).toBe(1);
+    expect(read.runs.get(1)).toEqual([{ at: 1, font: 2 }]);
+  });
+});

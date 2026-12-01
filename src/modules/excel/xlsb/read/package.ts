@@ -93,6 +93,7 @@ import { formulaText } from "@excel/xlsb/formula/ptg";
 import { readDynamicArrayCellMetadata } from "@excel/xlsb/metadata";
 import { modelHash } from "@excel/xlsb/model-hash";
 import {
+  readExternalLinkSheetNames,
   readSharedStrings,
   readWorkbookPart,
   readWorksheetPart,
@@ -391,7 +392,12 @@ async function readInto(
     bookViews,
     bookProtection,
     pivotCaches
-  } = readWorkbookPart(workbookPart, WORKBOOK_PART);
+  } = readWorkbookPart(workbookPart, WORKBOOK_PART, relId => {
+    // An external workbook's sheet names are in its link part, which the workbook names by relationship.
+    const target = workbookRelationships(entries).get(relId);
+    const linkPart = target === undefined ? undefined : findPart(entries, target.path);
+    return linkPart === undefined ? undefined : readExternalLinkSheetNames(linkPart, target!.path);
+  });
   // Recorded on the workbook so a caller sees what the file said, and so a later write can
   // reproduce the epoch rather than silently normalising every date to 1900.
   workbook.properties = { ...workbook.properties, date1904 };
@@ -491,15 +497,21 @@ async function readInto(
   const sharedStringsPart = findPart(entries, "xl/sharedStrings.bin");
   const readStrings = sharedStringsPart
     ? readSharedStrings(sharedStringsPart, "xl/sharedStrings.bin")
-    : { texts: [], runs: new Map(), richCount: 0 };
+    : { texts: [], runs: new Map(), richCount: 0, phoneticCount: 0 };
   const sharedStrings = readStrings.texts;
   if (readStrings.richCount > 0) {
-    // What is left after the runs are read: an entry whose trailing bytes are not formatting runs — phonetic
-    // data, or a record longer than the shape it declares. The text survives and whatever those bytes meant
-    // does not, which is still worth naming.
+    // An entry whose trailing bytes are neither formatting runs nor phonetic data: a record longer than the shape it
+    // declares. The text survives and whatever those bytes meant does not, which is still worth naming.
     dropFromWorkbook(
       losses,
       `xl/sharedStrings.bin: unreadable trailing bytes on ${readStrings.richCount} string(s)`
+    );
+  }
+  if (readStrings.phoneticCount > 0) {
+    // The reading of a Japanese string (furigana), which the model has no place for; the text and its runs are read.
+    dropFromWorkbook(
+      losses,
+      `xl/sharedStrings.bin: phonetic readings of ${readStrings.phoneticCount} string(s)`
     );
   }
 

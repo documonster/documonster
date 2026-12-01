@@ -62,6 +62,13 @@ export interface ErrorNode {
    * named are deleted. The value is still the error; the sheet is kept so the text survives.
    */
   sheet?: string;
+  /**
+   * The reference of `#REF!A1`, `#REF!$A$1:$B$2`, `#REF!A:A` or `#REF!1:1`: a reference whose sheet cannot be found,
+   * which is what Excel shows once the sheet a reference named is deleted. It evaluates as `value` (`#REF!`); the
+   * reference, which names no sheet, is kept so `Formula.format` writes the text back and a file format that stores
+   * the coordinates (XLSB and XLS do) can store them again.
+   */
+  missingSheetReference?: CellRefNode | RangeRefNode | ColRangeRefNode | RowRangeRefNode;
 }
 
 export interface CellRefNode {

@@ -330,3 +330,7 @@ From `documonster/excel/formula`: `FormulaFunction`, `FormulaValue`, and the
 - **External references** — `[book.xlsx]Sheet!A1` is parsed as an `#REF!`
   error node that keeps the reference text in `externalReference`, so
   `Formula.format` writes it back unchanged; cached values are not followed.
+- **References to a deleted sheet** — `#REF!A1`, `#REF!$A$1:$B$2`, what Excel
+  shows once a referenced sheet is gone, evaluate as `#REF!`; the error node
+  keeps the reference in `missingSheetReference`, so `Formula.format` writes it
+  back unchanged.

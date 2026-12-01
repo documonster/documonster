@@ -426,12 +426,11 @@ export function transcodeBiff8Rgce(
         need(6);
         const ixti = u16(at);
         const corner = cell(u16(at + 2), u16(at + 4), "position");
+        requireEntry(ixti);
         push(
-          deletedSheet(ixti)
-            ? concatUint8Arrays([Uint8Array.of(raw + 2), rgce.slice(at, at + 2), new Uint8Array(6)])
-            : ownSheet(ixti)
-              ? concatUint8Arrays([Uint8Array.of(raw - 0x16), corner])
-              : concatUint8Arrays([Uint8Array.of(raw), rgce.slice(at, at + 2), corner])
+          ownSheet(ixti)
+            ? concatUint8Arrays([Uint8Array.of(raw - 0x16), corner])
+            : concatUint8Arrays([Uint8Array.of(raw), rgce.slice(at, at + 2), corner])
         );
         at += 6;
         break;
@@ -441,16 +440,11 @@ export function transcodeBiff8Rgce(
         need(10);
         const ixti = u16(at);
         const span = area(at + 2, "position");
+        requireEntry(ixti);
         push(
-          deletedSheet(ixti)
-            ? concatUint8Arrays([
-                Uint8Array.of(raw + 2),
-                rgce.slice(at, at + 2),
-                new Uint8Array(12)
-              ])
-            : ownSheet(ixti)
-              ? concatUint8Arrays([Uint8Array.of(raw - 0x16), span])
-              : concatUint8Arrays([Uint8Array.of(raw), rgce.slice(at, at + 2), span])
+          ownSheet(ixti)
+            ? concatUint8Arrays([Uint8Array.of(raw - 0x16), span])
+            : concatUint8Arrays([Uint8Array.of(raw), rgce.slice(at, at + 2), span])
         );
         at += 10;
         break;
@@ -529,16 +523,14 @@ export function transcodeBiff8Rgce(
     });
   }
 
-  /** Whether a 3D token's `ixti` names a sheet of this workbook that no longer exists: BIFF12 spells it `PtgRefErr3d`. */
-  function deletedSheet(ixti: number): boolean {
-    const xti = context.externSheets[ixti];
-    if (xti === undefined) {
+  /**
+   * A 3D token's `ixti` must name an `ExternSheet` entry. One whose sheet was deleted (0xFFFF) is kept as it is: the
+   * BIFF12 decoder reads it as `#REF!A1`, the reference Excel shows, with the coordinates the token still holds.
+   */
+  function requireEntry(ixti: number): void {
+    if (context.externSheets[ixti] === undefined) {
       throw new XlsParseError(where, `ExternSheet entry ${ixti} does not exist`);
     }
-    return (
-      context.supBooks[xti.supBook]?.kind === "self" &&
-      (xti.firstSheet === 0xffff || xti.lastSheet === 0xffff)
-    );
   }
 
   /**

@@ -51,6 +51,8 @@ interface Probes {
   readonly comments?: number;
   /** How many cells carry a hyperlink. */
   readonly hyperlinks?: number;
+  /** Defined names that must hold exactly this definition, by name. */
+  readonly names?: Readonly<Record<string, string>>;
   /** The package must be refused, with a message matching this. */
   readonly rejected?: RegExp;
 }
@@ -77,7 +79,14 @@ const PROBES: Readonly<Record<string, Probes>> = {
     // id — and the probe asserts the *prefixed* spelling with the author's space (`PtgAttrSpace`), because that is
     // the text Excel's XLSX holds for the same cell. The unprefixed `CONCAT(…)` this used to assert is a
     // user-defined function to Excel: written to XLSX it opened as `#NAME?`.
-    formulas: { "formula_vals!A2": '_xlfn.CONCAT("A", "b")', "formula_vals!A3": "ISERROR(1)" }
+    formulas: { "formula_vals!A2": '_xlfn.CONCAT("A", "b")', "formula_vals!A3": "ISERROR(1)" },
+    // References through an `Xti` whose sheet is -1 — one Excel cannot find (MS-XLSB 2.5.173). Excel shows them as
+    // `#REF!` with the cells still named, and XLSB stores those cells; they used to be dropped as undecodable.
+    names: {
+      MyBrokenRange: "#REF!",
+      MyDataTypes: "#REF!$A$1:$A$6",
+      OneRange: "#REF!$A$1"
+    }
   },
   "poi-comments": { comments: 4 },
   "poi-hyperlink": { hyperlinks: 1 },
@@ -116,6 +125,15 @@ function checkProbes(handle: Workbook.Handle, probes: Probes, label: string): st
     const actual = model.properties?.date1904 === true;
     if (actual !== probes.date1904) {
       failures.push(`${label}: date1904 ${actual} ≠ ${probes.date1904}`);
+    }
+  }
+  for (const [name, expected] of Object.entries(probes.names ?? {})) {
+    const actual = (model.definedNames ?? []).find(entry => entry.name === name);
+    const text = actual?.rawText ?? actual?.ranges.join(",");
+    if (text !== expected) {
+      failures.push(
+        `${label}: name ${name} = ${JSON.stringify(text)} ≠ ${JSON.stringify(expected)}`
+      );
     }
   }
   const sheetByName = new Map(
@@ -223,11 +241,9 @@ function contentFingerprint(handle: Workbook.Handle): readonly string[] {
 /**
  * Differences an edited round trip is *expected* to show, by fixture, with the reason.
  *
- * **Empty, and kept so the next one has a place to be written down with its reason.** It held one entry: `poi-testVarious`'s `COS(NA)`, whose `NA` is a defined name with an empty token stream. A rebuild used to keep
- * only the cached `#NAME?`; since a name that defines nothing is reported and kept rather than dropped, the formula
- * that names it is written back as it was read, and the entry went — as the check below requires of an allowance that
- * stops applying. The rebuild check is otherwise exact in both directions, which is what makes an allowance
- * affordable: anything not named here fails.
+ * The rebuild check is otherwise exact in both directions, which is what makes an allowance affordable: anything not
+ * named here fails, and an allowance that stops applying fails too. (`poi-testVarious`'s `COS(NA)` was the last one to
+ * go that way: a name that defines nothing is now kept, so the formula naming it is written back as it was read.)
  *
  * `was` is what the file held; `becomes` is what a rebuild produces. Both are spelled out so a change to either side is
  * a failure rather than a silently widened licence.
@@ -237,7 +253,18 @@ const EXPECTED_REBUILD_DIFFERENCES: Readonly<
     string,
     readonly { readonly was: string; readonly becomes: string; readonly why: string }[]
   >
-> = {};
+> = {
+  "poi-bug66682": [
+    {
+      was: '  test2!C8 {"formula":"[1]ab!C1","result":{"error":"#REF!"}} =[1]ab!C1',
+      becomes: '  test2!C8 {"error":"#REF!"}',
+      why:
+        "A reference into an external workbook. The reader resolves it through the link part's `BrtSupTabs`, but the " +
+        "XLSB writer writes no supporting link for another workbook (`BrtSupBookSrc`), so it reports the formula and " +
+        "keeps the cached `#REF!` rather than writing the `#REF!` in place of the reference."
+    }
+  ]
+};
 
 /**
  * What an XLSX conversion is *expected* to refuse, by fixture.
@@ -248,38 +275,25 @@ const EXPECTED_REBUILD_DIFFERENCES: Readonly<
  * library preserves rather than models, so it cannot cross either.
  *
  * A write also reports again what the *read* dropped, so a workbook that arrived incomplete cannot be saved as if it
- * were whole. Four fixtures lose something on the way in, each named in `lost` by the read itself:
+ * were whole. Two fixtures lose something on the way in, each named in `lost` by the read itself:
  *
- * - `cal-issue_182`: two names whose 3D references go through an `XTI` whose first sheet is `-1`, which names no sheet
- *   of the workbook. The reader refuses to retarget them at one that exists.
- * - `poi-51519`: 49 shared strings carry trailing bytes that are not formatting runs; the text is read, those bytes
- *   are not.
+ * - `poi-51519`: 49 Japanese shared strings carry their phonetic readings (furigana), which the model has no place
+ *   for; the text and its formatting are read.
  * - `poi-Simple`: its three `BrtBundleSh` records are malformed (`iTabID` 0, four integers where the record has two),
  *   so the sheets keep their positions under placeholder names.
- * - `poi-bug66682`: `C8` references a sheet of the external workbook, whose link names no sheets; its cached `#REF!`
- *   stands and the expression is not invented.
  *
  * Listed rather than ignored so that a *new* refusal is a failure. `unsupported` defaults to `"error"`, and a gate that
  * blanket-passed `"ignore"` would stop noticing the day a second thing became unwritable.
  */
 const EXPECTED_XLSX_LOSSES: Readonly<Record<string, readonly string[]>> = {
   "cal-any_sheets": ["xl/chartsheets/sheet1.bin: preserved part from the other container"],
-  "cal-issue_182": [
-    "MyDataTypes: defined name whose definition could not be decoded (dropped when read)",
-    "OneRange: defined name whose definition could not be decoded (dropped when read)"
-  ],
-  "poi-51519": [
-    "xl/sharedStrings.bin: unreadable trailing bytes on 49 string(s) (dropped when read)"
-  ],
+  "poi-51519": ["xl/sharedStrings.bin: phonetic readings of 49 string(s) (dropped when read)"],
   "poi-Simple": [
     "sheet 1: the workbook's record for it could not be decoded (dropped when read)",
     "sheet 2: the workbook's record for it could not be decoded (dropped when read)",
     "sheet 3: the workbook's record for it could not be decoded (dropped when read)"
   ],
-  "poi-bug66682": [
-    "xl/externalLinks/externalLink1.bin: preserved part from the other container",
-    "test2!C8: formula expression (dropped when read)"
-  ]
+  "poi-bug66682": ["xl/externalLinks/externalLink1.bin: preserved part from the other container"]
 };
 
 /**

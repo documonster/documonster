@@ -353,16 +353,17 @@ export interface ReadHyperlink {
 export interface ReadSharedStrings {
   readonly texts: string[];
   readonly runs: ReadonlyMap<number, readonly { readonly at: number; readonly font: number }[]>;
+  /** Entries whose bytes past their text are neither formatting runs nor phonetic data. */
   readonly richCount: number;
+  /** Entries that carry phonetic data (`fExtStr`) — the reading of a Japanese string — which the model does not hold. */
+  readonly phoneticCount: number;
 }
 
 /**
  * Read `xl/sharedStrings.bin` into the string table a worksheet indexes into.
  *
- * @returns The texts, the formatting runs of any that carried them, and how many entries had bytes past
- *          their text that could not be read as runs. The runs used to be dropped with only a count to say
- *          so — a workbook of styled text read back as plain text. The count remains for what is genuinely
- *          unread: phonetic data, and any record longer than the shape it declares.
+ * @returns The texts, the formatting runs of any that carried them, how many entries carry phonetic data, and how many
+ *          had bytes past their text that could not be read at all — a record longer than the shape it declares.
  */
 export function readSharedStrings(bytes: Uint8Array, part: string): ReadSharedStrings {
   const reader = createSharedStringsReader(part);
@@ -383,6 +384,7 @@ export function createSharedStringsReader(part: string): {
   const texts: string[] = [];
   const runs = new Map<number, readonly { at: number; font: number }[]>();
   let richCount = 0;
+  let phoneticCount = 0;
   return {
     add(record) {
       if (recordSpec(record.id)?.name !== "BrtSSTItem") {
@@ -395,30 +397,37 @@ export function createSharedStringsReader(part: string): {
       if (decoded === undefined || decoded.trailingBytes === 0) {
         return;
       }
-      // **The runs are read now, not counted** — but only when the record says it has them.
-      //
-      // `RichStr` (MS-XLSB 2.5.122) puts `fRichStr` in bit 0 of the first byte, and only then does a
-      // four-byte count and that many `StrRun`s follow — each an `ich` character offset and an `ifnt` index
-      // into the styles part's font collection. Verified against `poi-sample.xlsb`, whose entries end
-      // `01 00 00 00 07 00 03 00`: one run, from character 7, in font 3.
-      //
-      // Dispatching on the flag rather than on the presence of trailing bytes matters. Bit 1 is `fExtStr`,
-      // phonetic data, which nothing here models; and a record with *neither* flag and bytes past its text is
-      // simply longer than the shape it declares. Both are counted as unread. Trying to read runs from either
-      // would invent formatting out of whatever those bytes happen to be.
-      if ((record.payload[0]! & 0x01) === 0) {
+      // **Dispatched on the flags, not on the presence of trailing bytes.** `RichStr` (MS-XLSB 2.5.122) puts
+      // `fRichStr` in bit 0 of the first byte and `fExtStr` in bit 1: the formatting runs come first — a four-byte
+      // count and that many `StrRun`s, each an `ich` character offset and an `ifnt` font index (`poi-sample.xlsb`'s
+      // entries end `01 00 00 00 07 00 03 00`: one run, from character 7, in font 3) — and the phonetic string and
+      // its runs after them. A record with neither flag and bytes past its text is longer than the shape it declares;
+      // reading runs from it would invent formatting out of whatever those bytes happen to be.
+      const flags = record.payload[0]!;
+      const rich = (flags & 0x01) !== 0;
+      const phonetic = (flags & 0x02) !== 0;
+      if (!rich && !phonetic) {
         richCount++;
         return;
       }
-      const parsed = readStringRuns(record.payload, record.payload.length - decoded.trailingBytes);
-      if (parsed === undefined) {
-        richCount++;
-        return;
+      if (rich) {
+        const parsed = readStringRuns(
+          record.payload,
+          record.payload.length - decoded.trailingBytes,
+          phonetic
+        );
+        if (parsed === undefined) {
+          richCount++;
+          return;
+        }
+        runs.set(index, parsed);
       }
-      runs.set(index, parsed);
+      if (phonetic) {
+        phoneticCount++;
+      }
     },
     finish() {
-      return { texts, runs, richCount };
+      return { texts, runs, richCount, phoneticCount };
     }
   };
 }
@@ -527,12 +536,48 @@ export interface ReadDefinedName {
 }
 
 /** Read `xl/workbook.bin`. */
-export function readWorkbookPart(bytes: Uint8Array, part: string): ReadWorkbook {
-  const reader = createWorkbookPartReader(part);
+export function readWorkbookPart(
+  bytes: Uint8Array,
+  part: string,
+  externalSheetNames?: ExternalSheetNames
+): ReadWorkbook {
+  const reader = createWorkbookPartReader(part, externalSheetNames);
   for (const record of iterateInterpretableRecords(bytes, part)) {
     reader.add(record);
   }
   return runSteps(reader.finish());
+}
+
+/**
+ * The sheet names of the external workbook whose link part the workbook's relationship `relId` names, or `undefined`
+ * when there is no such part. A `BrtSupBookSrc` is only the link; a reference into that workbook resolves its sheet
+ * through these names, which live in the link part's `BrtSupTabs`.
+ */
+export type ExternalSheetNames = (relId: string) => readonly string[] | undefined;
+
+/** The sheet names an external link part's `BrtSupTabs` lists, or `undefined` when it has none. */
+export function readExternalLinkSheetNames(bytes: Uint8Array, part: string): string[] | undefined {
+  for (const record of iterateInterpretableRecords(bytes, part)) {
+    if (recordSpec(record.id)?.name === "BrtSupTabs") {
+      return readSupTabs(record.payload, part);
+    }
+  }
+  return undefined;
+}
+
+/** `BrtSupTabs` (MS-XLSB 2.4.825): `cTab`, then that many `XLWideString`s, which `BrtExternSheet` entries index. */
+function readSupTabs(payload: Uint8Array, part: string): string[] {
+  const names: string[] = [];
+  try {
+    const reader = new XlsbReader(payload, 0, part);
+    const count = reader.readUint32();
+    for (let index = 0; index < count && reader.remaining > 0; index++) {
+      names.push(readWideString(reader, part));
+    }
+  } catch {
+    // A damaged list leaves the names read so far; a reference past them fails by name.
+  }
+  return names;
 }
 
 /** How many defined names {@link createWorkbookPartReader}'s `finish` decodes in one step. */
@@ -546,7 +591,10 @@ const NAME_STEP = 256;
  * `finish` is steps of {@link NAME_STEP} defined names: their formulas are decoded only once the whole part is in,
  * as a name's definition may use a later name, and a workbook can define tens of thousands.
  */
-export function createWorkbookPartReader(part: string): {
+export function createWorkbookPartReader(
+  part: string,
+  externalSheetNames?: ExternalSheetNames
+): {
   add(record: Pick<BiffRecord, "id" | "payload">): void;
   finish(): Steps<ReadWorkbook>;
 } {
@@ -622,29 +670,27 @@ export function createWorkbookPartReader(part: string): {
       case "BrtSupAddin":
         supportingLinks.push({ kind: "addin", names: [] });
         return;
-      case "BrtSupBookSrc":
+      case "BrtSupBookSrc": {
+        // The record names the external link part by `RelID`; that part's `BrtSupTabs` holds the sheet names.
+        let relId: string | undefined;
+        try {
+          relId = readWideString(new XlsbReader(record.payload, 0, part), part);
+        } catch {
+          // No id, so no part to read the names from; a reference into the workbook fails by name.
+        }
         supportingLinks.push({
           kind: "external",
           // `[n]` in a formula is the link's position among the external workbooks, as XLSX's
           // `externalReference` order has it — self and add-in links are not counted.
           ordinal: supportingLinks.filter(link => link.kind === "external").length + 1,
-          sheetNames: []
+          sheetNames: [...((relId === undefined ? undefined : externalSheetNames?.(relId)) ?? [])]
         });
         return;
+      }
       case "BrtSupTabs": {
-        // The external workbook's sheet names (MS-XLSB 2.4.783: `cTab`, then that many `XLWideString`s), which its
-        // `BrtExternSheet` entries index.
         const link = supportingLinks[supportingLinks.length - 1];
         if (link?.kind === "external") {
-          try {
-            const reader = new XlsbReader(record.payload, 0, part);
-            const count = reader.readUint32();
-            for (let index = 0; index < count && reader.remaining > 0; index++) {
-              (link.sheetNames as string[]).push(readWideString(reader, part));
-            }
-          } catch {
-            // A damaged list leaves the names read so far; a reference past them fails by name.
-          }
+          (link.sheetNames as string[]).splice(0, Infinity, ...readSupTabs(record.payload, part));
         }
         return;
       }
@@ -1716,16 +1762,18 @@ function readSharedFormula(
  */
 function readStringRuns(
   payload: Uint8Array,
-  at: number
+  at: number,
+  phoneticFollows: boolean
 ): readonly { readonly at: number; readonly font: number }[] | undefined {
   if (at + 4 > payload.length) {
     return undefined;
   }
   const view = new DataView(payload.buffer, payload.byteOffset, payload.byteLength);
   const count = view.getUint32(at, true);
-  // Four bytes per run, and the count must account for every remaining byte: a mismatch means this is not
-  // a run array.
-  if (count === 0 || at + 4 + count * 4 !== payload.length) {
+  // Four bytes per run, and the count must account for every remaining byte — or, with phonetic data after the runs,
+  // must leave some: a mismatch means this is not a run array.
+  const end = at + 4 + count * 4;
+  if (count === 0 || (phoneticFollows ? end >= payload.length : end !== payload.length)) {
     return undefined;
   }
   const runs: { at: number; font: number }[] = [];

@@ -78,7 +78,9 @@ import {
   type AstNode,
   type CellRefNode,
   type ColRangeRefNode,
+  type ErrorNode,
   type FunctionCallNode,
+  type RangeRefNode,
   type RowRangeRefNode,
   type StructuredRefNode
 } from "@formula/syntax/ast";
@@ -901,13 +903,21 @@ function decodeClassTagged(state: DecodeState, raw: number, base: number): void 
       );
       return;
     case Ptg.Ref3d: {
-      const { sheet, endSheet, book } = readSheetPair(reader, context, where);
-      pushOperand(state, inBook(readRef(reader, sheet, endSheet, where), book));
+      const pair = readSheetPair(reader, context, where);
+      if ("missing" in pair) {
+        pushOperand(state, missingSheet(readRef(reader, undefined, undefined, where)));
+        return;
+      }
+      pushOperand(state, inBook(readRef(reader, pair.sheet, pair.endSheet, where), pair.book));
       return;
     }
     case Ptg.Area3d: {
-      const { sheet, endSheet, book } = readSheetPair(reader, context, where);
-      pushOperand(state, inBook(readArea(reader, sheet, endSheet, where), book));
+      const pair = readSheetPair(reader, context, where);
+      if ("missing" in pair) {
+        pushOperand(state, missingSheet(readArea(reader, undefined, undefined, where)));
+        return;
+      }
+      pushOperand(state, inBook(readArea(reader, pair.sheet, pair.endSheet, where), pair.book));
       return;
     }
     case Ptg.List:
@@ -1140,11 +1150,16 @@ function resolveSheet(context: PtgContext, ixti: number): string | undefined {
   return context.sheetNames?.[entry.first];
 }
 
+/**
+ * The sheets a 3D token's `ixti` names. `missing` when they cannot be found: an `Xti` of this workbook whose
+ * `firstSheet` or `lastSheet` is -1 (MS-XLSB 2.5.173), which is what a reference becomes once its sheet is deleted and
+ * what Excel shows as `#REF!A1`.
+ */
 function readSheetPair(
   reader: BinaryReader,
   context: PtgContext,
   where: string
-): { sheet: string; endSheet: string | undefined; book?: number } {
+): { sheet: string; endSheet: string | undefined; book?: number } | { missing: true } {
   const ixti = reader.readUint16();
   // Resolved through `BrtExternSheet`, not used as a sheet index. See `PtgContext.externSheets`.
   const entry = context.externSheets?.[ixti] ?? { first: ixti, last: ixti };
@@ -1152,13 +1167,17 @@ function readSheetPair(
   if (link.kind === "external") {
     // A reference into another workbook: its sheets are that workbook's, named by its `BrtSupTabs`.
     const sheet = entry.first < 0 ? undefined : link.sheetNames?.[entry.first];
-    if (link.ordinal === undefined || sheet === undefined) {
+    const endSheet = entry.last !== entry.first ? link.sheetNames?.[entry.last] : undefined;
+    if (
+      link.ordinal === undefined ||
+      sheet === undefined ||
+      (entry.last !== entry.first && endSheet === undefined)
+    ) {
       throw new ExcelUnsupportedFeatureError(
         `Read XLSB formula at ${where}`,
         "a reference to another workbook whose sheets the file does not name"
       );
     }
-    const endSheet = entry.last !== entry.first ? link.sheetNames?.[entry.last] : undefined;
     return { sheet, endSheet, book: link.ordinal };
   }
   if (link.kind !== "self") {
@@ -1167,16 +1186,29 @@ function readSheetPair(
       "a reference to another workbook is not supported yet"
     );
   }
-  const sheet = entry.first < 0 ? undefined : context.sheetNames?.[entry.first];
-  if (sheet === undefined) {
-    throw new XlsbParseError(
-      where,
-      `3D reference ixti ${ixti} resolves to sheet ${entry.first}, which is not in the workbook`
-    );
+  if (entry.first === -1 || entry.last === -1) {
+    return { missing: true };
   }
+  const sheet = entry.first < 0 ? undefined : context.sheetNames?.[entry.first];
   // A table entry spanning several sheets is a `Sheet1:Sheet3!A1` style reference.
   const endSheet = entry.last !== entry.first ? context.sheetNames?.[entry.last] : undefined;
+  if (sheet === undefined || (entry.last !== entry.first && endSheet === undefined)) {
+    throw new XlsbParseError(
+      where,
+      `3D reference ixti ${ixti} resolves to sheets ${entry.first}..${entry.last}, which are not in the workbook`
+    );
+  }
   return { sheet, endSheet };
+}
+
+/**
+ * A reference whose sheet cannot be found, as the formula parser holds `#REF!A1`: the error it evaluates to, carrying
+ * the reference so it prints and encodes again.
+ */
+function missingSheet(
+  reference: CellRefNode | RangeRefNode | ColRangeRefNode | RowRangeRefNode
+): AstNode {
+  return { type: NodeType.Error, value: "#REF!", missingSheetReference: reference };
 }
 
 /**
@@ -1233,7 +1265,7 @@ function readArea(
   sheet: string | undefined,
   endSheet: string | undefined,
   where: string
-): AstNode {
+): RangeRefNode | ColRangeRefNode | RowRangeRefNode {
   // An `RwLongU` is at most 0xFFFFF. A larger one is a malformed token, not a reference to be modelled: a defined
   // name holding one reached a consumer that walks its area cell by cell.
   const firstRow = checkSheetIndex(reader.readUint32(), "row", where, "PtgArea");
@@ -1258,7 +1290,7 @@ function areaNode(
   lastColumn: number,
   sheet: string | undefined,
   endSheet: string | undefined
-): AstNode {
+): RangeRefNode | ColRangeRefNode | RowRangeRefNode {
   const scope = {
     ...(sheet === undefined ? {} : { sheet }),
     ...(endSheet === undefined ? {} : { endSheet })
@@ -1402,11 +1434,13 @@ function pop(stack: AstNode[], where: string): AstNode {
  */
 export function referencesAnotherSheet(node: AstNode): boolean {
   switch (node.type) {
+    case NodeType.Error:
+      // `#REF!A1` is written as a 3D token, as a reference to another sheet is.
+      return node.sheet !== undefined || node.missingSheetReference !== undefined;
     case NodeType.CellRef:
     case NodeType.RangeRef:
     case NodeType.ColRangeRef:
     case NodeType.RowRangeRef:
-    case NodeType.Error:
     case NodeType.Name:
       return node.sheet !== undefined;
     case NodeType.BinaryOp:
@@ -1743,6 +1777,15 @@ function emitCore(
       return;
     case NodeType.Error: {
       emitSpaces(out, SpaceAt.Expression, lead);
+      if (node.missingSheetReference !== undefined) {
+        emitMissingSheetReference(encoder, node, node.missingSheetReference);
+        return;
+      }
+      // The workbook it names would need a supporting link of its own, which this encoder does not write; writing the
+      // `#REF!` it evaluates to instead would replace the reference without a word.
+      if (node.externalReference !== undefined) {
+        unsupported(where, `the reference to another workbook ${node.externalReference}`);
+      }
       if (node.value === "#REF!") {
         // Excel parses a typed `#REF!` as a reference error rather than as an error constant: `=#REF!` is
         // `4a 00 00 00 00 00 00` and `=Other!#REF!` is `5c 03 00 …`, the 3D form naming the sheet.
@@ -2316,6 +2359,43 @@ function emitArea(
     return;
   }
   out.u8(Ptg.Area | tokenClass);
+  out.u32(start.row).u32(end.row).u16(start.columnAndFlags).u16(end.columnAndFlags);
+}
+
+/**
+ * `#REF!A1`: the reference's own token in its 3D form, through a `BrtExternSheet` entry of this workbook whose sheets
+ * are -1 — "the sheet cannot be found" (MS-XLSB 2.5.173), which is how Excel stores a reference whose sheet was
+ * deleted. The coordinates are kept, as the text keeps them.
+ */
+function emitMissingSheetReference(
+  encoder: Encoder,
+  node: AstNode,
+  reference: NonNullable<ErrorNode["missingSheetReference"]>
+): void {
+  const { out, context, where } = encoder;
+  // A template cannot hold a 3D token — see `emitArea`.
+  if (context.relativeToOrigin === true) {
+    unsupported(
+      where,
+      "a reference whose sheet cannot be found (#REF!A1), which a template cannot hold"
+    );
+  }
+  const tokenClass = classOf(encoder, node);
+  const ixti = internExternSheet(context, -1, -1, where);
+  if (reference.type === NodeType.CellRef) {
+    const { row, columnAndFlags } = decodeCellRef(reference, where);
+    out
+      .u8(Ptg.Ref3d | tokenClass)
+      .u16(ixti)
+      .u32(row)
+      .u16(columnAndFlags);
+    return;
+  }
+  const { start, end } =
+    reference.type === NodeType.RangeRef
+      ? { start: decodeCellRef(reference.start, where), end: decodeCellRef(reference.end, where) }
+      : wholeAxisArea(reference);
+  out.u8(Ptg.Area3d | tokenClass).u16(ixti);
   out.u32(start.row).u32(end.row).u16(start.columnAndFlags).u16(end.columnAndFlags);
 }
 

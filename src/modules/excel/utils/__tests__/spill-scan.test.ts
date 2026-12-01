@@ -98,7 +98,10 @@ function expected(text: string): Omit<ScanToken, never>[] | undefined {
       start: result.spans[i]![0],
       end: result.spans[i]![1],
       isValue: VALUE_TYPES.has(token.type) || isSpillOperator(token),
-      isRef: REF_TYPES.has(token.type) || isSpillOperator(token),
+      isRef:
+        REF_TYPES.has(token.type) ||
+        isSpillOperator(token) ||
+        (token.type === TokenType.Error && token.missingSheetReference !== undefined),
       ...(kind === ScanKind.Function
         ? { name: (token as { name: string }).name }
         : operatorOf(token) !== undefined
@@ -170,6 +173,21 @@ const EDGE_CASES = [
   "#REF!",
   "#REF!#",
   "#ref!+A1#",
+  "#REF!A1",
+  "#ref!$a$1:$b$2+A1#",
+  "#REF!A:A",
+  "#REF!$1:$3",
+  "#REF!1:1",
+  "#REF!0:1",
+  "#REF!A1#",
+  "#REF!A1B",
+  "#REF!LOG10(1)",
+  "#REF!A1!B2",
+  "#REF!A1:B",
+  "#REF!XFE1",
+  "#REF!A1 B1#",
+  "A1 #REF!B1",
+  "A1 #REF!",
   "#N/A",
   "#n/a&A1#",
   "#DIV/0!",

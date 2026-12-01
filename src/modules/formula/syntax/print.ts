@@ -34,7 +34,7 @@
  */
 
 import { FormulaArgumentError } from "@formula/errors";
-import { NodeType, type AstNode, type CellRefNode } from "@formula/syntax/ast";
+import { NodeType, type AstNode, type CellRefNode, type ErrorNode } from "@formula/syntax/ast";
 import type { FormulaLayout, NodeLayout } from "@formula/syntax/layout";
 import { SPILL_OPERATOR } from "@formula/syntax/token-types";
 import { describeValue } from "@utils/describe-value";
@@ -183,6 +183,9 @@ function printCore(
       if (node.externalReference !== undefined) {
         return atom(lead + node.externalReference);
       }
+      if (node.missingSheetReference !== undefined) {
+        return atom(`${lead}#REF!${printMissingSheetReference(node.missingSheetReference)}`);
+      }
       return atom(lead + sheetPrefix(node.sheet, undefined) + node.value);
     case NodeType.Missing:
       return atom(lead);
@@ -314,6 +317,24 @@ function printCellRef(node: CellRefNode): string {
 
 function printLocalCellRef(node: CellRefNode): string {
   return `${node.colAbsolute ? "$" : ""}${node.col}${node.rowAbsolute ? "$" : ""}${node.row}`;
+}
+
+/** The reference of `#REF!A1` and its kin, which names no sheet: the `#REF!` stands where its sheet was. */
+function printMissingSheetReference(node: NonNullable<ErrorNode["missingSheetReference"]>): string {
+  if (
+    typeof node !== "object" ||
+    node === null ||
+    ![NodeType.CellRef, NodeType.RangeRef, NodeType.ColRangeRef, NodeType.RowRangeRef].includes(
+      node.type
+    ) ||
+    node.sheet !== undefined ||
+    node.endSheet !== undefined
+  ) {
+    invalid(
+      "an Error node's missingSheetReference must be a cell, range, column or row reference that names no sheet"
+    );
+  }
+  return print(node, undefined).text;
 }
 
 /**
