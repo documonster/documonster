@@ -22,8 +22,8 @@ import os from "node:os";
 import path from "node:path";
 
 import { diffApi } from "./api-changes/diff.ts";
-import { dumpApi } from "./api-changes/dump.ts";
-import type { ApiRecord } from "./api-changes/dump.ts";
+import { dumpApis } from "./api-changes/dump.ts";
+import type { ApiNames, ApiRecord } from "./api-changes/dump.ts";
 import { fetchPackage, run } from "./api-changes/package.ts";
 import { deprecationAppendix, fullReport, summaryTable } from "./api-changes/report.ts";
 import { describeTools } from "./api-changes/tools.ts";
@@ -51,14 +51,15 @@ function newestRelease(): string {
   }
 }
 
-function dumpBoth(
-  root: string,
-  label: string,
-  names: "published" | "declared" = "published"
-): ApiRecord {
+const NAMES: readonly ApiNames[] = ["published", "declared"];
+
+/** The package's record under both conditions, spelled with published names and with declared ones. */
+function dumpBoth(root: string, label: string): { published: ApiRecord; declared: ApiRecord } {
+  const [nodePublished, nodeDeclared] = dumpApis(root, "node", label, TYPE_ROOTS, NAMES);
+  const [browserPublished, browserDeclared] = dumpApis(root, "browser", label, TYPE_ROOTS, NAMES);
   return {
-    ...dumpApi(root, "node", label, TYPE_ROOTS, names),
-    ...dumpApi(root, "browser", label, TYPE_ROOTS, names)
+    published: { ...nodePublished, ...browserPublished },
+    declared: { ...nodeDeclared, ...browserDeclared }
   };
 }
 
@@ -99,21 +100,30 @@ async function main(): Promise<void> {
     );
 
     console.log("api:changes — reading declarations");
-    const before = dumpBoth(oldCore, "documonster");
-    const after = dumpBoth(ROOT, "documonster");
-    const mcpBefore = dumpApi(oldMcp, "node", "@documonster/mcp", TYPE_ROOTS);
-    const mcpAfter = dumpApi(MCP, "node", "@documonster/mcp", TYPE_ROOTS);
+    const { published: before, declared: beforeDeclared } = dumpBoth(oldCore, "documonster");
+    const { published: after, declared: afterDeclared } = dumpBoth(ROOT, "documonster");
+    const [mcpBefore, mcpBeforeDeclared] = dumpApis(
+      oldMcp,
+      "node",
+      "@documonster/mcp",
+      TYPE_ROOTS,
+      NAMES
+    );
+    const [mcpAfter, mcpAfterDeclared] = dumpApis(
+      MCP,
+      "node",
+      "@documonster/mcp",
+      TYPE_ROOTS,
+      NAMES
+    );
     const input = {
       base,
       before,
       after,
-      diff: diffApi(before, after, {
-        before: dumpBoth(oldCore, "documonster", "declared"),
-        after: dumpBoth(ROOT, "documonster", "declared")
-      }),
-      mcpDiff: diffApi(mcpBefore, mcpAfter, {
-        before: dumpApi(oldMcp, "node", "@documonster/mcp", TYPE_ROOTS, "declared"),
-        after: dumpApi(MCP, "node", "@documonster/mcp", TYPE_ROOTS, "declared")
+      diff: diffApi(before, after, { before: beforeDeclared, after: afterDeclared }),
+      mcpDiff: diffApi(mcpBefore!, mcpAfter!, {
+        before: mcpBeforeDeclared!,
+        after: mcpAfterDeclared!
       }),
       toolsBefore: await describeTools(oldMcp),
       toolsAfter: await describeTools(MCP)

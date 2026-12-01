@@ -44,9 +44,24 @@
 import fs from "node:fs";
 import path from "node:path";
 
-import ts from "typescript-api";
+import { NodeFlags, SyntaxKind } from "typescript/unstable/ast";
+import type { Expression, Node, SourceFile } from "typescript/unstable/ast";
+import {
+  isCallExpression,
+  isClassStaticBlockDeclaration,
+  isDecorator,
+  isExportDeclaration,
+  isIdentifier,
+  isImportDeclaration,
+  isNewExpression,
+  isPropertyAccessExpression,
+  isRegularExpressionLiteral,
+  isVariableDeclarationList
+} from "typescript/unstable/ast/is";
 
 import { relPosix } from "./lib/paths.ts";
+import { createParser } from "./lib/typescript.ts";
+import type { ParseInput, Parser } from "./lib/typescript.ts";
 import {
   WORKER_SPAWNERS,
   blobScript,
@@ -102,69 +117,72 @@ function regexProblems(pattern: string, flags: string): string[] {
   return found;
 }
 
-function isRegExpCallee(node: ts.Expression): boolean {
+function isRegExpCallee(node: Expression): boolean {
   return (
-    (ts.isIdentifier(node) && node.text === "RegExp") ||
-    (ts.isPropertyAccessExpression(node) && node.name.text === "RegExp")
+    (isIdentifier(node) && node.text === "RegExp") ||
+    (isPropertyAccessExpression(node) && node.name.text === "RegExp")
   );
 }
 
 /** The syntax `node` itself uses that the floor cannot parse, other than inside a regular expression. */
-function syntaxProblems(node: ts.Node): string[] {
-  if (ts.isClassStaticBlockDeclaration(node)) {
+function syntaxProblems(node: Node): string[] {
+  if (isClassStaticBlockDeclaration(node)) {
     return ["a class static block"];
   }
-  if (ts.isVariableDeclarationList(node) && (node.flags & ts.NodeFlags.Using) !== 0) {
-    return [
-      (node.flags & ts.NodeFlags.AwaitUsing) === ts.NodeFlags.AwaitUsing ? "await using" : "using"
-    ];
+  if (isVariableDeclarationList(node) && (node.flags & NodeFlags.Using) !== 0) {
+    return [(node.flags & NodeFlags.AwaitUsing) === NodeFlags.AwaitUsing ? "await using" : "using"];
   }
-  if ((ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) && node.attributes) {
+  if ((isImportDeclaration(node) || isExportDeclaration(node)) && node.attributes) {
     return ["import attributes"];
   }
   if (
-    ts.isCallExpression(node) &&
-    node.expression.kind === ts.SyntaxKind.ImportKeyword &&
+    isCallExpression(node) &&
+    node.expression.kind === SyntaxKind.ImportKeyword &&
     node.arguments.length > 1
   ) {
     return ["import attributes"];
   }
-  if (ts.isDecorator(node)) {
+  if (isDecorator(node)) {
     return ["a decorator"];
   }
-  if (node.kind === ts.SyntaxKind.AccessorKeyword) {
+  if (node.kind === SyntaxKind.AccessorKeyword) {
     return ["an accessor field"];
   }
   return [];
 }
 
-/** Every problem in `source`, as `label:line:column — what in code`. */
-function scanSource(label: string, source: string, kind: ts.ScriptKind): string[] {
-  const file = ts.createSourceFile(label, source, ts.ScriptTarget.Latest, true, kind);
+/** Source to scan, labelled as its problems are reported. */
+type Scan = ParseInput & { readonly label: string };
+
+/** A problem, or a Blob script found in the scanned source, whose own problems take its place once it is parsed. */
+type Finding = string | { readonly scan: Scan; findings?: Finding[] };
+
+/** Every problem in `file`, as `label:line:column — what in code`, and every Blob script it spells out. */
+function scanTree(label: string, file: SourceFile): Finding[] {
   const consts = singleConsts(file);
-  const problems: string[] = [];
-  const report = (node: ts.Node, what: string[]): void => {
+  const findings: Finding[] = [];
+  const report = (node: Node, what: string[]): void => {
     if (what.length === 0) {
       return;
     }
     const { line, character } = file.getLineAndCharacterOfPosition(node.getStart(file));
     const code = node.getText(file).replace(/\s+/g, " ");
     const shown = code.length > 100 ? `${code.slice(0, 100)}…` : code;
-    problems.push(`${label}:${line + 1}:${character + 1} — ${what.join(", ")} in ${shown}`);
+    findings.push(`${label}:${line + 1}:${character + 1} — ${what.join(", ")} in ${shown}`);
   };
-  const visit = (node: ts.Node): void => {
+  const visit = (node: Node): void => {
     report(node, syntaxProblems(node));
-    if (ts.isRegularExpressionLiteral(node)) {
+    if (isRegularExpressionLiteral(node)) {
       const slash = node.text.lastIndexOf("/");
       report(node, regexProblems(node.text.slice(1, slash), node.text.slice(slash + 1)));
     } else if (
-      (ts.isNewExpression(node) || ts.isCallExpression(node)) &&
+      (isNewExpression(node) || isCallExpression(node)) &&
       isRegExpCallee(node.expression) &&
       node.arguments &&
       node.arguments.length > 0
     ) {
       const [patternArg, flagsArg] = node.arguments;
-      const pattern = ts.isRegularExpressionLiteral(patternArg!)
+      const pattern = isRegularExpressionLiteral(patternArg!)
         ? ""
         : (staticText(patternArg!, "x", consts) ?? "");
       const flags = flagsArg ? (staticText(flagsArg, "", consts) ?? "") : "";
@@ -174,31 +192,52 @@ function scanSource(label: string, source: string, kind: ts.ScriptKind): string[
       const script = blobScript(node, consts);
       if (script !== undefined) {
         const { line } = file.getLineAndCharacterOfPosition(node.getStart(file));
-        problems.push(
-          ...scanSource(`${label}:${line + 1} (Blob script)`, script, ts.ScriptKind.JS)
-        );
+        findings.push({
+          scan: { label: `${label}:${line + 1} (Blob script)`, text: script, kind: "js" }
+        });
       }
     }
-    ts.forEachChild(node, visit);
+    node.forEachChild(visit);
   };
   visit(file);
-  return problems;
+  return findings;
 }
 
-/** Whether `source` starts a worker: `new Worker(…)` or `new SharedWorker(…)`. */
-function startsWorker(source: string): boolean {
-  const file = ts.createSourceFile("x.js", source, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
+/**
+ * Every problem in each of `scans`, with its trees. The sources are parsed together, and the Blob scripts they spell
+ * out are parsed together after them, a level at a time — the compiler parses in batches, not a file at a time.
+ */
+async function scanAll(
+  parser: Parser,
+  scans: readonly Scan[]
+): Promise<{ problems: string[]; tree: SourceFile }[]> {
+  const trees = await parser.parse(scans);
+  const results = scans.map((scan, i) => scanTree(scan.label, trees[i]!));
+  const nested = (findings: Finding[][]): Exclude<Finding, string>[] =>
+    findings.flat().filter((f): f is Exclude<Finding, string> => typeof f !== "string");
+  for (let pending = nested(results); pending.length > 0;) {
+    const found = await parser.parse(pending.map(p => p.scan));
+    pending.forEach((p, i) => (p.findings = scanTree(p.scan.label, found[i]!)));
+    pending = nested(pending.map(p => p.findings!));
+  }
+  const flatten = (findings: Finding[]): string[] =>
+    findings.flatMap(f => (typeof f === "string" ? [f] : flatten(f.findings!)));
+  return results.map((findings, i) => ({ problems: flatten(findings), tree: trees[i]! }));
+}
+
+/** Whether `file` starts a worker: `new Worker(…)` or `new SharedWorker(…)`. */
+function startsWorker(file: SourceFile): boolean {
   let found = false;
-  const visit = (node: ts.Node): void => {
+  const visit = (node: Node): void => {
     if (
-      ts.isNewExpression(node) &&
-      ts.isIdentifier(node.expression) &&
+      isNewExpression(node) &&
+      isIdentifier(node.expression) &&
       (node.expression.text === "Worker" || node.expression.text === "SharedWorker")
     ) {
       found = true;
     }
     if (!found) {
-      ts.forEachChild(node, visit);
+      node.forEachChild(visit);
     }
   };
   visit(file);
@@ -224,50 +263,73 @@ function* files(dir: string): Generator<string> {
   }
 }
 
-function scriptKind(file: string): ts.ScriptKind {
-  return /\.[cm]?ts$/.test(file) ? ts.ScriptKind.TS : ts.ScriptKind.JS;
+/** Whether `file` is parsed as JavaScript: the compiler reads a file as its extension says. */
+function isJavaScript(file: string): boolean {
+  return !/\.[cm]?ts$/.test(file);
 }
 
 const problems: string[] = [];
 let scanned = 0;
 const checkWorkers = DIRS.length === 0;
 const spawners = new Set(WORKER_SPAWNERS.map(spawner => `dist/${spawner.file}`));
+const parser = createParser();
 
-for (const dir of DIRS.length > 0 ? DIRS : DEFAULT_DIRS) {
-  const full = path.resolve(ROOT, dir);
-  if (!fs.existsSync(full)) {
-    problems.push(`${dir}: does not exist — build first`);
-    continue;
+try {
+  const scans: Scan[] = [];
+  /** What each directory contributes, in order: its files' scans, or the problem that it is missing. */
+  const order: (number | string)[] = [];
+  for (const dir of DIRS.length > 0 ? DIRS : DEFAULT_DIRS) {
+    const full = path.resolve(ROOT, dir);
+    if (!fs.existsSync(full)) {
+      order.push(`${dir}: does not exist — build first`);
+      continue;
+    }
+    for (const file of files(full)) {
+      order.push(scans.length);
+      scans.push({ label: relPosix(ROOT, file), fileName: file });
+    }
   }
-  for (const file of files(full)) {
-    scanned++;
-    const label = relPosix(ROOT, file);
-    const source = fs.readFileSync(file, "utf8");
-    problems.push(...scanSource(label, source, scriptKind(file)));
+  scanned += scans.length;
+  const results = await scanAll(parser, scans);
+  for (const item of order) {
+    if (typeof item === "string") {
+      problems.push(item);
+      continue;
+    }
+    const { label } = scans[item]!;
+    const { problems: found, tree } = results[item]!;
+    problems.push(...found);
     if (
       checkWorkers &&
       label.startsWith("dist/esm/") &&
       !spawners.has(label) &&
-      /\b(?:Shared)?Worker\b/.test(source) &&
-      startsWorker(source)
+      /\b(?:Shared)?Worker\b/.test(tree.text) &&
+      startsWorker(
+        isJavaScript(label) ? tree : (await parser.parse([{ text: tree.text, kind: "js" }]))[0]!
+      )
     ) {
       problems.push(
         `${label}: starts a worker but is not in WORKER_SPAWNERS, so its script is unchecked`
       );
     }
   }
-}
 
-if (checkWorkers) {
-  // An inline script was checked above, where its spawner was parsed; one a module exports is checked here.
-  const workers = await readWorkerScripts(path.resolve(ROOT, "dist"));
-  problems.push(...workers.problems.map(problem => `dist/${problem}`));
-  for (const { source, text, inline } of workers.scripts) {
-    if (!inline) {
-      scanned++;
-      problems.push(...scanSource(`dist/${source} (worker script)`, text, ts.ScriptKind.JS));
-    }
+  if (checkWorkers) {
+    // An inline script was checked above, where its spawner was parsed; one a module exports is checked here.
+    const workers = await readWorkerScripts(path.resolve(ROOT, "dist"), parser);
+    problems.push(...workers.problems.map(problem => `dist/${problem}`));
+    const exported = workers.scripts
+      .filter(({ inline }) => !inline)
+      .map(({ source, text }): Scan => ({
+        label: `dist/${source} (worker script)`,
+        text,
+        kind: "js"
+      }));
+    scanned += exported.length;
+    problems.push(...(await scanAll(parser, exported)).flatMap(result => result.problems));
   }
+} finally {
+  await parser.close();
 }
 
 if (problems.length > 0) {

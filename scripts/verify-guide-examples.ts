@@ -30,7 +30,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import ts from "typescript-api";
+import { flattenDiagnosticMessage, preEmitDiagnostics, withProject } from "./lib/typescript.ts";
 
 const ROOT = path.resolve(import.meta.dirname, "..");
 const GUIDES = [
@@ -100,34 +100,47 @@ function compile(work: string, list: Block[], browser: boolean): string[] {
     fs.writeFileSync(file, `${b.code}\nexport {};\n`);
     return file;
   });
-  const program = ts.createProgram([path.join(dir, "prelude.d.ts"), ...files], {
-    strict: true,
-    noEmit: true,
-    target: ts.ScriptTarget.ESNext,
-    module: ts.ModuleKind.ESNext,
-    moduleResolution: ts.ModuleResolutionKind.Bundler,
-    skipLibCheck: true,
-    ...(browser
-      ? { customConditions: ["browser"], lib: ["lib.esnext.d.ts", "lib.dom.d.ts"], types: [] }
-      : {
-          lib: ["lib.esnext.d.ts"],
-          types: ["node"],
-          typeRoots: [path.join(ROOT, "node_modules/@types")]
-        })
-  });
-  const problems: string[] = [];
-  for (const d of ts.getPreEmitDiagnostics(program)) {
-    const index = d.file ? files.indexOf(d.file.fileName) : -1;
-    const message = ts.flattenDiagnosticMessageText(d.messageText, " ").slice(0, 240);
-    if (index === -1 || d.start === undefined) {
-      problems.push(`${browser ? "[browser] " : ""}${d.file?.fileName ?? "?"}: ${message}`);
-      continue;
+  const tsconfig = path.join(dir, "tsconfig.json");
+  fs.writeFileSync(
+    tsconfig,
+    JSON.stringify({
+      compilerOptions: {
+        strict: true,
+        noEmit: true,
+        target: "esnext",
+        module: "esnext",
+        moduleResolution: "bundler",
+        skipLibCheck: true,
+        ...(browser
+          ? { customConditions: ["browser"], lib: ["esnext", "dom"], types: [] }
+          : {
+              lib: ["esnext"],
+              types: ["node"],
+              typeRoots: [path.join(ROOT, "node_modules/@types")]
+            })
+      },
+      files: [path.join(dir, "prelude.d.ts"), ...files]
+    })
+  );
+  return withProject(tsconfig, dir, project => {
+    const problems: string[] = [];
+    for (const d of preEmitDiagnostics(project)) {
+      const index = d.fileName ? files.indexOf(d.fileName) : -1;
+      const message = flattenDiagnosticMessage(d, " ").slice(0, 240);
+      if (index === -1) {
+        problems.push(`${browser ? "[browser] " : ""}${d.fileName ?? "?"}: ${message}`);
+        continue;
+      }
+      const block = list[index]!;
+      const line = project.program
+        .getSourceFile(d.fileName!)!
+        .getLineAndCharacterOfPosition(d.pos).line;
+      problems.push(
+        `${block.guide}:${block.line + line}${browser ? " [browser]" : ""}: ${message}`
+      );
     }
-    const block = list[index]!;
-    const line = d.file!.getLineAndCharacterOfPosition(d.start).line;
-    problems.push(`${block.guide}:${block.line + line}${browser ? " [browser]" : ""}: ${message}`);
-  }
-  return problems;
+    return problems;
+  });
 }
 
 function main(): void {
@@ -136,7 +149,10 @@ function main(): void {
     process.exit(2);
   }
   const all = GUIDES.flatMap(g => blocks(g, fs.readFileSync(path.join(ROOT, g), "utf8")));
-  const work = fs.mkdtempSync(path.join(os.tmpdir(), "documonster-guide-examples-"));
+  // The compiler reports files by their real path, so the directory is named by its real path too.
+  const work = fs.realpathSync(
+    fs.mkdtempSync(path.join(os.tmpdir(), "documonster-guide-examples-"))
+  );
   try {
     fs.mkdirSync(path.join(work, "node_modules"));
     fs.symlinkSync(ROOT, path.join(work, "node_modules", "documonster"));

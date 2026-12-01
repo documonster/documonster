@@ -22,9 +22,23 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import ts from "typescript-api";
+import type { BindingName, Node, SourceFile } from "typescript/unstable/ast";
+import {
+  isBindingElement,
+  isIdentifier,
+  isParameterDeclaration,
+  isPropertyAccessExpression,
+  isPropertyAssignment,
+  isVariableDeclaration
+} from "typescript/unstable/ast/is";
 
 import { dumpApi } from "./api-changes/dump.ts";
+import {
+  flattenDiagnosticMessage,
+  parseSources,
+  preEmitDiagnostics,
+  withProject
+} from "./lib/typescript.ts";
 
 const ROOT = path.resolve(import.meta.dirname, "..");
 const GUIDES = [
@@ -99,30 +113,38 @@ const GLOBALS = new Set([
   "BigInt"
 ]);
 
-/** The names `code` uses without declaring them, which are not globals: the table's placeholders. */
-function freeNames(code: string): Set<string> {
-  const sf = ts.createSourceFile("s.ts", `async () => { ${code}; }`, ts.ScriptTarget.ESNext, true);
+/** The text a snippet is parsed as: a statement, where `await` is allowed. */
+function wrap(code: string): string {
+  return `async () => { ${code}; }`;
+}
+
+/** The names the snippet parsed into `sf` uses without declaring them, which are not globals: its placeholders. */
+function freeNames(sf: SourceFile): Set<string> {
   const declared = new Set<string>();
   const used = new Set<string>();
-  const visit = (n: ts.Node): void => {
-    if (ts.isParameter(n) || ts.isVariableDeclaration(n) || ts.isBindingElement(n)) {
-      const names = (b: ts.BindingName): void => {
-        if (ts.isIdentifier(b)) {
+  const visit = (n: Node): void => {
+    if (isParameterDeclaration(n) || isVariableDeclaration(n) || isBindingElement(n)) {
+      // A hole in an array pattern (`[, b]`) is an element without a name.
+      const names = (b: BindingName | undefined): void => {
+        if (b === undefined) {
+          return;
+        }
+        if (isIdentifier(b)) {
           declared.add(b.text);
         } else {
-          b.elements.forEach(e => !ts.isOmittedExpression(e) && names(e.name));
+          b.elements.forEach(e => names(e.name));
         }
       };
       names(n.name);
     }
-    if (ts.isIdentifier(n)) {
+    if (isIdentifier(n)) {
       const p = n.parent;
       const isMemberName =
-        (ts.isPropertyAccessExpression(p) && p.name === n) ||
-        (ts.isPropertyAssignment(p) && p.name === n) ||
-        (ts.isParameter(p) && p.name === n) ||
-        (ts.isVariableDeclaration(p) && p.name === n) ||
-        (ts.isBindingElement(p) && p.name === n);
+        (isPropertyAccessExpression(p) && p.name === n) ||
+        (isPropertyAssignment(p) && p.name === n) ||
+        (isParameterDeclaration(p) && p.name === n) ||
+        (isVariableDeclaration(p) && p.name === n) ||
+        (isBindingElement(p) && p.name === n);
       if (!isMemberName) {
         used.add(n.text);
       }
@@ -133,7 +155,7 @@ function freeNames(code: string): Set<string> {
   return new Set([...used].filter(n => !declared.has(n) && !GLOBALS.has(n)));
 }
 
-function main(): void {
+async function main(): Promise<void> {
   if (!fs.existsSync(path.join(ROOT, "dist/types"))) {
     console.error("✗ verify:guide-tables — dist/types is missing. Run pnpm build:esm.");
     process.exit(2);
@@ -155,14 +177,15 @@ function main(): void {
   }
 
   const all = GUIDES.flatMap(g => snippets(g, fs.readFileSync(path.join(ROOT, g), "utf8")));
-  const work = fs.mkdtempSync(path.join(os.tmpdir(), "documonster-guide-tables-"));
+  // The compiler reports files by their real path, so the directory is named by its real path too.
+  const work = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "documonster-guide-tables-")));
   try {
     const imports = new Map<string, string>(); // `${entry}::${ns}` → local alias
-    const bodies: string[] = [];
     const lineOf: { snippet: Snippet; start: number; end: number }[] = [];
     let source = "";
     const unresolved: string[] = [];
-    all.forEach((snippet, i) => {
+    /** Each snippet's code with its namespaces aliased, or `undefined` when it calls nothing documonster publishes. */
+    const codes = all.map(snippet => {
       let code = snippet.code;
       for (const m of [...snippet.code.matchAll(/(?<![\w$.])([A-Z][\w$]*)\.([A-Za-z_$][\w$]*)/g)]) {
         const [whole, ns, member] = m as unknown as [string, string, string];
@@ -180,15 +203,20 @@ function main(): void {
         imports.set(key, alias);
         code = code.replace(whole, `${alias}.${member}`);
       }
-      if (code === snippet.code) {
-        bodies.push("");
-        return; // calls nothing documonster publishes
+      return code === snippet.code ? undefined : code;
+    });
+    const calling = codes.filter((code): code is string => code !== undefined);
+    const trees = await parseSources(calling.map(code => ({ text: wrap(code), kind: "ts" })));
+    let parsed = 0;
+    const bodies = codes.map((code, i) => {
+      if (code === undefined) {
+        return "";
       }
-      const placeholders = [...freeNames(code)].filter(n => !/__\d+$/.test(n));
+      const placeholders = [...freeNames(trees[parsed++]!)].filter(n => !/__\d+$/.test(n));
       const declare = placeholders.length
         ? `let ${placeholders.map(n => `${n}: any`).join(", ")};\n`
         : "";
-      bodies.push(`async function snippet${i}(): Promise<void> {\n${declare}${code};\n}`);
+      return `async function snippet${i}(): Promise<void> {\n${declare}${code};\n}`;
     });
     for (const [key, alias] of imports) {
       const [entry, ns] = key.split("::") as [string, string];
@@ -205,33 +233,41 @@ function main(): void {
     fs.writeFileSync(file, source);
     fs.mkdirSync(path.join(work, "node_modules"));
     fs.symlinkSync(ROOT, path.join(work, "node_modules", "documonster"));
-    const program = ts.createProgram([file], {
-      strict: true,
-      noEmit: true,
-      target: ts.ScriptTarget.ESNext,
-      module: ts.ModuleKind.ESNext,
-      moduleResolution: ts.ModuleResolutionKind.Bundler,
-      skipLibCheck: true,
-      lib: ["lib.esnext.d.ts", "lib.dom.d.ts"],
-      types: ["node"],
-      typeRoots: [path.join(ROOT, "node_modules/@types")]
-    });
-    const diagnostics = ts.getPreEmitDiagnostics(program).filter(d => d.file?.fileName === file);
-
+    const tsconfig = path.join(work, "tsconfig.json");
+    fs.writeFileSync(
+      tsconfig,
+      JSON.stringify({
+        compilerOptions: {
+          strict: true,
+          noEmit: true,
+          target: "esnext",
+          module: "esnext",
+          moduleResolution: "bundler",
+          skipLibCheck: true,
+          lib: ["esnext", "dom"],
+          types: ["node"],
+          typeRoots: [path.join(ROOT, "node_modules/@types")]
+        },
+        files: [file]
+      })
+    );
     const problems = [...unresolved];
-    for (const d of diagnostics) {
-      if (d.start === undefined) {
-        continue;
+    withProject(tsconfig, work, project => {
+      const tree = project.program.getSourceFile(file)!;
+      for (const d of preEmitDiagnostics(project)) {
+        if (d.fileName !== file) {
+          continue;
+        }
+        const line = tree.getLineAndCharacterOfPosition(d.pos).line + 1;
+        const at = lineOf.find(l => line >= l.start && line <= l.end);
+        const message = flattenDiagnosticMessage(d, " ").slice(0, 200);
+        problems.push(
+          at
+            ? `${at.snippet.guide}:${at.snippet.line}: \`${at.snippet.code}\` — ${message}`
+            : `generated line ${line}: ${message}`
+        );
       }
-      const line = d.file!.getLineAndCharacterOfPosition(d.start).line + 1;
-      const at = lineOf.find(l => line >= l.start && line <= l.end);
-      const message = ts.flattenDiagnosticMessageText(d.messageText, " ").slice(0, 200);
-      problems.push(
-        at
-          ? `${at.snippet.guide}:${at.snippet.line}: \`${at.snippet.code}\` — ${message}`
-          : `generated line ${line}: ${message}`
-      );
-    }
+    });
     if (problems.length) {
       console.error(`✗ verify:guide-tables — ${problems.length} problem(s):`);
       for (const p of problems) {
@@ -247,4 +283,4 @@ function main(): void {
   }
 }
 
-main();
+await main();

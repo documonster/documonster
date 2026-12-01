@@ -22,13 +22,20 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import ts from "typescript-api";
+import type { Node } from "typescript/unstable/ast";
+import {
+  isClassDeclaration,
+  isIdentifier,
+  isInterfaceDeclaration,
+  isModuleDeclaration
+} from "typescript/unstable/ast/is";
 
 import { escapeRegExp } from "../src/utils/regexp.ts";
 import { dumpApi } from "./api-changes/dump.ts";
 import type { ApiEntry, ApiRecord } from "./api-changes/dump.ts";
 import { checkReplacements, describesMember, mentionedNames } from "./api-changes/guide-check.ts";
 import { fetchPackage } from "./api-changes/package.ts";
+import { parseSources } from "./lib/typescript.ts";
 
 const ROOT = path.resolve(import.meta.dirname, "..");
 const GUIDE = path.join(ROOT, "MIGRATION_EXCELJS_TO_DOCUMONSTER.md");
@@ -55,16 +62,16 @@ const TYPE_RENAMES: Record<string, string> = {
  * Each class and interface of the declaration file at `file`, by its qualified name (`stream.xlsx.WorkbookReader`),
  * with the ones it extends — so a member it inherits counts as described where its base's is.
  */
-function bases(file: string): Map<string, string[]> {
-  const sf = ts.createSourceFile(file, fs.readFileSync(file, "utf8"), ts.ScriptTarget.Latest, true);
+async function bases(file: string): Promise<Map<string, string[]>> {
+  const sf = (await parseSources([{ fileName: file }]))[0]!;
   const declared = new Map<string, string[]>();
-  const visit = (node: ts.Node, scope: string[]): void => {
-    if (ts.isModuleDeclaration(node) && ts.isIdentifier(node.name)) {
+  const visit = (node: Node, scope: string[]): void => {
+    if (isModuleDeclaration(node) && isIdentifier(node.name)) {
       const inner = [...scope, node.name.text];
       node.body?.forEachChild(c => visit(c, inner));
       return;
     }
-    if ((ts.isClassDeclaration(node) || ts.isInterfaceDeclaration(node)) && node.name) {
+    if ((isClassDeclaration(node) || isInterfaceDeclaration(node)) && node.name) {
       const heritage = (node.heritageClauses ?? []).flatMap(h =>
         h.types.map(t => {
           // `Required<TableProperties>` extends what its argument has.
@@ -131,7 +138,7 @@ function runtimeExports(pkg: string): string[] {
   return [...entry, ...keysOf("lib/doc/enums.js")];
 }
 
-function main(): void {
+async function main(): Promise<void> {
   if (!fs.existsSync(path.join(ROOT, "dist/types"))) {
     console.error("✗ verify:exceljs-guide — dist/types is missing. Run pnpm build:esm.");
     process.exit(2);
@@ -149,7 +156,7 @@ function main(): void {
       JSON.stringify({ exports: { ".": { types: "./index.d.ts" } } })
     );
     const old = dumpApi(dir, "node", "x", TYPE_ROOTS);
-    const heritage = bases(path.join(dir, "index.d.ts"));
+    const heritage = await bases(path.join(dir, "index.d.ts"));
     const now: ApiRecord = {
       ...dumpApi(ROOT, "node", "documonster", TYPE_ROOTS),
       ...dumpApi(ROOT, "browser", "documonster", TYPE_ROOTS)
@@ -259,4 +266,4 @@ function main(): void {
   }
 }
 
-main();
+await main();

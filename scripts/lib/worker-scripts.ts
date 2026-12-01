@@ -11,7 +11,32 @@ import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
-import ts from "typescript-api";
+import { NodeFlags, SyntaxKind } from "typescript/unstable/ast";
+import type { Expression, NewExpression, Node, SourceFile } from "typescript/unstable/ast";
+import {
+  isArrayLiteralExpression,
+  isAsExpression,
+  isBinaryExpression,
+  isBindingElement,
+  isFunctionDeclaration,
+  isIdentifier,
+  isNewExpression,
+  isNoSubstitutionTemplateLiteral,
+  isObjectLiteralExpression,
+  isParameterDeclaration,
+  isParenthesizedExpression,
+  isPropertyAccessExpression,
+  isPropertyAssignment,
+  isSatisfiesExpression,
+  isStringLiteral,
+  isTaggedTemplateExpression,
+  isTemplateExpression,
+  isVariableDeclaration,
+  isVariableDeclarationList
+} from "typescript/unstable/ast/is";
+
+import { parseSources } from "./typescript.ts";
+import type { Parser } from "./typescript.ts";
 
 /**
  * Every built file that starts a worker, relative to the built tree (`dist`), and where the worker's source is:
@@ -47,24 +72,23 @@ export const WORKER_SPAWNERS: readonly {
 ];
 
 /** Every `const` declared exactly once in `file`, by name, to its initializer. */
-export function singleConsts(file: ts.SourceFile): Map<string, ts.Expression | undefined> {
-  const consts = new Map<string, ts.Expression | undefined>();
-  const visit = (node: ts.Node): void => {
-    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name)) {
+export function singleConsts(file: SourceFile): Map<string, Expression | undefined> {
+  const consts = new Map<string, Expression | undefined>();
+  const visit = (node: Node): void => {
+    if (isVariableDeclaration(node) && isIdentifier(node.name)) {
       const list = node.parent;
       const isConst =
-        ts.isVariableDeclarationList(list) &&
-        (list.flags & ts.NodeFlags.BlockScoped) === ts.NodeFlags.Const;
+        isVariableDeclarationList(list) && (list.flags & NodeFlags.BlockScoped) === NodeFlags.Const;
       const name = node.name.text;
       consts.set(name, consts.has(name) || !isConst ? undefined : node.initializer);
     } else if (
-      (ts.isParameter(node) || ts.isBindingElement(node) || ts.isFunctionDeclaration(node)) &&
+      (isParameterDeclaration(node) || isBindingElement(node) || isFunctionDeclaration(node)) &&
       node.name &&
-      ts.isIdentifier(node.name)
+      isIdentifier(node.name)
     ) {
       consts.set(node.name.text, undefined);
     }
-    ts.forEachChild(node, visit);
+    node.forEachChild(visit);
   };
   visit(file);
   return consts;
@@ -72,37 +96,33 @@ export function singleConsts(file: ts.SourceFile): Map<string, ts.Expression | u
 
 /** The text of `node` as far as `consts` lets it be known, with every computed part as `fill`. */
 export function staticText(
-  node: ts.Expression,
+  node: Expression,
   fill: string,
-  consts: Map<string, ts.Expression | undefined>,
+  consts: Map<string, Expression | undefined>,
   seen = new Set<string>()
 ): string | undefined {
-  const at = (child: ts.Expression): string | undefined => staticText(child, fill, consts, seen);
-  if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) {
+  const at = (child: Expression): string | undefined => staticText(child, fill, consts, seen);
+  if (isStringLiteral(node) || isNoSubstitutionTemplateLiteral(node)) {
     return node.text;
   }
-  if (
-    ts.isParenthesizedExpression(node) ||
-    ts.isAsExpression(node) ||
-    ts.isSatisfiesExpression(node)
-  ) {
+  if (isParenthesizedExpression(node) || isAsExpression(node) || isSatisfiesExpression(node)) {
     return at(node.expression);
   }
-  if (ts.isTemplateExpression(node)) {
+  if (isTemplateExpression(node)) {
     return (
       node.head.text +
       node.templateSpans.map(span => (at(span.expression) ?? fill) + span.literal.text).join("")
     );
   }
   if (
-    ts.isTaggedTemplateExpression(node) &&
-    ts.isPropertyAccessExpression(node.tag) &&
-    ts.isIdentifier(node.tag.expression) &&
+    isTaggedTemplateExpression(node) &&
+    isPropertyAccessExpression(node.tag) &&
+    isIdentifier(node.tag.expression) &&
     node.tag.expression.text === "String" &&
     node.tag.name.text === "raw"
   ) {
     const template = node.template;
-    return ts.isNoSubstitutionTemplateLiteral(template)
+    return isNoSubstitutionTemplateLiteral(template)
       ? (template.rawText ?? template.text)
       : (template.head.rawText ?? template.head.text) +
           template.templateSpans
@@ -111,12 +131,12 @@ export function staticText(
             )
             .join("");
   }
-  if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.PlusToken) {
+  if (isBinaryExpression(node) && node.operatorToken.kind === SyntaxKind.PlusToken) {
     const left = at(node.left);
     const right = at(node.right);
     return left === undefined && right === undefined ? undefined : (left ?? fill) + (right ?? fill);
   }
-  if (ts.isIdentifier(node) && !seen.has(node.text)) {
+  if (isIdentifier(node) && !seen.has(node.text)) {
     const initializer = consts.get(node.text);
     return initializer
       ? staticText(initializer, fill, consts, new Set(seen).add(node.text))
@@ -127,17 +147,17 @@ export function staticText(
 
 /** The `type` a `new Blob(parts, { type })` call gives, if the file spells it out. */
 function blobType(
-  node: ts.NewExpression,
-  consts: Map<string, ts.Expression | undefined>
+  node: NewExpression,
+  consts: Map<string, Expression | undefined>
 ): string | undefined {
   const options = node.arguments?.[1];
-  if (!options || !ts.isObjectLiteralExpression(options)) {
+  if (!options || !isObjectLiteralExpression(options)) {
     return undefined;
   }
   for (const property of options.properties) {
     if (
-      ts.isPropertyAssignment(property) &&
-      ts.isIdentifier(property.name) &&
+      isPropertyAssignment(property) &&
+      isIdentifier(property.name) &&
       property.name.text === "type"
     ) {
       return staticText(property.initializer, "", consts);
@@ -151,36 +171,37 @@ function blobType(
  * out. `undefined` for any other node, and for a script assembled at run time, which cannot be read here.
  */
 export function blobScript(
-  node: ts.Node,
-  consts: Map<string, ts.Expression | undefined>
+  node: Node,
+  consts: Map<string, Expression | undefined>
 ): string | undefined {
   if (
-    !ts.isNewExpression(node) ||
-    !ts.isIdentifier(node.expression) ||
+    !isNewExpression(node) ||
+    !isIdentifier(node.expression) ||
     node.expression.text !== "Blob" ||
     !/javascript/i.test(blobType(node, consts) ?? "")
   ) {
     return undefined;
   }
   const parts = node.arguments?.[0];
-  if (!parts || !ts.isArrayLiteralExpression(parts) || parts.elements.length === 0) {
+  if (!parts || !isArrayLiteralExpression(parts) || parts.elements.length === 0) {
     return undefined;
   }
   const text = parts.elements.map(part => staticText(part, "", consts));
   return text.every(part => part !== undefined) ? text.join("") : undefined;
 }
 
-/** Every Blob script `source` spells out, in order. */
-function blobScripts(source: string): string[] {
-  const file = ts.createSourceFile("x.js", source, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
+/** Every Blob script the JavaScript `source` spells out, in order. */
+async function blobScripts(source: string, parser: Parser | undefined): Promise<string[]> {
+  const input = { text: source, kind: "js" } as const;
+  const file = (await (parser ? parser.parse([input]) : parseSources([input])))[0]!;
   const consts = singleConsts(file);
   const found: string[] = [];
-  const visit = (node: ts.Node): void => {
+  const visit = (node: Node): void => {
     const script = blobScript(node, consts);
     if (script !== undefined) {
       found.push(script);
     }
-    ts.forEachChild(node, visit);
+    node.forEachChild(visit);
   };
   visit(file);
   return found;
@@ -198,10 +219,12 @@ export interface WorkerScript {
 /**
  * The text of every worker in {@link WORKER_SPAWNERS}, read from the built tree at `dist`, and what stopped any of
  * them being read — a file that is gone, an inline script no longer spelled out, an export that is not a script.
- * A worker that cannot be read is reported rather than left out, so neither check can pass without it.
+ * A worker that cannot be read is reported rather than left out, so neither check can pass without it. `parser`
+ * parses an inline script's spawner, when the caller already has a compiler process running.
  */
 export async function readWorkerScripts(
-  dist: string
+  dist: string,
+  parser?: Parser
 ): Promise<{ scripts: WorkerScript[]; problems: string[] }> {
   const scripts: WorkerScript[] = [];
   const problems: string[] = [];
@@ -212,7 +235,7 @@ export async function readWorkerScripts(
       continue;
     }
     if (script === "inline") {
-      const found = blobScripts(fs.readFileSync(spawner, "utf8"));
+      const found = await blobScripts(fs.readFileSync(spawner, "utf8"), parser);
       if (found.length !== 1) {
         problems.push(
           `${file}: WORKER_SPAWNERS says it spells out its worker script in a Blob, but ${found.length} were read`

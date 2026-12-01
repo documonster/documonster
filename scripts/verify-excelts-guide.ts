@@ -32,8 +32,8 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 
 import { diffApi } from "./api-changes/diff.ts";
-import { dumpApi } from "./api-changes/dump.ts";
-import type { ApiEntry, ApiRecord } from "./api-changes/dump.ts";
+import { dumpApis } from "./api-changes/dump.ts";
+import type { ApiEntry, ApiNames, ApiRecord } from "./api-changes/dump.ts";
 import {
   checkReplacements,
   describesMember,
@@ -48,6 +48,7 @@ const GUIDE = path.join(ROOT, "MIGRATION_EXCELTS_TO_DOCUMONSTER.md");
 const TYPE_CHANGES = path.join(ROOT, "docs/api-changes-from-excelts-10.2.0.md");
 const EXCELTS = "@cj-tech-master/excelts@10.2.0";
 const TYPE_ROOTS = [path.join(ROOT, "node_modules/@types")];
+const NAMES: readonly ApiNames[] = ["published", "declared"];
 const START = "<!-- excelts-index:start -->";
 const END = "<!-- excelts-index:end -->";
 
@@ -83,14 +84,13 @@ function entryFor(oldEntry: string): string {
   return `documonster${sub}${browser ? " [browser]" : ""}`;
 }
 
-function both(
-  root: string,
-  label: string,
-  names: "published" | "declared" = "published"
-): ApiRecord {
+/** The package's record under both conditions, spelled with published names and with declared ones. */
+function both(root: string, label: string): { published: ApiRecord; declared: ApiRecord } {
+  const [nodePublished, nodeDeclared] = dumpApis(root, "node", label, TYPE_ROOTS, NAMES);
+  const [browserPublished, browserDeclared] = dumpApis(root, "browser", label, TYPE_ROOTS, NAMES);
   return {
-    ...dumpApi(root, "node", label, TYPE_ROOTS, names),
-    ...dumpApi(root, "browser", label, TYPE_ROOTS, names)
+    published: { ...nodePublished, ...browserPublished },
+    declared: { ...nodeDeclared, ...browserDeclared }
   };
 }
 
@@ -198,15 +198,10 @@ async function main(): Promise<void> {
   try {
     console.log(`verify:excelts-guide — fetching ${EXCELTS}`);
     const oldRoot = fetchPackage(EXCELTS, work);
-    const old = both(oldRoot, "x");
+    const { published: old, declared: oldDeclared } = both(oldRoot, "x");
     await addRuntimeExports(oldRoot, old);
-    const now = both(ROOT, "documonster");
-    const changes = typeChanges(
-      old,
-      now,
-      both(oldRoot, "x", "declared"),
-      both(ROOT, "documonster", "declared")
-    );
+    const { published: now, declared: nowDeclared } = both(ROOT, "documonster");
+    const changes = typeChanges(old, now, oldDeclared, nowDeclared);
 
     const byEntry = new Map<string, string[]>();
     for (const k of Object.keys(now)) {
