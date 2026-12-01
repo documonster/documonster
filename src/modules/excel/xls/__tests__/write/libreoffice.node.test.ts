@@ -12,7 +12,8 @@
  */
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 
@@ -31,8 +32,6 @@ const SOFFICE = [
   "/usr/bin/soffice"
 ].find((candidate): candidate is string => candidate !== undefined && existsSync(candidate));
 
-const OUT = join(process.cwd(), "tmp", "xls-write");
-
 /** Write `workbook` as `.xls`, convert it with LibreOffice, and read the XLSX it produced. */
 async function throughLibreOffice(
   workbook: Workbook.Handle,
@@ -43,26 +42,29 @@ async function throughLibreOffice(
   readonly unsupported: readonly string[];
 }> {
   const written = await writeXlsPackage(Workbook.getModel(workbook));
-  const dir = join(OUT, name);
-  await rm(dir, { recursive: true, force: true });
-  await mkdir(dir, { recursive: true });
-  const input = join(dir, `${name}.xls`);
-  await writeFile(input, written.bytes);
-  await execFileAsync(
-    SOFFICE!,
-    [
-      `-env:UserInstallation=file://${join(dir, "profile")}`,
-      "--headless",
-      "--convert-to",
-      "xlsx",
-      "--outdir",
-      dir,
-      input
-    ],
-    { timeout: 120_000 }
-  );
-  const xlsx = new Uint8Array(await readFile(join(dir, `${name}.xlsx`)));
-  return { back: await Workbook.read(xlsx), xlsx, unsupported: written.unsupported };
+  // A directory of its own per run: two runs sharing one (and its LibreOffice profile) removed each other's files.
+  const dir = await mkdtemp(join(tmpdir(), `documonster-xls-${name}-`));
+  try {
+    const input = join(dir, `${name}.xls`);
+    await writeFile(input, written.bytes);
+    await execFileAsync(
+      SOFFICE!,
+      [
+        `-env:UserInstallation=file://${join(dir, "profile")}`,
+        "--headless",
+        "--convert-to",
+        "xlsx",
+        "--outdir",
+        dir,
+        input
+      ],
+      { timeout: 120_000 }
+    );
+    const xlsx = new Uint8Array(await readFile(join(dir, `${name}.xlsx`)));
+    return { back: await Workbook.read(xlsx), xlsx, unsupported: written.unsupported };
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 }
 
 describe.skipIf(SOFFICE === undefined)("xls writer, read by LibreOffice", () => {
