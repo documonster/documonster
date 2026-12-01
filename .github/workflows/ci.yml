@@ -357,11 +357,15 @@ jobs:
       - name: Install dependencies
         run: pnpm i --frozen-lockfile
 
-      # `--bun` makes Bun the runtime: without it `bun run` follows vitest's
+      # `--bun` makes Bun the runtime: without it Bun follows vitest's
       # `#!/usr/bin/env node` shebang and the whole suite runs in Node.
       # src/test/__tests__/test-runtime.node.test.ts fails if that happens.
+      # vitest is started by its file, not through `bun run`: `bun --bun run`
+      # puts a `node` on PATH that is Bun, and the tests that drive the
+      # repository's scripts start those with `node`, which must be Node —
+      # TypeScript 7's API, which several of them parse with, does not run in Bun.
       - name: Run tests (Bun)
-        run: bun --bun run vitest run
+        run: bun --bun node_modules/vitest/vitest.mjs run
         env:
           CI: true
           EXPECTED_TEST_RUNTIME: bun

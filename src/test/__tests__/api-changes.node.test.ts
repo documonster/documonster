@@ -19,6 +19,13 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 const SCRIPTS = path.resolve(import.meta.dirname, "../../../scripts/api-changes");
 
+/**
+ * Node, whatever runs the tests: the dump reads types through TypeScript 7's synchronous API, which reads its pipe to
+ * the compiler through Node's stream internals and so cannot run in Bun. The scripts are Node's anyway — every gate
+ * is a `node scripts/*.ts`.
+ */
+const NODE = "node";
+
 let workspace: string;
 let caseId = 0;
 
@@ -55,7 +62,7 @@ function changes(before: string, after: string): string[] {
     const d = diffApi(dumpApi(a, "node", "x", []), dumpApi(b, "node", "x", []));
     console.log(JSON.stringify([...d.changed, ...d.removed].map(r => r[0].split(" :: ")[1])));
   `;
-  const out = execFileSync(process.execPath, ["--input-type=module", "-e", driver], {
+  const out = execFileSync(NODE, ["--input-type=module", "-e", driver], {
     encoding: "utf8",
     env: { ...process.env, API_A: fixture(before), API_B: fixture(after) }
   });
@@ -125,7 +132,7 @@ describe("api:changes comparison", () => {
       const r = dumpApi(process.env.API_A, "node", "x", []);
       console.log(JSON.stringify([r["x :: Out"].sig, r["x :: f"].sig]));
     `;
-    const out = execFileSync(process.execPath, ["--input-type=module", "-e", driver], {
+    const out = execFileSync(NODE, ["--input-type=module", "-e", driver], {
       encoding: "utf8",
       env: { ...process.env, API_A: dir }
     });
@@ -174,7 +181,7 @@ describe("api:changes comparison", () => {
       const d = diffApi(dumpApi(a, "node", "x", []), dumpApi(b, "node", "x", []));
       console.log(JSON.stringify(d.changed.map(r => r[0])));
     `;
-    const out = execFileSync(process.execPath, ["--input-type=module", "-e", driver], {
+    const out = execFileSync(NODE, ["--input-type=module", "-e", driver], {
       encoding: "utf8",
       env: { ...process.env, API_A: run(before), API_B: run(after) }
     });

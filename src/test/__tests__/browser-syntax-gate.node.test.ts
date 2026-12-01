@@ -36,7 +36,9 @@ function write(relative: string, contents: string): void {
 
 function run(args: readonly string[] = []): { status: number; output: string } {
   try {
-    const stdout = execFileSync(process.execPath, [SCRIPT, "--root", root, ...args], {
+    // `node`, not the runtime running the tests: the gate parses through TypeScript 7's API, whose pipe to the
+    // compiler reads Node's stream internals, so under Bun it fails before it reads a file.
+    const stdout = execFileSync("node", [SCRIPT, "--root", root, ...args], {
       encoding: "utf8",
       stdio: "pipe"
     });

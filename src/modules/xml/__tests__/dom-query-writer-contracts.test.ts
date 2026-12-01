@@ -169,59 +169,34 @@ describe("Xml.StreamWriter and its target", () => {
 
 describe("the writers' attributes", () => {
   it("are checked against the start tag's in time that grows with their number", () => {
-    // CPU time where the platform has it: wall-clock counts the time a loaded machine leaves the
-    // worker descheduled, which inflated the ratio past the bound (215×) with nothing quadratic.
-    const cpu = (globalThis as { process?: { cpuUsage(): { user: number; system: number } } })
-      .process;
-    const cpuNow = (): number => {
-      if (cpu === undefined) {
-        return performance.now();
-      }
-      const { user, system } = cpu.cpuUsage();
-      return (user + system) / 1000;
-    };
     // How long `count` attributes take, or Infinity once `limit` ms pass: a regression to
     // quadratic work must fail the bound, not hold the worker for minutes in a loop no
     // test timeout can interrupt.
     const time = (count: number, limit = Infinity): number => {
       const writer = new Xml.Writer();
       writer.openNode("r");
-      const started = cpuNow();
+      const started = performance.now();
       for (let i = 0; i < count; i++) {
         writer.addAttribute(`a${i}`, i);
-        if ((i & 1023) === 0 && cpuNow() - started > limit) {
+        if ((i & 1023) === 0 && performance.now() - started > limit) {
           return Infinity;
         }
       }
       writer.closeAll();
-      return cpuNow() - started;
+      return performance.now() - started;
     };
-    // 16× the attributes: linear work measures 20–55× here, quadratic at least 256×. Both
-    // sizes are timed alternately, fastest of three each.
+    // 16× the attributes: linear work measures 20–55× here, under load included (hash and
+    // cache growth), quadratic at least 256×. Both sizes take long enough to time without a
+    // floor, and are timed alternately, fastest of three each, so a burst of load slows both.
     // The large run also stops once it passes the bound, or at a ceiling hundreds of times what
     // it takes: a quadratic regression slows the small run too, so a bound relative to it
     // alone would let the large one run for minutes.
     const bound = 128;
     const ceilingMs = 5000;
-    // The small run takes a few milliseconds, below the clock's tick on some platforms
-    // (`cpuUsage` advances in 15.6 ms steps on Windows), where a single run reads as 0 and the
-    // ratio as Infinity. It is therefore repeated until the total spans many ticks.
-    const minSpanMs = 100;
-    const timeSmall = (): number => {
-      const started = cpuNow();
-      let runs = 0;
-      let elapsed = 0;
-      do {
-        time(4000);
-        runs++;
-        elapsed = cpuNow() - started;
-      } while (elapsed < minSpanMs);
-      return elapsed / runs;
-    };
     let small = Infinity;
     let large = Infinity;
     for (let round = 0; round < 3; round++) {
-      small = Math.min(small, timeSmall());
+      small = Math.min(small, time(4000));
       large = Math.min(large, time(64000, Math.min(small * bound, ceilingMs)));
     }
     expect(large / small).toBeLessThan(bound);

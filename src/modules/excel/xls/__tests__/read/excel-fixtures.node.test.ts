@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import { inflateSync } from "node:zlib";
 
 import { readXlsInto } from "@excel/core/workbook-format";
 import { ExcelEncryptedError } from "@excel/errors";
@@ -19,10 +20,37 @@ import {
   LONG_NOTE
 } from "@excel/xls/__tests__/read/excel-source";
 import { parseXlsWorkbook } from "@excel/xls/read/workbook";
+import { concatUint8Arrays } from "@utils/binary";
 import { describe, expect, it } from "vitest";
 
 const data = (name: string): Uint8Array =>
   new Uint8Array(readFileSync(fileURLToPath(new URL(`../data/${name}`, import.meta.url))));
+
+/**
+ * A PNG as its chunks, with the compressed image data inflated: what it shows, not how its compressor packed it —
+ * the source PNG was deflated by Node's zlib, and Bun's packs the same pixels into other bytes.
+ */
+function pngContent(png: Uint8Array): { type: string; data: Uint8Array }[] {
+  const view = new DataView(png.buffer, png.byteOffset, png.byteLength);
+  const chunks: { type: string; data: Uint8Array }[] = [];
+  const idat: Uint8Array[] = [];
+  for (let at = 8; at < png.length;) {
+    const length = view.getUint32(at);
+    const type = String.fromCharCode(...png.subarray(at + 4, at + 8));
+    const body = png.subarray(at + 8, at + 8 + length);
+    if (type === "IDAT") {
+      idat.push(body);
+    } else {
+      chunks.push({ type, data: body });
+    }
+    at += 12 + length;
+  }
+  return [
+    { type: "signature", data: png.subarray(0, 8) },
+    ...chunks,
+    { type: "IDAT", data: new Uint8Array(inflateSync(concatUint8Arrays(idat))) }
+  ];
+}
 
 /** The source workbook as the XLSX reader gives it — what Excel was handed. */
 async function readSource(build: () => Promise<Workbook.Handle> | Workbook.Handle) {
@@ -183,7 +211,7 @@ describe("reading the .xls Microsoft Excel saved", () => {
       const media = (Workbook.getModel(wb).media as { buffer?: Uint8Array }[])[
         Number(model.imageId)
       ];
-      expect(media?.buffer).toEqual(largePng());
+      expect(media?.buffer && pngContent(media.buffer)).toEqual(pngContent(largePng()));
     });
 
     it("reads a note longer than one Continue record, with its formatting", async () => {
