@@ -19,7 +19,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 
 import { Archive, ArchiveError } from "@archive";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it, vi } from "vitest";
 
 const dir = mkdtempSync(path.join(tmpdir(), "documonster-archive-file-view-"));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
@@ -299,8 +299,19 @@ describe("ArchiveFile writes agree with the view", () => {
         })
         .addFile(diskFile)
         .appendStream(streamOf("s"), "s.txt");
-    const streamed = Archive.ArchiveFile.fromBuffer(await collect(make().stream()));
-    const buffered = Archive.ArchiveFile.fromBuffer(await make().toBuffer());
+    // The undated stream is stamped when it is added, so both sources must be built at one
+    // instant: otherwise the two stamps can fall either side of a 2-second DOS time boundary.
+    vi.useFakeTimers({ toFake: ["Date"], now: fixedTime });
+    let streamSource: Archive.ArchiveFile;
+    let bufferSource: Archive.ArchiveFile;
+    try {
+      streamSource = make();
+      bufferSource = make();
+    } finally {
+      vi.useRealTimers();
+    }
+    const streamed = Archive.ArchiveFile.fromBuffer(await collect(streamSource.stream()));
+    const buffered = Archive.ArchiveFile.fromBuffer(await bufferSource.toBuffer());
     const stable = async (file: Archive.ArchiveFile) =>
       (await file.getEntries()).map(entry => ({
         ...recorded(entry),
