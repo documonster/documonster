@@ -203,10 +203,25 @@ describe("the writers' attributes", () => {
     // alone would let the large one run for minutes.
     const bound = 128;
     const ceilingMs = 5000;
+    // The small run takes a few milliseconds, below the clock's tick on some platforms
+    // (`cpuUsage` advances in 15.6 ms steps on Windows), where a single run reads as 0 and the
+    // ratio as Infinity. It is therefore repeated until the total spans many ticks.
+    const minSpanMs = 100;
+    const timeSmall = (): number => {
+      const started = cpuNow();
+      let runs = 0;
+      let elapsed = 0;
+      do {
+        time(4000);
+        runs++;
+        elapsed = cpuNow() - started;
+      } while (elapsed < minSpanMs);
+      return elapsed / runs;
+    };
     let small = Infinity;
     let large = Infinity;
     for (let round = 0; round < 3; round++) {
-      small = Math.min(small, time(4000));
+      small = Math.min(small, timeSmall());
       large = Math.min(large, time(64000, Math.min(small * bound, ceilingMs)));
     }
     expect(large / small).toBeLessThan(bound);

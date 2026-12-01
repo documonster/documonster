@@ -76,7 +76,7 @@ export function tokenizeHtml(html: string, emit: (token: HtmlToken) => void): vo
       const end = html.indexOf(">", lt + 2);
       if (end < 0) {
         flushText(lt);
-        i = textStart = length;
+        textStart = length;
         break;
       }
       flushText(lt);
@@ -95,7 +95,7 @@ export function tokenizeHtml(html: string, emit: (token: HtmlToken) => void): vo
     flushText(lt);
     const tag = readStartTag(html, lt);
     if (tag === undefined) {
-      i = textStart = length;
+      textStart = length;
       break;
     }
     emit({

@@ -67,6 +67,17 @@ describe("sniffTextWorkbook", () => {
     ).toBe("spreadsheetml");
   });
 
+  it("claims Workbook only in the SpreadsheetML namespace its own start tag binds", () => {
+    for (const root of [
+      '<Workbook data="urn:schemas-microsoft-com:office:spreadsheet">',
+      '<ss:Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet">',
+      '<Workbook xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet">',
+      '<Workbook xmlns="urn:other"><x xmlns="urn:schemas-microsoft-com:office:spreadsheet"/>'
+    ]) {
+      expect(sniffTextWorkbook(encode(`<?xml version="1.0"?>${root}`)), root).toBeUndefined();
+    }
+  });
+
   it("recognises a page that opens with a title above its table", () => {
     for (const first of [
       "<p>Statement</p>",
@@ -105,6 +116,33 @@ describe("sniffTextWorkbook", () => {
         encode('<?xml version="1.0"?><html xmlns="http://www.w3.org/1999/xhtml"><table>')
       )
     ).toBe("html");
+    // The namespace must be the root's default one, not a string that contains it.
+    for (const root of [
+      '<html data-x="http://www.w3.org/1999/xhtml">',
+      '<html xmlns="http://www.w3.org/1999/xhtml.evil">',
+      '<html xmlns:h="http://www.w3.org/1999/xhtml">',
+      // Inside another attribute's value, whatever that value holds.
+      `<html title=" xmlns='http://www.w3.org/1999/xhtml'">`,
+      // Not a well-formed start tag, so no attribute of it is read.
+      '<html xmlns="http://www.w3.org/1999/xhtml" xmlns="x">',
+      '<html a=1 xmlns="http://www.w3.org/1999/xhtml">',
+      '<html xmlns="http://www.w3.org/1999/xhtml"'
+    ]) {
+      expect(
+        sniffTextWorkbook(encode(`<?xml version="1.0"?>${root}<table>`)),
+        root
+      ).toBeUndefined();
+    }
+    for (const root of [
+      "<html xmlns='http://www.w3.org/1999/xhtml'>",
+      // A `>` in an earlier value does not end the tag.
+      '<html title="a > b" xmlns="http://www.w3.org/1999/xhtml">',
+      // The value is compared with its references decoded.
+      '<html xmlns="http&#58;//www.w3.org/1999/xhtml">',
+      '<html\n  xmlns = "http://www.w3.org/1999/xhtml" />'
+    ]) {
+      expect(sniffTextWorkbook(encode(`<?xml version='1.0'?>${root}<table>`)), root).toBe("html");
+    }
     expect(sniffTextWorkbook(encode('<?xml version="1.0"?><!DOCTYPE html><html><table>'))).toBe(
       "html"
     );
@@ -185,6 +223,42 @@ describe("HTML cells", () => {
     expect(getValue(ws, "B1")).toBe(-1234.5);
     expect(getStyle(ws, "B1").numFmt).toBe("#,##0.00");
     expect(getValue(ws, "C1")).toBe("00123");
+  });
+
+  it("drops comments and <!-- --> from a style sheet outside strings only", () => {
+    const ws = read(
+      `<style><!-- /* td{color:red} */ .a{mso-number-format:"<!--0"} --> .b/**/.c{mso-number-format:"/*0*/"} ` +
+        `<<!--!-- .d{mso-number-format:"0.0"}</style>` +
+        `<table><tr><td class=a>1</td><td class="b c">2</td><td class=d>3</td></tr></table>`
+    );
+    expect(getStyle(ws, "A1").numFmt).toBe("<!--0");
+    expect(getStyle(ws, "B1").numFmt).toBe("/*0*/");
+    // Removing the inner marker leaves `<!--` in the text, which is not a marker and spoils the selector.
+    expect(getStyle(ws, "C1").numFmt).toBeUndefined();
+  });
+
+  it("reads a style sheet's strings and escapes as one token wherever it scans", () => {
+    const ws = read(
+      // An escaped quote does not end the string, so its `}` does not end the rule.
+      `<style>.e{mso-number-format:"a\\"}"} .f{mso-number-format:"0.0"} ` +
+        // `-->` continues a name it follows (`.x--` and `>`), so the selector is not `.x`.
+        `.x-->{mso-number-format:"0.00"}</style>` +
+        `<table><tr><td class=e>1</td><td class=f>2</td><td class=x>3</td></tr></table>`
+    );
+    expect(getStyle(ws, "A1").numFmt).toBe('a"}');
+    expect(getStyle(ws, "B1").numFmt).toBe("0.0");
+    expect(getStyle(ws, "C1").numFmt).toBeUndefined();
+  });
+
+  it("reads an unquoted url( in a style sheet or a style attribute as one value", () => {
+    const ws = read(
+      `<style>.u{background:url(a/*b{c};d}e);mso-number-format:"0.0"} .v{mso-number-format:"0.00"}</style>` +
+        `<table><tr><td class=u>1</td><td class=v>2</td>` +
+        `<td style="background:url(x;y);mso-number-format:'0.000'">3</td></tr></table>`
+    );
+    expect(getStyle(ws, "A1").numFmt).toBe("0.0");
+    expect(getStyle(ws, "B1").numFmt).toBe("0.00");
+    expect(getStyle(ws, "C1").numFmt).toBe("0.000");
   });
 
   it("applies inline CSS and rich text", () => {

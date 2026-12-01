@@ -8,7 +8,8 @@
  * requires:
  *
  * - **SpreadsheetML**: an `<?mso-application progid="Excel.Sheet"?>` instruction, or a first element named
- *   `Workbook` (any prefix) whose prefix text declares `urn:schemas-microsoft-com:office:spreadsheet`.
+ *   `Workbook` (any prefix) whose own start tag binds its prefix, or the default namespace, to
+ *   `urn:schemas-microsoft-com:office:spreadsheet`.
  * - **HTML**: a first element that is one of the elements such a file starts with — `html`, `head`, `body`, `meta`,
  *   `title`, `style`, `table`, `caption`, `colgroup`, `col`, `thead`, `tbody`, `tfoot`, `tr`, `td`, `th`, `div` —
  *   or an `<!DOCTYPE html>`. A page that opens with a heading or a line of text in markup (`p`, `span`, `font`, `br`,
@@ -25,6 +26,8 @@
 
 import { asciiView, byteOrderMark, isMhtml, unmarkedUtf16 } from "@excel/xls/text/prefix";
 import { isHtmlSpace } from "@utils/html-entities";
+import { xmlDecode } from "@utils/xml-encode";
+import { isNameChar, isNameStartChar, isS } from "@xml/chars";
 
 /** How much of a file the sniffer looks at — enough for a long licence comment ahead of the first element. */
 export const SNIFF_PREFIX_BYTES = 65536;
@@ -142,7 +145,12 @@ export function sniffTextWorkbook(bytes: Uint8Array): "html" | "spreadsheetml" |
       return undefined;
     }
     const local = match[2]!;
-    if (local === "Workbook" && (sawMsoApplication || text.includes(SPREADSHEET_NS, i))) {
+    const prefix = match[1]?.slice(0, -1);
+    // The element's namespace, from its own start tag: the root has no ancestor to inherit one from.
+    const namespace = xmlStartTagAttributes(text, i + match[0].length)?.get(
+      prefix === undefined ? "xmlns" : `xmlns:${prefix}`
+    );
+    if (local === "Workbook" && (sawMsoApplication || namespace === SPREADSHEET_NS)) {
       return "spreadsheetml";
     }
     if (sawMsoApplication) {
@@ -151,15 +159,11 @@ export function sniffTextWorkbook(bytes: Uint8Array): "html" | "spreadsheetml" |
     if (sawDoctypeHtml) {
       return "html";
     }
-    if (match[1] !== undefined) {
+    if (prefix !== undefined) {
       return undefined;
     }
-    if (sawXmlDeclaration) {
-      const end = text.indexOf(">", i);
-      const tag = text.slice(i, end < 0 ? text.length : end);
-      if (!tag.includes(XHTML_NS)) {
-        return undefined;
-      }
+    if (sawXmlDeclaration && namespace !== XHTML_NS) {
+      return undefined;
     }
     const name = local.toLowerCase();
     if (HTML_FIRST_ELEMENTS.has(name)) {
@@ -169,6 +173,52 @@ export function sniffTextWorkbook(bytes: Uint8Array): "html" | "spreadsheetml" |
       return "html";
     }
     return undefined;
+  }
+}
+
+/**
+ * The attributes of the XML start tag whose name ends at `from`, with references decoded, or `undefined` when the
+ * tag is not well-formed or does not end within `text` — so a value is never read out of another attribute's text.
+ */
+function xmlStartTagAttributes(text: string, from: number): Map<string, string> | undefined {
+  const attributes = new Map<string, string>();
+  let i = from;
+  for (;;) {
+    const separated = i < text.length && isS(text.charCodeAt(i));
+    while (i < text.length && isS(text.charCodeAt(i))) {
+      i++;
+    }
+    if (text[i] === ">" || text.startsWith("/>", i)) {
+      return attributes;
+    }
+    const first = text.codePointAt(i);
+    if (!separated || first === undefined || !isNameStartChar(first)) {
+      return undefined;
+    }
+    const nameStart = i;
+    i += first > 0xffff ? 2 : 1;
+    for (let c = text.codePointAt(i); c !== undefined && isNameChar(c); c = text.codePointAt(i)) {
+      i += c > 0xffff ? 2 : 1;
+    }
+    const name = text.slice(nameStart, i);
+    while (i < text.length && isS(text.charCodeAt(i))) {
+      i++;
+    }
+    if (text[i] !== "=") {
+      return undefined;
+    }
+    i++;
+    while (i < text.length && isS(text.charCodeAt(i))) {
+      i++;
+    }
+    const quote = text[i];
+    const close = quote === '"' || quote === "'" ? text.indexOf(quote, i + 1) : -1;
+    const raw = close < 0 ? "<" : text.slice(i + 1, close);
+    if (raw.includes("<") || attributes.has(name)) {
+      return undefined;
+    }
+    attributes.set(name, xmlDecode(raw));
+    i = close + 1;
   }
 }
 

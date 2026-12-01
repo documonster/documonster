@@ -198,9 +198,8 @@ describe("BIFF8 formula tokens", () => {
 
   it("decodes areas, whole columns and whole rows", () => {
     expect(decode([0x25, 0, 0, 9, 0, 0, 0xc0, 1, 0xc0])).toBe("A1:B10");
-    expect(decode([0x25, 0, 0, 0xff, 0xff, 0, 0x40, 0, 0x40])).toBe(
-      "$A:$A".replaceAll("$A", "A").replace("A:A", "A:A")
-    );
+    // Relative columns, so no `$`.
+    expect(decode([0x25, 0, 0, 0xff, 0xff, 0, 0x40, 0, 0x40])).toBe("A:A");
     expect(decode([0x25, 0, 0, 0, 0, 0, 0x00, 0xff, 0x00])).toBe("$1:$1");
   });
 

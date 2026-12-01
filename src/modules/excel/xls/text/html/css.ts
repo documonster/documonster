@@ -13,6 +13,7 @@
 
 import { parseCssDeclarations } from "@utils/css-declarations";
 import type { CssDeclarations } from "@utils/css-declarations";
+import { cssBlockEnd, cssTokenEnd, isCssComment, isCssMarker } from "@utils/css-tokens";
 import { parseCssColor as parseColor } from "@utils/svg-lex";
 import { rgb01ToHex } from "@utils/theme-colors";
 import { pixelToPoints } from "@utils/units";
@@ -35,52 +36,42 @@ export interface StyleSheet {
 export function parseStyleSheet(texts: readonly string[]): StyleSheet {
   const rules: CssRule[] = [];
   for (const text of texts) {
-    const css = text.replace(/\/\*[^]*?\*\//g, "").replace(/<!--|-->/g, "");
+    // The prelude of the rule being read, as its comma-separated selectors.
+    let selectors: string[] = [""];
     let i = 0;
-    while (i < css.length) {
-      const open = css.indexOf("{", i);
-      if (open < 0) {
-        break;
-      }
-      const prelude = css.slice(i, open).trim();
-      const close = matchingBrace(css, open);
-      const body = css.slice(open + 1, close);
-      i = close + 1;
-      if (prelude.startsWith("@")) {
+    while (i < text.length) {
+      const ch = text[i];
+      if (ch === "{") {
+        const close = cssBlockEnd(text, i);
+        const prelude = selectors.map(selector => selector.trim());
+        // An at-rule (`@page`, `@media`, `@font-face`) is skipped with its block.
+        if (!prelude[0]!.startsWith("@")) {
+          const declarations = parseCssDeclarations(text.slice(i + 1, close));
+          for (const selector of prelude) {
+            const parsed = parseSelector(selector);
+            if (parsed) {
+              rules.push({ ...parsed, order: rules.length, declarations });
+            }
+          }
+        }
+        selectors = [""];
+        i = close + 1;
         continue;
       }
-      // A stray `;` or an at-statement (`@import …;`) before the selector.
-      const selectorText = prelude.slice(prelude.lastIndexOf(";") + 1).trim();
-      const declarations = parseCssDeclarations(body);
-      for (const selector of selectorText.split(",")) {
-        const parsed = parseSelector(selector.trim());
-        if (parsed) {
-          rules.push({ ...parsed, order: rules.length, declarations });
-        }
+      const end = cssTokenEnd(text, i);
+      if (ch === ";") {
+        // A stray `;` or an at-statement (`@import …;`) before the selector.
+        selectors = [""];
+      } else if (ch === ",") {
+        selectors.push("");
+      } else if (!isCssComment(text, i) && !isCssMarker(text, i)) {
+        selectors[selectors.length - 1] += text.slice(i, end);
       }
+      i = end;
     }
   }
   rules.sort((a, b) => a.specificity - b.specificity || a.order - b.order);
   return { rules };
-}
-
-function matchingBrace(css: string, open: number): number {
-  let depth = 0;
-  for (let i = open; i < css.length; i++) {
-    const ch = css[i];
-    if (ch === '"' || ch === "'") {
-      const end = css.indexOf(ch, i + 1);
-      i = end < 0 ? css.length : end;
-    } else if (ch === "{") {
-      depth++;
-    } else if (ch === "}") {
-      depth--;
-      if (depth === 0) {
-        return i;
-      }
-    }
-  }
-  return css.length;
 }
 
 function parseSelector(

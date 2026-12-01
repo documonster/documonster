@@ -1199,14 +1199,10 @@ function isError(value: unknown): value is { readonly error: string } {
 }
 
 function isRichText(
-  value: unknown
+  value: object
 ): value is { readonly richText: readonly { readonly text?: string; readonly font?: object }[] } {
-  return (
-    typeof value === "object" &&
-    value !== null &&
-    Array.isArray((value as { richText?: unknown }).richText) &&
-    (value as { richText: unknown[] }).richText.length > 0
-  );
+  const runs = (value as { richText?: unknown }).richText;
+  return Array.isArray(runs) && runs.length > 0;
 }
 
 /** The construct a formula-encoder error names, as a loss. */
