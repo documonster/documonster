@@ -155,6 +155,20 @@ export function aesCbcEncryptRaw(
 }
 
 /**
+ * AES-ECB encryption of a whole number of 16-byte blocks (no padding, no IV), each block
+ * independently: what a counter mode whose counter layout Web Crypto cannot express (WinZip's
+ * little-endian one) needs to produce its keystream in one call rather than one per block.
+ *
+ * @throws if the length is not a multiple of 16.
+ */
+export function aesEcbEncryptBlocks(blocks: Uint8Array, key: Uint8Array): Uint8Array {
+  if (blocks.length % 16 !== 0) {
+    throw new Error("aesEcbEncryptBlocks: length must be a multiple of 16");
+  }
+  return aesEcbEncrypt(blocks, key);
+}
+
+/**
  * AES-ECB encryption of a single 16-byte block (no padding, no IV).
  */
 export function aesEcbEncrypt(block: Uint8Array, key: Uint8Array): Uint8Array {

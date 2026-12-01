@@ -385,6 +385,18 @@ export function aesCbcEncryptRaw(
   return output;
 }
 
+export function aesEcbEncryptBlocks(blocks: Uint8Array, key: Uint8Array): Uint8Array {
+  if (blocks.length % 16 !== 0) {
+    throw new Error("aesEcbEncryptBlocks: length must be a multiple of 16");
+  }
+  const roundKeys = aesKeyExpansion(key);
+  const output = new Uint8Array(blocks.length);
+  for (let offset = 0; offset < blocks.length; offset += 16) {
+    output.set(aesEncryptBlock(blocks.subarray(offset, offset + 16), roundKeys), offset);
+  }
+  return output;
+}
+
 export function aesEcbEncrypt(block: Uint8Array, key: Uint8Array): Uint8Array {
   const roundKeys = aesKeyExpansion(key);
   return aesEncryptBlock(block, roundKeys);

@@ -487,48 +487,63 @@ describe("DEFLATE Fallback", () => {
      * the tree came out deeper than that — a worksheet of a few MB was enough — and only this library's own lenient
      * inflater could read the result back. Fibonacci-weighted bytes force the deepest trees there are.
      */
-    it("produces codes zlib accepts when the Huffman tree is deeper than 15 bits", () => {
+    function fibonacciWeighted(symbols: number): Uint8Array {
       const fibonacci = [1, 1];
-      while (fibonacci.length < 40) {
+      while (fibonacci.length < symbols) {
         fibonacci.push(fibonacci[fibonacci.length - 1] + fibonacci[fibonacci.length - 2]);
       }
       let seed = 7;
       const random = () => (seed = (seed * 1103515245 + 12345) >>> 0) / 2 ** 32;
-      const inputs: Uint8Array[] = [];
-      for (const symbols of [20, 30, 40]) {
-        const total = fibonacci.slice(0, symbols).reduce((a, b) => a + b, 0);
-        const scale = 400_000 / total;
-        const bytes: number[] = [];
-        fibonacci.slice(0, symbols).forEach((weight, symbol) => {
-          for (let k = Math.max(1, Math.round(weight * scale)); k > 0; k--) {
-            bytes.push(symbol * 6);
-          }
-        });
-        for (let i = bytes.length - 1; i > 0; i--) {
-          const j = Math.floor(random() * (i + 1));
-          [bytes[i], bytes[j]] = [bytes[j], bytes[i]];
+      // 400 000 bytes: the size is what the case needs, not slack — at 40 000 the literals left after
+      // LZ77 no longer build a tree deeper than 15 bits at any level, and the repair goes untested.
+      const total = fibonacci.reduce((x, y) => x + y, 0);
+      const scale = 400_000 / total;
+      const bytes: number[] = [];
+      fibonacci.forEach((weight, symbol) => {
+        for (let k = Math.max(1, Math.round(weight * scale)); k > 0; k--) {
+          bytes.push(symbol * 6);
         }
-        inputs.push(Uint8Array.from(bytes));
+      });
+      for (let i = bytes.length - 1; i > 0; i--) {
+        const j = Math.floor(random() * (i + 1));
+        [bytes[i], bytes[j]] = [bytes[j], bytes[i]];
       }
+      return Uint8Array.from(bytes);
+    }
+
+    // One case per input and level rather than one test over all twenty-four compressions: together they took
+    // about 5 s on a quiet machine, which a loaded one stretched past the 30 s test timeout. Each is a fraction of
+    // a second; the work is the same.
+    const inputs: Array<[string, () => Uint8Array]> = [
+      ["20 Fibonacci-weighted symbols", () => fibonacciWeighted(20)],
+      ["30 Fibonacci-weighted symbols", () => fibonacciWeighted(30)],
+      ["40 Fibonacci-weighted symbols", () => fibonacciWeighted(40)],
       // A worksheet: long repeated runs, which also stretches the length and distance trees.
-      inputs.push(
-        new TextEncoder().encode(
-          Array.from(
-            { length: 60_000 },
-            (_, i) => `<row r="${i}"><c r="A${i}" t="s"><v>${i % 997}</v></c></row>`
-          ).join("")
-        )
-      );
-      for (const input of inputs) {
-        for (const level of [1, 6, 9]) {
-          const compressed = deflateRawCompressed(input, level);
-          expect(Buffer.compare(inflateRawSync(compressed), Buffer.from(input))).toBe(0);
-          const deflater = new SyncDeflater(level);
-          const streamed = Buffer.concat([deflater.write(input), deflater.finish()]);
-          expect(Buffer.compare(inflateRawSync(streamed), Buffer.from(input))).toBe(0);
-        }
+      [
+        "a worksheet",
+        () =>
+          new TextEncoder().encode(
+            Array.from(
+              { length: 60_000 },
+              (_, i) => `<row r="${i}"><c r="A${i}" t="s"><v>${i % 997}</v></c></row>`
+            ).join("")
+          )
+      ]
+    ];
+    const cases = inputs.flatMap(([name, make]) =>
+      [1, 6, 9].map(level => [name, level, make] as const)
+    );
+    it.each(cases)(
+      "produces codes zlib accepts when the Huffman tree is deeper than 15 bits (%s, level %i)",
+      (_name, level, make) => {
+        const input = make();
+        const compressed = deflateRawCompressed(input, level);
+        expect(Buffer.compare(inflateRawSync(compressed), Buffer.from(input))).toBe(0);
+        const deflater = new SyncDeflater(level);
+        const streamed = Buffer.concat([deflater.write(input), deflater.finish()]);
+        expect(Buffer.compare(inflateRawSync(streamed), Buffer.from(input))).toBe(0);
       }
-    });
+    );
 
     it("should decompress zlib output correctly for various data sizes", () => {
       const sizes = [1, 10, 100, 1000, 10000, 50000];

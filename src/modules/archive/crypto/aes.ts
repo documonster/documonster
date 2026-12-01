@@ -27,6 +27,7 @@ import {
 } from "@archive/crypto/aes-format";
 import { checkZipPassword } from "@archive/crypto/zip-crypto";
 import { stringToUint8Array as encodeUtf8, asPlainBytes } from "@utils/binary";
+import { aesEcbEncryptBlocks } from "@utils/crypto";
 import { randomBytes } from "@utils/random-bytes";
 
 export {
@@ -157,17 +158,6 @@ export async function aesComputeHmac(key: Uint8Array, data: Uint8Array): Promise
 }
 
 /**
- * AES-CTR counter block.
- * WinZip uses a little-endian counter starting at 1, held in the low bytes.
- */
-function createCtrCounter(counter: number): Uint8Array {
-  const block = new Uint8Array(16);
-  const view = new DataView(block.buffer);
-  view.setUint32(0, counter, true); // Little-endian counter
-  return block;
-}
-
-/**
  * AES-CTR encryption/decryption (WinZip AES variant).
  *
  * WinZip uses a custom CTR mode that differs from the WebCrypto built-in
@@ -176,11 +166,11 @@ function createCtrCounter(counter: number): Uint8Array {
  * - A LITTLE-ENDIAN counter starting at 1, incremented per block
  *
  * The WebCrypto `AES-CTR` algorithm increments the counter as a BIG-ENDIAN
- * integer, so it can only be relied upon for the first block. To stay
- * interoperable with WinZip / 7-Zip / pyzipper we generate the keystream one
- * block at a time: for each block we AES-encrypt that block's little-endian
- * counter (by running WebCrypto AES-CTR over 16 zero bytes, which yields
- * `AES(counterBlock) XOR 0 = AES(counterBlock)`), then XOR it into the data.
+ * integer, so it can only be relied upon for the first block. The keystream is
+ * therefore built directly: every block's little-endian counter is laid out in
+ * one buffer and AES-ECB-encrypted in a single call, then XORed into the data.
+ * Producing it with one WebCrypto call per 16-byte block, as this did before,
+ * cost an asynchronous round trip per block — about two seconds per megabyte.
  *
  * Note: AES-CTR is symmetric — encrypt and decrypt are the same operation.
  */
@@ -189,33 +179,18 @@ export async function aesCtr(
   data: Uint8Array,
   _encrypt: boolean = true
 ): Promise<Uint8Array> {
-  const crypto = getWebCrypto();
-
-  const aesKey = await crypto.importKey("raw", toArrayBuffer(key), { name: "AES-CTR" }, false, [
-    "encrypt"
-  ]);
-
-  const out = new Uint8Array(data.length);
-  const zeroBlock = new Uint8Array(16);
   const blockCount = Math.ceil(data.length / 16);
-
+  const counters = new Uint8Array(blockCount * 16);
+  const view = new DataView(counters.buffer);
   for (let i = 0; i < blockCount; i++) {
     // WinZip counter starts at 1 for the first block, little-endian.
-    const counterBlock = createCtrCounter(i + 1);
-    const keystreamBuf = await crypto.encrypt(
-      { name: "AES-CTR", counter: toArrayBuffer(counterBlock), length: 128 },
-      aesKey,
-      toArrayBuffer(zeroBlock)
-    );
-    const keystream = new Uint8Array(keystreamBuf);
-
-    const start = i * 16;
-    const end = Math.min(start + 16, data.length);
-    for (let j = start; j < end; j++) {
-      out[j] = data[j]! ^ keystream[j - start]!;
-    }
+    view.setUint32(i * 16, i + 1, true);
   }
-
+  const keystream = aesEcbEncryptBlocks(counters, key);
+  const out = new Uint8Array(data.length);
+  for (let j = 0; j < data.length; j++) {
+    out[j] = data[j]! ^ keystream[j]!;
+  }
   return out;
 }
 

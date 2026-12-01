@@ -199,7 +199,7 @@ describe("Workbook", () => {
       const wb = Workbook.create();
       await Workbook.readFile(wb, excelTestDataPath("graceful-read-no-throw.xlsx"));
       expect(getWorksheets(wb).length).toBeGreaterThan(0);
-    });
+    }, 6000);
 
     it("unexpected xml node should not break parsing", async () => {
       const wb = Workbook.create();
@@ -358,13 +358,13 @@ describe("Workbook", () => {
 
       const stat = await fs.promises.stat(outFile);
       expect(stat.size).toBeGreaterThan(0);
-    }, 6000);
+    });
 
     it("table without autofilter model", async () => {
       const wb = Workbook.create();
       await Workbook.readFile(wb, excelTestDataPath("table-without-autofilter.xlsx"));
       expect(getWorksheets(wb).length).toBeGreaterThan(0);
-    }, 6000);
+    });
 
     describe("worksheet file naming with non-sequential sheetIds", () => {
       it("uses sequential file names regardless of sheetId values", async () => {

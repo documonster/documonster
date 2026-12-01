@@ -169,25 +169,35 @@ describe("Xml.StreamWriter and its target", () => {
 
 describe("the writers' attributes", () => {
   it("are checked against the start tag's in time that grows with their number", () => {
+    // CPU time where the platform has it: wall-clock counts the time a loaded machine leaves the
+    // worker descheduled, which inflated the ratio past the bound (215×) with nothing quadratic.
+    const cpu = (globalThis as { process?: { cpuUsage(): { user: number; system: number } } })
+      .process;
+    const cpuNow = (): number => {
+      if (cpu === undefined) {
+        return performance.now();
+      }
+      const { user, system } = cpu.cpuUsage();
+      return (user + system) / 1000;
+    };
     // How long `count` attributes take, or Infinity once `limit` ms pass: a regression to
     // quadratic work must fail the bound, not hold the worker for minutes in a loop no
     // test timeout can interrupt.
     const time = (count: number, limit = Infinity): number => {
       const writer = new Xml.Writer();
       writer.openNode("r");
-      const started = performance.now();
+      const started = cpuNow();
       for (let i = 0; i < count; i++) {
         writer.addAttribute(`a${i}`, i);
-        if ((i & 1023) === 0 && performance.now() - started > limit) {
+        if ((i & 1023) === 0 && cpuNow() - started > limit) {
           return Infinity;
         }
       }
       writer.closeAll();
-      return performance.now() - started;
+      return cpuNow() - started;
     };
-    // 16× the attributes: linear work measures 20–55× here, under load included (hash and
-    // cache growth), quadratic at least 256×. Both sizes take long enough to time without a
-    // floor, and are timed alternately, fastest of three each, so a burst of load slows both.
+    // 16× the attributes: linear work measures 20–55× here, quadratic at least 256×. Both
+    // sizes are timed alternately, fastest of three each.
     // The large run also stops once it passes the bound, or at a ceiling hundreds of times what
     // it takes: a quadratic regression slows the small run too, so a bound relative to it
     // alone would let the large one run for minutes.

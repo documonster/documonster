@@ -28,6 +28,14 @@ function findRepoRoot(startDir: string): string | undefined {
 
 let cachedOutDir: string | undefined;
 
+/**
+ * The directory test output is written to: a fresh directory under `out/`, one per
+ * worker process, removed when the process exits.
+ *
+ * Every name handed out below it is fixed (`workbook-pivot.test.xlsx`), so a shared
+ * directory let two test runs — or two workers of one run — overwrite each other's
+ * file between its write and its read back.
+ */
 export function testOutDir(): string {
   if (cachedOutDir) {
     return cachedOutDir;
@@ -37,9 +45,10 @@ export function testOutDir(): string {
     findRepoRoot(process.cwd()) ??
     findRepoRoot(path.dirname(fileURLToPath(import.meta.url))) ??
     process.cwd();
-  const outDir = path.join(repoRoot, "out");
-
-  fs.mkdirSync(outDir, { recursive: true });
+  const baseDir = path.join(repoRoot, "out");
+  fs.mkdirSync(baseDir, { recursive: true });
+  const outDir = fs.mkdtempSync(path.join(baseDir, `run-${process.pid}-`));
+  process.once("exit", () => fs.rmSync(outDir, { recursive: true, force: true }));
   cachedOutDir = outDir;
   return outDir;
 }
