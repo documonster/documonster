@@ -1863,8 +1863,10 @@ report.unrecognizedValues; // [{ sheet: "Sheet1", path: "pageSetup.orientation",
 ```
 
 `unrecognizedValues` lists, for either format, every sheet setting the file states with a value outside what the
-setting takes. They are not losses either: the field reads as absent, the text is kept, and an XLSX write puts it back
-unchanged while the field is absent. A value you set takes over; clearing the field again brings the kept text back,
+setting takes, page breaks (`rowBreaks[0].id`) included. They are not losses either: the field reads as absent — or as
+the schema's default where it cannot be absent, as a page break's `id`, `max` and `man` cannot — the text is kept, and
+an XLSX write puts it back unchanged while the field is as the read left it. A value you set takes over; clearing the
+field again brings the kept text back,
 so `Workbook.discardUnrecognizedValues(wb)` is how to remove them — all, or with `{ filter }` the ones you pick by
 sheet, path and text — the filter receives each entry in the same shape the report lists it.
 `Workbook.listUnrecognizedValues(wb)` lists them as the workbook keeps them now, after edits and discards — the

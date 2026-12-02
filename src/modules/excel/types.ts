@@ -1392,21 +1392,39 @@ export interface AddWorksheetOptions {
 // ============================================================================
 // Row Break Types
 // ============================================================================
+/**
+ * A page break between rows, as `CT_Break` describes it (ECMA-376 §18.3.1.1). Every index is zero-based, as the file
+ * stores it: the break sits above row `id + 1` — so `id: 20` starts a page at row 21 — and spans columns `min` to
+ * `max`.
+ */
 export interface RowBreak {
+  /** The zero-based row the break sits above, which is the one-based number of the last row before it. */
   id: number;
+  /** The zero-based last column the break spans; Excel writes `16383` (XFD). */
   max: number;
+  /** The zero-based first column the break spans; absent is the schema's default, 0 (column A). */
   min?: number;
+  /** `1` when a person placed the break, `0` for one Excel computed from the page size. */
   man: number;
+  /** `1` when a pivot table created the break; absent is the schema's default, false. */
+  pt?: number;
 }
 
 // ============================================================================
 // Column Break Types
 // ============================================================================
+/** A page break between columns: {@link RowBreak} with the axes swapped — `id` is a column, `min`/`max` rows. */
 export interface ColBreak {
+  /** The zero-based column the break sits left of, which is the one-based number of the last column before it. */
   id: number;
+  /** The zero-based last row the break spans; Excel writes `1048575`. */
   max: number;
+  /** The zero-based first row the break spans; absent is the schema's default, 0 (row 1). */
   min?: number;
+  /** `1` when a person placed the break, `0` for one Excel computed from the page size. */
   man: number;
+  /** `1` when a pivot table created the break; absent is the schema's default, false. */
+  pt?: number;
 }
 
 // ============================================================================

@@ -47,6 +47,7 @@ import {
 } from "@excel/xlsb/binary";
 import { validationFlags } from "@excel/xlsb/data-validation";
 import { errorCodeOf } from "@excel/xlsb/error-values";
+import type { SheetBreak } from "@excel/xlsb/page-breaks";
 import { PANE } from "@excel/xlsb/pane";
 import { internStyle, type CellFormatTable } from "@excel/xlsb/styles";
 import {
@@ -638,7 +639,24 @@ export function prepareWorksheet(input: WorksheetInput): PreparedWorksheet {
   const headerFooter = worksheet.headerFooter;
   const header = headerFooterText(headerFooter?.oddHeader, "header");
   const footer = headerFooterText(headerFooter?.oddFooter, "footer");
+  // `HorzBrk` / `VertBrk` (MS-XLS) store the model's zero-based indices in 16 bits, and have no flag for who placed a
+  // break: every one is a manual break. So, as in XLSB, an automatic break — Excel's own pagination, recomputed on
+  // open — is not written, rather than being pinned as a manual one.
   const breaks = breaksFromModel(worksheet);
+  const rowBreaks = xlsBreaks(breaks.rows, BIFF8_MAX_COLUMNS - 1);
+  const columnBreaks = xlsBreaks(breaks.columns, BIFF8_MAX_ROWS - 1);
+  const unplaced = rowBreaks.unplaced + columnBreaks.unplaced;
+  if (unplaced > 0) {
+    loseSheet(
+      `${unplaced} page break(s) at a row or column past 65,536, which an .xls record cannot hold`
+    );
+  }
+  const pivotBreaks = [...rowBreaks.placed, ...columnBreaks.placed].filter(
+    entry => entry.pt === 1
+  ).length;
+  if (pivotBreaks > 0) {
+    loseSheet(`pivot table flag of ${pivotBreaks} page break(s)`);
+  }
   const tabRgb = input.palette.resolve(tabColor);
 
   return {
@@ -716,25 +734,17 @@ export function prepareWorksheet(input: WorksheetInput): PreparedWorksheet {
     wsBool |= setup?.fitToPage ? 0x0100 : 0;
     stream.append(BiffId.WsBool, u16(wsBool));
 
-    if (breaks.rows.length > 0) {
-      const payload = new BinaryWriter().writeUint16(breaks.rows.length);
-      for (const entry of breaks.rows) {
-        payload
-          .writeUint16(Math.min(entry.id, BIFF8_MAX_ROWS - 1))
-          .writeUint16(0)
-          .writeUint16(Math.min(entry.max, BIFF8_MAX_COLUMNS - 1));
+    for (const [placed, id] of [
+      [rowBreaks.placed, BiffId.HorizontalPageBreaks],
+      [columnBreaks.placed, BiffId.VerticalPageBreaks]
+    ] as const) {
+      if (placed.length > 0) {
+        const payload = new BinaryWriter().writeUint16(placed.length);
+        for (const entry of placed) {
+          payload.writeUint16(entry.id).writeUint16(entry.min).writeUint16(entry.max);
+        }
+        stream.append(id, payload.toUint8Array());
       }
-      stream.append(BiffId.HorizontalPageBreaks, payload.toUint8Array());
-    }
-    if (breaks.columns.length > 0) {
-      const payload = new BinaryWriter().writeUint16(breaks.columns.length);
-      for (const entry of breaks.columns) {
-        payload
-          .writeUint16(Math.min(entry.id, BIFF8_MAX_COLUMNS - 1))
-          .writeUint16(0)
-          .writeUint16(Math.min(entry.max, BIFF8_MAX_ROWS - 1));
-      }
-      stream.append(BiffId.VerticalPageBreaks, payload.toUint8Array());
     }
 
     stream.append(BiffId.Header, header);
@@ -1056,6 +1066,44 @@ export function prepareWorksheet(input: WorksheetInput): PreparedWorksheet {
 
     stream.append(BiffId.Eof);
     return stream.toUint8Array();
+  }
+
+  /** A page break as an `.xls` record holds it. */
+  interface XlsBreak {
+    readonly id: number;
+    readonly min: number;
+    readonly max: number;
+    readonly pt?: number;
+  }
+
+  /**
+   * The manual breaks of one axis as `HorzBrk` / `VertBrk` hold them, and how many have no form there.
+   *
+   * `edge` is the last index across the break on an .xls sheet. A span that reaches past it from inside the sheet ends
+   * there — the same span on a smaller sheet, and what Excel writes for a full-width break (`max` 16383 becomes 255).
+   * Every other index is written as it is, as Excel writes it, a span lying wholly past the edge included. An index that
+   * does not fit 16 bits has no form, so the break is left out rather than written somewhere else: Excel wraps it, and
+   * its own break above row 70,001 lands above row 4,465.
+   */
+  function xlsBreaks(
+    entries: readonly SheetBreak[],
+    edge: number
+  ): { readonly placed: XlsBreak[]; readonly unplaced: number } {
+    const placed: XlsBreak[] = [];
+    let unplaced = 0;
+    for (const entry of entries) {
+      if (entry.man === 0) {
+        continue;
+      }
+      const min = entry.min ?? 0;
+      const max = min <= edge ? Math.min(entry.max, edge) : entry.max;
+      if (entry.id > 0xffff || min > 0xffff || max > 0xffff) {
+        unplaced++;
+        continue;
+      }
+      placed.push({ id: entry.id, min, max, ...(entry.pt === 1 ? { pt: 1 } : {}) });
+    }
+    return { placed, unplaced };
   }
 
   /** A `Header`/`Footer` payload: empty for none, else the text, cut to what the record holds. */

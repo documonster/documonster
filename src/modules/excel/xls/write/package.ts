@@ -5,6 +5,7 @@ import { encodeCol } from "@excel/utils/address";
 import { definedNameListKey } from "@excel/utils/function-names";
 import { isLambdaParameter, toFileFormula } from "@excel/utils/future-functions";
 import { parseLegacyPasswordHash } from "@excel/utils/legacy-password";
+import { checkSheetSettings } from "@excel/utils/sheet-settings-checks";
 /**
  * A genuine Excel 97–2003 workbook: BIFF8 records in an OLE compound file ([MS-XLS], [MS-CFB]).
  *
@@ -104,6 +105,11 @@ export async function writeXlsPackage(
 ): Promise<XlsWriteResult> {
   const unsupported: string[] = [];
   const worksheets = model.worksheets ?? [];
+  // Plain assignable fields reach the writer unchecked; refuse a value outside the format before writing anything,
+  // as the XLSX and XLSB writers do. Without it a page break's `NaN` was written as row 0.
+  for (const worksheet of worksheets) {
+    checkSheetSettings(`Write XLS (worksheet ${JSON.stringify(worksheet.name)})`, worksheet);
+  }
   const date1904 = model.properties?.date1904 === true;
   const sheetNames = worksheets.map((worksheet, index) => worksheet.name ?? `Sheet${index + 1}`);
   sheetNames.forEach(name => {

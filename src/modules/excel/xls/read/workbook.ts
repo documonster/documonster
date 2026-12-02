@@ -66,6 +66,7 @@ import { type ContainerReadOptions, containerReadLimits } from "@excel/utils/con
 import { statePlainFacets } from "@excel/utils/inherited-format";
 import { keepNumFmtId, showsDate } from "@excel/utils/kept-num-fmt";
 import { formatLegacyPasswordHash } from "@excel/utils/legacy-password";
+import { setAsideInvalidSheetSettings } from "@excel/utils/sheet-settings-checks";
 import { markStoredOrdinaryFormula } from "@excel/utils/stored-formulas";
 import { slideValidation, validationAnchor } from "@excel/utils/validation-anchor";
 import {
@@ -454,6 +455,11 @@ function readInto(
     }
     applier.formats(read);
     applySheet(worksheet, entry.name, read, formats, globals, sharedFormulaCells);
+    // As the XLSX and XLSB readers do: a setting the format rules out is read as absent and kept as read, so the
+    // next write — which checks every setting — never refuses something the caller did not set.
+    for (const item of setAsideInvalidSheetSettings(entry.name, worksheet)) {
+      dropFromSheet(losses, sheet, item);
+    }
     while (sharedFormulaSheets.length < sharedFormulaCells.length) {
       sharedFormulaSheets.push(sheet);
     }

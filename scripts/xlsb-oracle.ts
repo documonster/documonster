@@ -571,6 +571,19 @@ const CASES: Case[] = [
       Cell.setComment(sheet, "A2", { texts: [{ text: "counted" }] } as never);
       return workbook;
     }
+  },
+  {
+    name: "16-page-breaks",
+    covers: "BrtBeginRwBrk, BrtBeginColBrk, BrtBrk — which indices are zero-based",
+    // The model's indices are `CT_Break`'s, which are zero-based, and `BrtBrk`'s are too. The codec once shifted
+    // all three by one, which its own round trip could not see; Excel's Save-As does.
+    build: () => {
+      const workbook = Workbook.create();
+      const sheet = sheetWithData(workbook, "Breaks");
+      Row.addPageBreak(sheet, 20);
+      Column.addPageBreak(sheet, "C");
+      return workbook;
+    }
   }
 ];
 
@@ -583,7 +596,7 @@ const CASES: Case[] = [
 /**
  * Parts Excel writes that this library deliberately does not — **caches, and the reason is the same for both.**
  *
- * Neither is required: every one of the fifteen cases here, and every example a human has opened, loads in
+ * Neither is required: every case here, and every example a human has opened, loads in
  * Excel without them. What they have in common is that each is a *derived* artefact whose only failure mode is
  * being silently wrong, so writing one badly is worse than not writing it.
  *

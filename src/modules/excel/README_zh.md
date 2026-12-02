@@ -1740,8 +1740,8 @@ report.unknownRecords; // 本库没有名字的记录 id —— 不算损失，�
 report.unrecognizedValues; // [{ sheet: "Sheet1", path: "pageSetup.orientation", value: "sideways" }] —— 已原样保留
 ```
 
-`unrecognizedValues` 列出文件里取值超出该设置可取范围的工作表设置，两种格式都会报告。它们同样不算损失：字段读作没有，原文保留，
-只要字段仍是空的，写出 XLSX 时就原样写回。设置字段后以设置的值为准；但把字段再清空，保留的原文又会生效，所以要去掉这些值，
+`unrecognizedValues` 列出文件里取值超出该设置可取范围的工作表设置，两种格式都会报告，分页符（`rowBreaks[0].id`）也在其中。它们同样不算损失：字段读作没有——不能没有的字段（如分页符的 `id`、`max`、`man`）读作 schema 默认值——原文保留，
+只要字段仍是读取时的状态，写出 XLSX 时就原样写回。设置字段后以设置的值为准；但把字段再清空，保留的原文又会生效，所以要去掉这些值，
 请调用 `Workbook.discardUnrecognizedValues(wb)`；传 `{ filter }` 可以按工作表、路径和原文只去掉其中一部分——filter 收到的每一项与报告列出的形状相同。
 `Workbook.listUnrecognizedValues(wb)` 列出工作簿当前保留的值（编辑和丢弃之后）；报告中的列表是读取时的结果。
 

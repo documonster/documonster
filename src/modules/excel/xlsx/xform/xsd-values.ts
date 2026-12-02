@@ -81,6 +81,24 @@ export function parseXsdInt(value: string | undefined): number | undefined {
 }
 
 /**
+ * Parse an OOXML `xsd:unsignedInt` attribute (0 to 2^32-1). See {@link parseXsdInt}: `undefined` for a missing value
+ * or one outside the lexical space — a sign other than `+`, a fraction, trailing garbage — so the caller applies the
+ * attribute's schema default rather than carrying a negative number or `NaN` back to the wire.
+ */
+export function parseXsdUnsignedInt(value: string | undefined): number | undefined {
+  if (value === undefined) {
+    return undefined;
+  }
+  const trimmed = value.trim();
+  // XSD admits a `-` on zero alone (`-0`, `-000`), as `xsd:nonNegativeInteger` does.
+  if (!/^(?:\+?\d+|-0+)$/.test(trimmed)) {
+    return undefined;
+  }
+  const n = Number(trimmed) || 0;
+  return n <= 4294967295 ? n : undefined;
+}
+
+/**
  * Parse an OOXML floating-point attribute (`xsd:double` / `xsd:float`).
  * See {@link parseXsdInt} for the rationale — returns `undefined`
  * instead of `NaN` / `Infinity` so the value never escapes back into

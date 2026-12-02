@@ -1,6 +1,7 @@
 /**
  * The vocabulary of the worksheet settings that are plain assignable fields — `pageSetup` (with its `margins`),
- * `headerFooter`, `properties`, `views` and `state` — and the two things done with it.
+ * `headerFooter`, `properties`, `views`, `state` and the page breaks (`rowBreaks`, `colBreaks`) — and the two things
+ * done with it.
  *
  * A field a caller assigns directly (`ws.pageSetup.orientation = "sideways"`) passes through no function that could
  * check it, so a value outside the file format's vocabulary was written as given and Excel repaired the file. The
@@ -34,7 +35,8 @@ import {
   UNRECOGNIZED_KEY,
   discardUnrecognizedValues,
   listUnrecognizedValues,
-  setAsideValue
+  setAsideValue,
+  unrecognizedEntry
 } from "@utils/unrecognized-values";
 
 /** The settings a sheet carries as plain fields. Every member is optional and may be read from a file. */
@@ -44,6 +46,8 @@ export interface SheetSettings {
   readonly headerFooter?: unknown;
   readonly properties?: unknown;
   readonly views?: unknown;
+  readonly rowBreaks?: unknown;
+  readonly colBreaks?: unknown;
 }
 
 /** ST_SheetState. */
@@ -100,12 +104,31 @@ const ARGB = /^(?:[0-9A-Fa-f]{2})?[0-9A-Fa-f]{6}$/;
 const CELL = /^\$?([A-Za-z]{1,3})\$?(\d{1,7})$/;
 const MAX_COLUMN_SPLIT = 16383;
 const MAX_ROW_SPLIT = 1048575;
+/** The largest `xsd:unsignedInt`. */
+const MAX_UNSIGNED_INT = 4294967295;
 
 type Fields = Record<string, unknown>;
 
+/** How a value outside the vocabulary is to be treated, beyond its path and what was expected. */
+interface InvalidValue {
+  /** The value is a cell reference, refused with `ExcelInvalidAddressError`. */
+  readonly address?: boolean;
+  /**
+   * The field cannot be absent — a page break always has an `id` — so a reader puts this in it, the schema's
+   * default, and sets the text aside with it as `readAs`. A writer refuses an absent value too.
+   */
+  readonly readAs?: number;
+  /**
+   * The value makes the whole item it belongs to one Office refuses, though each field is in range — a page break
+   * that starts after it ends. There is no field to set aside that would leave a break anyone set, so a reader leaves
+   * the item out of this list and reports it as dropped; a writer refuses it, as any other value.
+   */
+  readonly dropFrom?: unknown[];
+}
+
 /** What happens to a value outside the vocabulary: the writer refuses it, a reader drops it. */
 interface Sink {
-  invalid(container: Fields, key: string, path: string, expected: string, address?: boolean): void;
+  invalid(container: Fields, key: string, path: string, expected: string, how?: InvalidValue): void;
 }
 
 function isRecord(value: unknown): value is Fields {
@@ -150,10 +173,15 @@ function fieldChecks(sink: Sink) {
       c: Fields,
       key: string,
       path: string,
-      { min, max, integer }: { min?: number; max?: number; integer?: boolean } = {}
+      {
+        min,
+        max,
+        integer,
+        readAs
+      }: { min?: number; max?: number; integer?: boolean; readAs?: number } = {}
     ): void {
       const v = c[key];
-      if (v === undefined) {
+      if (v === undefined && readAs === undefined) {
         return;
       }
       if (
@@ -170,14 +198,21 @@ function fieldChecks(sink: Sink) {
             : min !== undefined
               ? ` >= ${min}`
               : "";
-        sink.invalid(c, key, path, `${noun}${range}`);
+        sink.invalid(c, key, path, `${noun}${range}`, { readAs });
+      }
+    },
+    /** A flag the model holds as a number, as the page breaks' `man` and `pt` are: `1` or `0`. */
+    flag(c: Fields, key: string, path: string, { readAs }: { readAs?: number } = {}): void {
+      const v = c[key];
+      if ((v !== undefined || readAs !== undefined) && v !== 0 && v !== 1) {
+        sink.invalid(c, key, path, "1 or 0", { readAs });
       }
     },
     cell(c: Fields, key: string, path: string): void {
       const v = c[key];
       // An empty string has always meant "none" here.
       if (v !== undefined && v !== "" && (typeof v !== "string" || !isCell(v))) {
-        sink.invalid(c, key, path, "a cell such as B2 inside A1:XFD1048576", true);
+        sink.invalid(c, key, path, "a cell such as B2 inside A1:XFD1048576", { address: true });
       }
     },
     /** The field as a record to check further, or `undefined` when it is absent, `null`, or refused. */
@@ -198,6 +233,47 @@ function fieldChecks(sink: Sink) {
 function visitSheetSettings(sheet: Fields, sink: Sink): void {
   const f = fieldChecks(sink);
   f.oneOf(sheet, "state", "state", SHEET_STATES);
+
+  // `CT_Break` (ECMA-376 §18.3.1.1): every attribute is optional, which the model expresses as the schema's default.
+  const breaks = (holder: Fields, key: string, path: string): void => {
+    const list = holder[key];
+    if (list === undefined || list === null) {
+      return;
+    }
+    if (!Array.isArray(list)) {
+      sink.invalid(holder, key, path, "an array");
+      return;
+    }
+    list.forEach((entry: unknown, i) => {
+      const at = `${path}[${i}]`;
+      if (!isRecord(entry)) {
+        sink.invalid(list as unknown as Fields, String(i), at, "an object");
+        return;
+      }
+      const index = { min: 0, max: MAX_UNSIGNED_INT, integer: true };
+      f.num(entry, "id", `${at}.id`, { ...index, readAs: 0 });
+      f.num(entry, "max", `${at}.max`, { ...index, readAs: 0 });
+      f.num(entry, "min", `${at}.min`, index);
+      // The schema does not relate the two, but Excel does: it will not open a workbook whose break starts after it
+      // ends (`<brk id="20" min="5" max="2"/>`, either axis), and `BrtBrk` requires the same. Neither field is the
+      // wrong one, so no value can be set aside to leave a break anyone set: a reader leaves the break out and reports
+      // it. Checked only between two numbers the file or the caller gave — not against a `max` that is the default
+      // a reader put in place of text it kept, which is no span the file stated.
+      if (
+        typeof entry.min === "number" &&
+        typeof entry.max === "number" &&
+        Number.isFinite(entry.max) &&
+        unrecognizedEntry(entry, "max") === undefined &&
+        entry.min > entry.max
+      ) {
+        sink.invalid(entry, "min", `${at}.min`, `at most the break's max, ${entry.max}`, {
+          dropFrom: list
+        });
+      }
+      f.flag(entry, "man", `${at}.man`, { readAs: 0 });
+      f.flag(entry, "pt", `${at}.pt`);
+    });
+  };
 
   const setup = f.record(sheet, "pageSetup", "pageSetup");
   if (setup) {
@@ -236,6 +312,9 @@ function visitSheetSettings(sheet: Fields, sink: Sink): void {
     ]) {
       f.bool(setup, flag, `pageSetup.${flag}`);
     }
+    // An older shape of the model kept the breaks here; the binary writers still read them (`breaksFromModel`).
+    breaks(setup, "rowBreaks", "pageSetup.rowBreaks");
+    breaks(setup, "colBreaks", "pageSetup.colBreaks");
   }
 
   const headerFooter = f.record(sheet, "headerFooter", "headerFooter");
@@ -324,6 +403,9 @@ function visitSheetSettings(sheet: Fields, sink: Sink): void {
       }
     });
   }
+
+  breaks(sheet, "rowBreaks", "rowBreaks");
+  breaks(sheet, "colBreaks", "colBreaks");
 }
 
 /**
@@ -336,11 +418,11 @@ export function checkSheetSettings(
   field: (path: string) => string = path => path
 ): void {
   visitSheetSettings(sheet as Fields, {
-    invalid(container, key, settingPath, expected, address) {
+    invalid(container, key, settingPath, expected, how) {
       // The setting's path as the caller named it: `options.pageSetup.orientation`, or `value.orientation` for a setter
       // that takes the one setting.
       const path = field(settingPath);
-      if (address) {
+      if (how?.address) {
         throw new ExcelInvalidAddressError(
           String(container[key]),
           `${where}: ${path} must be ${expected}, got ${describe(container[key])}`
@@ -352,18 +434,33 @@ export function checkSheetSettings(
 }
 
 /**
- * Set aside, in place, every setting a reader parsed that the file format cannot hold: the field is removed and its
- * text kept on the object that held it, so the next write puts it back unchanged. A value with no text to keep — a
- * view that is not an object, a number that is not finite — is dropped. Returns one `Sheet: …` line per value dropped.
+ * Set aside, in place, every setting a reader parsed that the file format cannot hold: the field is removed — or, for
+ * one that cannot be absent, given its schema default — and its text kept on the object that held it, so the next
+ * write puts it back unchanged. A value with no text to keep — a view that is not an object, a number that is not
+ * finite — is dropped, and so is an item no field of which is wrong on its own but which Office refuses whole (a page
+ * break that starts after it ends): there is no value to set aside that would leave what the file meant. Returns one
+ * `Sheet: …` line per value or item dropped, for the reader to report as lost.
  */
 export function setAsideInvalidSheetSettings(sheetName: string, sheet: object): string[] {
   const dropped: string[] = [];
+  const leftOut: [list: unknown[], item: object][] = [];
   visitSheetSettings(sheet as Fields, {
-    invalid(container, key, path, expected) {
+    invalid(container, key, path, expected, how) {
       const value = container[key];
+      if (how?.dropFrom !== undefined) {
+        // Removed once the visit is over, so the list it walks keeps its indices and every path stays the file's.
+        leftOut.push([how.dropFrom, container]);
+        dropped.push(
+          `${sheetName}: ${path} ${describe(value)} is not ${expected}, which Office refuses, so the item was left out`
+        );
+        return;
+      }
+      const readAs = how?.readAs;
       if (Array.isArray(container)) {
         // A view that is not an object: keep the list dense, with a default view in its place.
         container[Number(key)] = {};
+      } else if (readAs !== undefined) {
+        container[key] = readAs;
       } else {
         delete container[key];
       }
@@ -375,14 +472,20 @@ export function setAsideInvalidSheetSettings(sheetName: string, sheet: object): 
             : undefined;
       // The sheet's own fields (its state) are not carried as a container, so there is nowhere to keep one.
       if (text !== undefined && !Array.isArray(container) && container !== sheet) {
-        setAsideValue(container, key, text);
+        setAsideValue(container, key, text, readAs === undefined ? {} : { readAs });
       } else {
         dropped.push(
-          `${sheetName}: ${path} ${describe(value)} is not ${expected}, and was read as absent`
+          `${sheetName}: ${path} ${describe(value)} is not ${expected}, and was read as ${readAs ?? "absent"}`
         );
       }
     }
   });
+  for (const [list, item] of leftOut) {
+    const at = list.indexOf(item);
+    if (at !== -1) {
+      list.splice(at, 1);
+    }
+  }
   return dropped;
 }
 
@@ -404,6 +507,12 @@ function settingContainers(sheet: Fields): [path: string, container: Fields][] {
   add("properties.outlineProperties", properties?.outlineProperties);
   if (Array.isArray(sheet.views)) {
     sheet.views.forEach((view: unknown, i) => add(`views[${i}]`, view));
+  }
+  for (const key of ["rowBreaks", "colBreaks"]) {
+    const list = sheet[key];
+    if (Array.isArray(list)) {
+      list.forEach((entry: unknown, i) => add(`${key}[${i}]`, entry));
+    }
   }
   return found;
 }
@@ -505,13 +614,31 @@ export function withKeptSheetSettings<T extends SheetSettings>(sheet: T): T {
   }
   const views = Array.isArray(source.views) ? source.views.map(restore) : source.views;
   const headerFooter = restore(source.headerFooter);
+  const rowBreaks = Array.isArray(source.rowBreaks)
+    ? source.rowBreaks.map(restore)
+    : source.rowBreaks;
+  const colBreaks = Array.isArray(source.colBreaks)
+    ? source.colBreaks.map(restore)
+    : source.colBreaks;
+  const unchanged = (list: unknown, from: unknown): boolean =>
+    !Array.isArray(list) || list.every((entry, i) => entry === (from as unknown[])[i]);
   if (
     setup === source.pageSetup &&
     properties === source.properties &&
     headerFooter === source.headerFooter &&
-    (!Array.isArray(views) || views.every((view, i) => view === (source.views as unknown[])[i]))
+    unchanged(views, source.views) &&
+    unchanged(rowBreaks, source.rowBreaks) &&
+    unchanged(colBreaks, source.colBreaks)
   ) {
     return sheet;
   }
-  return { ...sheet, pageSetup: setup, properties, headerFooter, views } as T;
+  return {
+    ...sheet,
+    pageSetup: setup,
+    properties,
+    headerFooter,
+    views,
+    rowBreaks,
+    colBreaks
+  } as T;
 }

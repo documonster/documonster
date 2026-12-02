@@ -1841,8 +1841,13 @@ class WorkSheetXform extends BaseXform {
         }
         // A setting outside the format's vocabulary is read as absent and kept as read, so that writing the sheet back
         // neither refuses a value the caller never set nor loses one the file had. `readWithDiagnostics` reports it.
-        // Every value this reader parses has text to keep, so nothing is dropped here.
-        setAsideInvalidSheetSettings("worksheet", this.model);
+        // Every value this reader parses has text to keep; what is dropped is an item Office refuses whole (a page
+        // break that starts after it ends). The part does not know its sheet's name, so each line is worded after it
+        // — `": rowBreaks[0].min …"`, a `DroppedWhenRead` detail — and the read reports it under the name (`reconcile`).
+        const dropped = setAsideInvalidSheetSettings("", this.model);
+        if (dropped.length > 0) {
+          this.model.droppedSettings = dropped;
+        }
 
         return false;
       }

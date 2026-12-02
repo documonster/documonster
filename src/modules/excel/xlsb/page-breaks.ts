@@ -1,56 +1,55 @@
-import { XLSB_MAX_COLUMNS, XLSB_MAX_ROWS, XlsbReader } from "@excel/xlsb/binary";
+import { XlsbReader } from "@excel/xlsb/binary";
 /**
  * Page breaks: `BrtBrk` inside a `BrtBeginRwBrk` or `BrtBeginColBrk` scope.
  *
  * **The record does not say which axis it is on.** All three of its indices are `Rw_Col` — an untyped
  * 32-bit index — and their meaning comes entirely from which scope encloses the record. In a row-break
  * scope `unRwCol` is a row and the other two bound it across columns; in a column-break scope the roles
- * swap. So there is one codec here taking an axis, rather than two that would drift.
+ * swap. Since no index is converted or bounded here, one codec serves both scopes without knowing which.
  *
- * Layout from MS-XLSB 2.4.315, whose own example is the fixture below: a horizontal break at row 8
- * spanning columns A to Z is `unRwCol = 7`, `unColRwStrt = 0`, `unColRwEnd = 25`.
- *
- * No workbook in the pinned corpus contains one, so the layout is the specification's and the values
- * are registered as inferred. What made this worth writing anyway is that absence: the corpus is
- * twenty-three *test fixtures*, not a sample of what people build, and a page break is something a
- * person sets deliberately on a sheet they intend to print.
+ * Layout from MS-XLSB 2.4.315. **Every index is zero-based, in the record and in the model alike**, so none
+ * is converted: `CT_Break` stores the same three numbers (ECMA-376 §18.3.1.1: "zero-based row or column Id
+ * of the page break. Breaks occur above the specified row and left of the specified column"). Excel shows
+ * it: saving `<brk id="20" max="16383" man="1"/>` as `.xlsb` writes `unRwCol = 20`, `unColRwStrt = 0`,
+ * `unColRwEnd = 16383`. This codec used to treat the model as one-based and shift every index by one, so a
+ * break moved a row (or column) earlier on each write and a row later on each read — a round trip through
+ * this library alone hid it, and only a file crossing to Excel or to XLSX showed it.
  */
 import { BinaryWriter } from "@utils/binary";
 
-/** Which collection a break belongs to, and therefore what its indices mean. */
-export type BreakAxis = "row" | "column";
-
 /**
- * One page break, in the model's shape.
+ * One page break, in the model's shape (`RowBreak` / `ColBreak`).
  *
- * `id` is the row or column the break sits *before*, one-based as the public API and the XLSX model use
- * it. `min`/`max` bound the break across the other axis; `man` records whether a person placed it or
- * Excel did when the content overflowed the page.
+ * `id` is the zero-based row or column the break sits before. `min`/`max` bound the break across the other
+ * axis, zero-based; an absent `min` is 0. `man` records whether a person placed it or Excel did when the
+ * content overflowed the page, and `pt` whether a pivot table did.
  */
 export interface SheetBreak {
   readonly id: number;
   readonly min?: number;
   readonly max: number;
   readonly man: number;
+  readonly pt?: number;
 }
 
-/** Serialise a `BrtBrk`. */
-export function encodeBreak(entry: SheetBreak, axis: BreakAxis): Uint8Array {
-  // The model is one-based on both axes and the record is zero-based on both. Converting here rather
-  // than at the call sites is the point of this module: the row and column paths differ only in which
-  // limit they clamp to, and a conversion written twice is a conversion that ends up applied once.
-  const limit = axis === "row" ? XLSB_MAX_ROWS : XLSB_MAX_COLUMNS;
-  const across = axis === "row" ? XLSB_MAX_COLUMNS : XLSB_MAX_ROWS;
+/**
+ * Serialise a `BrtBrk`.
+ *
+ * Every index is written as the model holds it, including one past the sheet's edge: that is what Excel writes, having
+ * read `<brk id="2000000"/>` or `max="99999"` from an XLSX, and what it reads back. Clamping them, as this did, put a
+ * break above the last row and turned a span lying past the edge into one on the last column — places nobody set.
+ * The writers' check has made every index an `xsd:unsignedInt`, which is what a `Rw_Col` holds, and `min <= max`.
+ */
+export function encodeBreak(entry: SheetBreak): Uint8Array {
   return (
     new BinaryWriter()
-      .writeUint32(clamp(entry.id - 1, limit))
-      .writeUint32(clamp((entry.min ?? 1) - 1, across))
-      .writeUint32(clamp(entry.max - 1, across))
+      .writeUint32(entry.id)
+      .writeUint32(entry.min ?? 0)
+      .writeUint32(entry.max)
       // `fMan`: set when a person placed the break. An automatic break is Excel's own pagination and is
       // recomputed on open, so writing one back would pin a decision nobody made.
       .writeUint32(entry.man === 0 ? 0 : 1)
-      // `fPivot`: this writer does not model pivot tables, so a break it emits is never one of theirs.
-      .writeUint32(0)
+      .writeUint32(entry.pt === 1 ? 1 : 0)
       .toUint8Array()
   );
 }
@@ -63,14 +62,17 @@ export function readBreak(payload: Uint8Array, part: string): SheetBreak | undef
     const min = reader.readUint32();
     const max = reader.readUint32();
     const man = reader.readUint32();
-    return { id: id + 1, min: min + 1, max: max + 1, man: man === 0 ? 0 : 1 };
+    const pivot = reader.readUint32();
+    // `min` and `pt` are left out at their defaults, as the XLSX reader leaves them out of a break Excel wrote.
+    return {
+      id,
+      ...(min === 0 ? {} : { min }),
+      max,
+      man: man === 0 ? 0 : 1,
+      ...(pivot === 0 ? {} : { pt: 1 })
+    };
   } catch {
     // A truncated record costs that break, not the sheet.
     return undefined;
   }
-}
-
-/** A zero-based index the record can hold. */
-function clamp(value: number, limit: number): number {
-  return Math.max(0, Math.min(Math.trunc(value), limit - 1));
 }

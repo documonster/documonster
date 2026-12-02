@@ -697,9 +697,9 @@ export function worksheetEpilogueRecords(
   // `BrtBeginRwBrk` carries the count *twice*: `ibrkMac` and `ibrkManMac`, which the specification's MUST
   // makes equal. Only manual breaks are written, which is what makes that true — an automatic break is
   // Excel's own pagination, recomputed on open, so writing one back would pin a decision nobody made.
-  for (const [scope, breaks, axis] of [
-    ["RwBrk", rowBreaks, "row"],
-    ["ColBrk", columnBreaks, "column"]
+  for (const [scope, breaks] of [
+    ["RwBrk", rowBreaks],
+    ["ColBrk", columnBreaks]
   ] as const) {
     const manual = breaks.filter(entry => entry.man !== 0);
     if (manual.length === 0) {
@@ -708,7 +708,7 @@ export function worksheetEpilogueRecords(
     const count = new BinaryWriter().writeUint32(manual.length).writeUint32(manual.length);
     records.push(record(`BrtBegin${scope}`, count.toUint8Array()));
     for (const entry of manual) {
-      records.push(record("BrtBrk", encodeBreak(entry, axis)));
+      records.push(record("BrtBrk", encodeBreak(entry)));
     }
     records.push(record(`BrtEnd${scope}`));
   }

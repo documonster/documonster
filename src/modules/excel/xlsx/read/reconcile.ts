@@ -9,6 +9,7 @@ import type {
   ParsedCacheDefinition
 } from "@excel/core/pivot-table";
 import { restateRenamedTableReferences } from "@excel/core/table-references";
+import type { DroppedWhenRead } from "@excel/core/unsupported";
 import type { ExternalLinkModel } from "@excel/core/workbook.browser";
 import { xlsxPartError } from "@excel/utils/file-content-errors";
 import { OOXML_PATHS, pivotTablePathFromName, worksheetPath } from "@excel/utils/ooxml-paths";
@@ -337,6 +338,19 @@ export async function reconcile(model: any, options?: XlsxOptions): Promise<void
   model.readLost = (model.styles?.listDanglingNumFmts?.() ?? []).map(
     (line: string) => `${OOXML_PATHS.xlStyles}: ${line}`
   );
+  // What a sheet part dropped (`WorkSheetXform`'s `droppedSettings`), reported under the sheet's name and carried as
+  // `droppedWhenRead`, so every later write says so too — as the XLSB and `.xls` readers do for theirs.
+  const droppedWhenRead: DroppedWhenRead[] = [];
+  for (const worksheet of model.worksheets) {
+    for (const detail of (worksheet.droppedSettings as string[] | undefined) ?? []) {
+      model.readLost.push(`${worksheet.name}${detail}`);
+      droppedWhenRead.push({ sheetId: worksheet.id, detail });
+    }
+    delete worksheet.droppedSettings;
+  }
+  if (droppedWhenRead.length > 0) {
+    model.droppedWhenRead = droppedWhenRead;
+  }
   // Preserve named cell styles (OOXML cellStyles) for round-trip fidelity
   if (model.styles?.getNamedStyles) {
     const namedStyles = model.styles.getNamedStyles();

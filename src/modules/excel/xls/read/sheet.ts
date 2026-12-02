@@ -199,8 +199,8 @@ export interface XlsReadSheet {
   fitToPage?: boolean;
   outlineProperties?: { summaryBelow?: false; summaryRight?: false };
   /** Manual page breaks, as the model's `RowBreak` / `ColBreak`: the first row or column of the new page. */
-  readonly rowBreaks: { id: number; min: number; max: number; man: number }[];
-  readonly columnBreaks: { id: number; min: number; max: number; man: number }[];
+  readonly rowBreaks: { id: number; min?: number; max: number; man: number }[];
+  readonly columnBreaks: { id: number; min?: number; max: number; man: number }[];
   /** Styled blank cells collected into rectangles, under `blankCells: "collapse"`. */
   styledBlanks: readonly StyledBlankRange[];
   readonly undecodedFormulas: string[];
@@ -824,9 +824,10 @@ export function readWorksheet(
           const id = cursor.u16();
           const min = cursor.u16();
           const max = cursor.u16();
+          // `min` is left out at its default, 0, as the XLSX reader leaves it out of a break Excel wrote.
           (record.id === BiffId.HorizontalPageBreaks ? sheet.rowBreaks : sheet.columnBreaks).push({
             id,
-            min,
+            ...(min === 0 ? {} : { min }),
             max,
             man: 1
           });

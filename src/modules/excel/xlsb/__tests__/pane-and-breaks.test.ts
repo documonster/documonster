@@ -8,7 +8,7 @@
  * because the reader and the writer made the same mistake and cancelled it out.
  */
 import { extractAll } from "@archive/unzip/extract";
-import { Cell, Workbook } from "@excel";
+import { Cell, Column, Row, Workbook } from "@excel";
 import { selection } from "@excel/xlsb/defaults";
 import { encodeBreak, readBreak } from "@excel/xlsb/page-breaks";
 import { PANE, encodePane, paneSelections, readPane } from "@excel/xlsb/pane";
@@ -121,29 +121,58 @@ describe("BrtPane", () => {
 });
 
 describe("BrtBrk", () => {
+  /** A `BrtBrk` payload from its five fields. */
+  const brk = (...fields: number[]): Uint8Array => {
+    const payload = new Uint8Array(20);
+    const view = new DataView(payload.buffer);
+    fields.forEach((value, i) => view.setUint32(i * 4, value, true));
+    return payload;
+  };
+
+  it("stores the model's zero-based indices unchanged, as Excel does", () => {
+    // What Excel wrote when it saved `<brk id="20" max="16383" man="1"/>` (a break above row 21) and
+    // `<colBreaks><brk id="3" max="1048575" man="1"/>` as `.xlsb`: the same numbers, none shifted.
+    const excelRow = brk(20, 0, 16383, 1, 0);
+    const excelColumn = brk(3, 0, 1048575, 1, 0);
+    expect(encodeBreak({ id: 20, max: 16383, man: 1 })).toEqual(excelRow);
+    expect(encodeBreak({ id: 3, max: 1048575, man: 1 })).toEqual(excelColumn);
+    expect(readBreak(excelRow, "test")).toEqual({ id: 20, max: 16383, man: 1 });
+    expect(readBreak(excelColumn, "test")).toEqual({ id: 3, max: 1048575, man: 1 });
+  });
+
   it("matches the specification's worked example", () => {
-    // MS-XLSB 2.4.315's own example: a horizontal break at row 8 across columns A to Z is
-    // `unRwCol = 7`, `unColRwStrt = 0`, `unColRwEnd = 25` — the record is zero-based, the model is not.
-    const payload = encodeBreak({ id: 8, min: 1, max: 26, man: 1 }, "row");
-    expect(payload).toHaveLength(20);
-    const view = new DataView(payload.buffer, payload.byteOffset, payload.byteLength);
-    expect(view.getUint32(0, true)).toBe(7);
-    expect(view.getUint32(4, true)).toBe(0);
-    expect(view.getUint32(8, true)).toBe(25);
-    expect(view.getUint32(12, true)).toBe(1); // fMan
-    expect(view.getUint32(16, true)).toBe(0); // fPivot — this writer models no pivot tables
+    // MS-XLSB 2.4.315: a horizontal break at the eighth row across columns A to Z is `unRwCol = 7`,
+    // `unColRwStrt = 0`, `unColRwEnd = 25` — each "the zero-based index of" its row or column, as the model's are.
+    expect(readBreak(brk(7, 0, 25, 1, 0), "test")).toEqual({ id: 7, max: 25, man: 1 });
+    expect(encodeBreak({ id: 7, min: 0, max: 25, man: 1 })).toEqual(brk(7, 0, 25, 1, 0));
   });
 
-  it("reads back what it wrote, on both axes", () => {
-    for (const axis of ["row", "column"] as const) {
-      const entry = { id: 12, min: 2, max: 40, man: 1 };
-      expect(readBreak(encodeBreak(entry, axis), "test")).toEqual(entry);
-    }
+  it("reads back what it wrote", () => {
+    const entry = { id: 12, min: 2, max: 40, man: 1 };
+    expect(readBreak(encodeBreak(entry), "test")).toEqual(entry);
   });
 
-  it("defaults an absent min to the first row or column", () => {
-    const decoded = readBreak(encodeBreak({ id: 5, max: 10, man: 1 }, "row"), "test");
-    expect(decoded?.min).toBe(1);
+  it("writes an index past the sheet's edge as it is, as Excel does", () => {
+    // Excel's Save-As of `<brk id="2000000" max="16383"/>` and of `<brk id="20" min="20000" max="30000"/>` in
+    // `<rowBreaks>`: nothing clamped. Clamping put the first above the last row and the second on column XFD.
+    expect(encodeBreak({ id: 2_000_000, max: 16383, man: 1 })).toEqual(
+      brk(2_000_000, 0, 16383, 1, 0)
+    );
+    expect(encodeBreak({ id: 20, min: 20000, max: 30000, man: 1 })).toEqual(
+      brk(20, 20000, 30000, 1, 0)
+    );
+  });
+
+  it("keeps a pivot table's break", () => {
+    const entry = { id: 12, max: 40, man: 1, pt: 1 };
+    expect(encodeBreak(entry)).toEqual(brk(12, 0, 40, 1, 1));
+    expect(readBreak(brk(12, 0, 40, 1, 1), "test")).toEqual(entry);
+  });
+
+  it("writes an absent min as the first row or column, and reads it back as absent", () => {
+    const payload = encodeBreak({ id: 5, max: 10, man: 1 });
+    expect(payload).toEqual(brk(5, 0, 10, 1, 0));
+    expect(readBreak(payload, "test")).toEqual({ id: 5, max: 10, man: 1 });
   });
 
   it("survives a truncated payload", () => {
@@ -155,10 +184,21 @@ describe("BrtBrk", () => {
       const worksheet = Workbook.addWorksheet(workbook, "S") as unknown as Record<string, unknown>;
       Cell.setValue(worksheet as never, "A1", 1);
       worksheet.rowBreaks = [{ id: 8, min: 1, max: 26, man: 1 }];
-      worksheet.colBreaks = [{ id: 3, min: 1, max: 100, man: 1 }];
+      worksheet.colBreaks = [{ id: 3, max: 1048575, man: 1 }];
     });
     expect(sheet.rowBreaks).toEqual([{ id: 8, min: 1, max: 26, man: 1 }]);
-    expect(sheet.colBreaks).toEqual([{ id: 3, min: 1, max: 100, man: 1 }]);
+    expect(sheet.colBreaks).toEqual([{ id: 3, max: 1048575, man: 1 }]);
+  });
+
+  it("puts a break where Row.addPageBreak and Column.addPageBreak put it", async () => {
+    const sheet = await roundTrip(workbook => {
+      const worksheet = Workbook.addWorksheet(workbook, "S");
+      Cell.setValue(worksheet, "A1", 1);
+      Row.addPageBreak(worksheet, 20);
+      Column.addPageBreak(worksheet, "C");
+    });
+    expect(sheet.rowBreaks).toEqual([{ id: 20, max: 16383, man: 1 }]);
+    expect(sheet.colBreaks).toEqual([{ id: 3, max: 1048575, man: 1 }]);
   });
 
   it("drops an automatic break rather than pinning Excel's own pagination", async () => {

@@ -22,12 +22,13 @@ class ColBreaksXform extends ListXform<PageBreakModel> {
     });
   }
 
-  // Override to add manualBreakCount attribute required by Excel
+  // Override to add manualBreakCount attribute required by Excel: the breaks a person placed (`man`), which is not
+  // every break — an automatic one (`man` absent or false) is Excel's own pagination.
   render(xmlStream: XmlSink, model?: PageBreakModel[]): void {
     if (model && model.length) {
       xmlStream.openNode(this.tag, this.$);
       xmlStream.addAttribute(this.$count, model.length);
-      xmlStream.addAttribute("manualBreakCount", model.length);
+      xmlStream.addAttribute("manualBreakCount", model.filter(entry => entry.man === 1).length);
 
       const { childXform } = this;
       for (const childModel of model) {
