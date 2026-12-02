@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.29.2](https://github.com/documonster/documonster/compare/v0.29.1...v0.29.2) (2026-12-02)
+
+
+### Bug Fixes
+
+* **excel:** Read page breaks as CT_Break defines them, and keep their indices across XLSX, XLSB and XLS ([94a0873](https://github.com/documonster/documonster/commit/94a087301b501fe251619155b7515bb6edb1a11c))
+
 ## [0.29.1](https://github.com/documonster/documonster/compare/v0.29.0...v0.29.1) (2026-12-02)
 
 
