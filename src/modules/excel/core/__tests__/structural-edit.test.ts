@@ -177,6 +177,16 @@ describe("Row.insert / Row.insertMany", () => {
     expect(Cell.getValue(ws, "B3")).not.toHaveProperty("sharedFormula");
   });
 
+  it("reads a member's formula from its master as rewritten in place, after it was read once", () => {
+    const wb = Workbook.create();
+    const ws = Workbook.addWorksheet(wb, "S");
+    Worksheet.fillFormula(ws, "B1:B3", "A1*$D$1");
+    expect(Cell.getFormula(ws, "B2")).toBe("A2*$D$1");
+    Column.splice(ws, 3, 0, []);
+    expect(Cell.getValue(ws, "B2")).toMatchObject({ sharedFormula: "B1" });
+    expect(Cell.getFormula(ws, "B2")).toBe("A2*$E$1");
+  });
+
   it("keeps a member pointing at a plain formula it is shared from", () => {
     const wb = Workbook.create();
     const ws = Workbook.addWorksheet(wb, "S");

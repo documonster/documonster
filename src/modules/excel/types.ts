@@ -593,6 +593,22 @@ export interface CellSharedFormulaValue {
   date1904?: boolean;
 }
 
+/**
+ * The first cell of a shared formula — a formula filled over `ref`, whose other cells are
+ * {@link CellSharedFormulaValue}s naming this one. This is what `Cell.getValue` returns for a filled formula read from a
+ * file or made by `Worksheet.fillFormula`, and setting it declares the fill: the cells `ref` covers that name this cell
+ * follow its formula.
+ */
+export interface CellSharedFormulaMasterValue {
+  formula: string;
+  result?: number | string | boolean | Date | CellErrorValue;
+  /** Must be "shared" for the first cell of a shared formula */
+  shareType: "shared";
+  /** The range the formula is filled over, e.g. "B2:B10" */
+  ref: string;
+  date1904?: boolean;
+}
+
 export interface CellCheckboxValue {
   /** Indicates this is a checkbox value */
   checkbox: boolean;
@@ -610,6 +626,7 @@ export type CellValue =
   | CellHyperlinkValue
   | CellFormulaValue
   | CellArrayFormulaValue
+  | CellSharedFormulaMasterValue
   | CellSharedFormulaValue
   | CellCheckboxValue;
 
@@ -642,6 +659,7 @@ export type CellValueInput =
   | CellHyperlinkValueInput
   | CellFormulaValue
   | CellArrayFormulaValue
+  | CellSharedFormulaMasterValue
   | CellSharedFormulaValue
   | CellCheckboxValue
   | CellFormulaHyperlinkValue;

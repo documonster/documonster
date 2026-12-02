@@ -25,15 +25,21 @@ import type { AnchorData } from "@excel/core/anchor";
  *
  * No file below this one imports the heavy `worksheet.ts`.
  */
-import type { CellData } from "@excel/core/cell";
+import type { CellAfterCall, CellData, SharedFill, SharedFollowerIndex } from "@excel/core/cell";
 import {
   CellTypes,
   cellComment,
   cellCreate,
+  cellDetachSharedFollowers,
+  cellFindSharedFill,
+  checkSharedFormulaWrites,
+  detachSharedFill,
+  cellUnshareFormula,
   cellReadValue,
   cellSetComment,
   cellSetModel,
   cellSetNumFmt,
+  cellReplaceValue,
   cellSetValue,
   cellStoredValue,
   cellType,
@@ -101,6 +107,7 @@ import type {
 } from "@excel/types";
 import { colCache } from "@excel/utils/col-cache";
 import { copyStyle } from "@excel/utils/copy-style";
+import { listOffset } from "@excel/utils/numbered-values";
 import { excelNameKey, sheetNameKey } from "@utils/name-key";
 import { isRecordArgument } from "@utils/object";
 
@@ -280,6 +287,13 @@ export interface WorksheetData {
    * @internal
    */
   _styledBlanks?: StyledBlankGrid;
+  /**
+   * The sheet's shared-formula dependents by the address of the master they name, so a write over a master finds them
+   * without searching the sheet — kept by `core/cell.ts` (`noteSharedFollower`, `sharedFollowers`), which checks an
+   * entry against the cell before trusting it. Absent until a cell names a master.
+   * @internal
+   */
+  _sharedFollowers?: SharedFollowerIndex;
   /**
    * Relationship id of the drawing this sheet already pointed at, from an XLSB read.
    *
@@ -1090,44 +1104,99 @@ export function rowGetCell(r: RowData, col: string | number): CellData {
 }
 
 export function rowSetValues(r: RowData, value: RowValues): void {
+  // Every cell of the row is replaced, so a shared formula whose master it held leaves its dependents their own
+  // formulas, as `cellSetValue` does — unless the value now there declares the same fill again, which is only known once
+  // the new values are laid out. The dependents are found first, while the old masters still hold their formulas.
+  const fills: Array<{ col: number; fill: SharedFill }> = [];
+  for (const cell of r.cells) {
+    const fill = cell === undefined ? undefined : cellFindSharedFill(cell);
+    if (fill !== undefined) {
+      fills.push({ col: cell!.column.number, fill });
+    }
+  }
+  rowReplaceValues(r, value);
+  for (const { col, fill } of fills) {
+    const next = r.cells[col - 1];
+    detachSharedFill(fill, next === undefined ? undefined : cellStoredValue(next));
+  }
+}
+
+/**
+ * Give row `r` the values `value` holds and nothing else. {@link rowSetValues} and the structural edits write rows by
+ * it; the one detaches the fills of the cells it replaces itself, the other has already planned every shared formula
+ * the rows it moves hold. Each value goes into a cell the row has just dropped, which names no dependent — except
+ * through a merge, where `cellSetValue` puts it on the merge's first cell, and that is a write over that cell.
+ */
+export function rowReplaceValues(r: RowData, value: RowValues): void {
   r.cells = [];
+  eachRowValue(r.worksheet, value, (col, item) => {
+    cellSetValue(
+      rowGetCellEx(r, { address: colCache.encodeAddress(r.number, col), row: r.number, col }),
+      item as CellValue
+    );
+  });
+}
+
+/**
+ * Where each value of one row's `value` goes in a row of `ws`: its column, and the index or column key it was found
+ * under. A list is by column ({@link listOffset}) and an object by column key; `undefined` is skipped.
+ * {@link rowReplaceValues} writes by it, and {@link checkSharedFormulaRows} reads it, so the two cannot place a value
+ * differently.
+ */
+export function eachRowValue(
+  ws: WorksheetData,
+  value: RowValues,
+  visit: (col: number, item: unknown, key: number | string) => void
+): void {
   if (!value) {
     // empty row
   } else if (value instanceof Array) {
-    let offset = 0;
-    if (Object.prototype.hasOwnProperty.call(value, "0")) {
-      offset = 1;
-    }
+    const offset = listOffset(value);
     value.forEach((item, index) => {
       if (item !== undefined) {
-        cellSetValue(
-          rowGetCellEx(r, {
-            address: colCache.encodeAddress(r.number, index + offset),
-            row: r.number,
-            col: index + offset
-          }),
-          item
-        );
+        visit(index + offset, item, index);
       }
     });
   } else {
     // `RowObject` is `object` so that plain interfaces are accepted without a
     // cast at every call site; key lookup is read-only, hence the local widening.
     const keyed = value as Record<string, unknown>;
-    eachColumnKey(r.worksheet, (column: ColumnData, key: string) => {
+    eachColumnKey(ws, (column: ColumnData, key: string) => {
       const resolved = resolveColumnKeyValue(keyed, key);
       if (resolved !== undefined) {
-        cellSetValue(
-          rowGetCellEx(r, {
-            address: colCache.encodeAddress(r.number, column.number),
-            row: r.number,
-            col: column.number
-          }),
-          resolved as CellValue
-        );
+        visit(column.number, resolved, key);
       }
     });
   }
+}
+
+/**
+ * `checkSharedFormulaWrites` for `rows`, written into consecutive rows from `first` — `argumentOf(i)` naming the
+ * argument that holds row `i`, and each value named as `argument[index]` or `argument.key`. `fieldIndex` maps a list's
+ * index back to the caller's, for a list re-numbered before it is laid out (`{ base }`).
+ */
+export function checkSharedFormulaRows(
+  ws: WorksheetData,
+  where: string,
+  first: number,
+  rows: readonly RowValues[],
+  argumentOf: (index: number) => string,
+  options: { after?: CellAfterCall; fieldIndex?: (index: number) => number } = {}
+): void {
+  const { after, fieldIndex = (index: number) => index } = options;
+  checkSharedFormulaWrites(ws, { where, values: rows, depth: 2, after }, write =>
+    rows.forEach((value, i) => {
+      const argument = argumentOf(i);
+      eachRowValue(ws, value, (col, item, key) =>
+        write(
+          first + i,
+          col,
+          item,
+          typeof key === "number" ? `${argument}[${fieldIndex(key)}]` : `${argument}.${key}`
+        )
+      );
+    })
+  );
 }
 
 // =============================================================================
@@ -1218,10 +1287,7 @@ export function columnSetValuesAt(
   if (!v) {
     return;
   }
-  let offset = 0;
-  if (Object.prototype.hasOwnProperty.call(v, "0")) {
-    offset = 1;
-  }
+  const offset = listOffset(v);
   v.forEach((value, index) => {
     cellSetValue(getCell(ws, index + offset, colNumber), value);
   });
@@ -1489,9 +1555,34 @@ export function rowEachCell(
 }
 
 /**
+ * Before {@link rowSplice} moves a row's cells without rewriting what refers to them (`Row.spliceCells`): a shared
+ * formula's master that is removed or moved leaves its dependents their own formulas, and a dependent that moves takes
+ * its own, so every formula keeps the text it had — read from its master's old place, it would change.
+ */
+export function rowUnshareSplicedFormulas(
+  r: RowData,
+  start: number,
+  count: number,
+  inserted: number
+): void {
+  const moves = inserted !== count;
+  const last = moves ? r.cells.length : Math.min(r.cells.length, start + count - 1);
+  for (let col = start; col <= last; col++) {
+    const cell = r.cells[col - 1];
+    if (cell !== undefined) {
+      cellDetachSharedFollowers(cell);
+      if (col >= start + count) {
+        cellUnshareFormula(cell);
+      }
+    }
+  }
+}
+
+/**
  * Splice the cells of a row. The cells move with their stored values; the sheet's links are moved by the caller
  * (`spliceRowHyperlinks`, `rewriteSheetHyperlinks`) before this runs, so an inserted value bringing a link of its own
- * lands at the cell's final place.
+ * lands at the cell's final place. Shared formulas are the caller's too: the structural edit has already pointed each
+ * dependent at its master's new place, so a value is replaced without detaching anything.
  */
 export function rowSplice(r: RowData, start: number, count: number, ...inserts: CellValue[]): void {
   const nKeep = start + count;
@@ -1507,11 +1598,14 @@ export function rowSplice(r: RowData, start: number, count: number, ...inserts: 
       cSrc = r.cells[i - nExpand - 1];
       if (cSrc) {
         cDst = rowGetCell(r, i);
-        cellSetValue(cDst, cSrc._formulaGhostOwner === undefined ? cellStoredValue(cSrc) : null);
+        cellReplaceValue(
+          cDst,
+          cSrc._formulaGhostOwner === undefined ? cellStoredValue(cSrc) : null
+        );
         cDst.style = copyStyle(cSrc.style) ?? {};
         cellSetComment(cDst, cellComment(cSrc));
       } else if (cDst) {
-        cellSetValue(cDst, null);
+        cellReplaceValue(cDst, null);
         cDst.style = {};
         cellSetComment(cDst, undefined);
       }
@@ -1528,7 +1622,10 @@ export function rowSplice(r: RowData, start: number, count: number, ...inserts: 
       cSrc = r.cells[i - 1];
       if (cSrc) {
         cDst = rowGetCell(r, i + nExpand);
-        cellSetValue(cDst, cSrc._formulaGhostOwner === undefined ? cellStoredValue(cSrc) : null);
+        cellReplaceValue(
+          cDst,
+          cSrc._formulaGhostOwner === undefined ? cellStoredValue(cSrc) : null
+        );
         cDst.style = copyStyle(cSrc.style) ?? {};
         cellSetComment(cDst, cellComment(cSrc));
       } else {
@@ -1542,7 +1639,7 @@ export function rowSplice(r: RowData, start: number, count: number, ...inserts: 
     // The style is cleared before the value is set, which may give the cell a format of its own: a Temporal value
     // carries `hh:mm:ss` or `yyyy-mm-dd`, and clearing after it wrote a time as a date.
     cDst.style = {};
-    cellSetValue(cDst, inserts[i]);
+    cellReplaceValue(cDst, inserts[i]);
     cellSetComment(cDst, undefined);
   }
 }

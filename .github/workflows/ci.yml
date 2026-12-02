@@ -55,9 +55,23 @@ jobs:
         # becomes Current and joins this matrix, by which point 26 is LTS. When 22 reaches
         # EOL, drop it here and raise `engines.node` in the same commit.
         #
-        # Three versions across three operating systems is nine jobs; four was twelve.
+        # Three versions across three operating systems would be nine jobs; macOS runs
+        # only Node 24 (see the `exclude` below), so it is seven.
         node-version: [22.x, 24.x, 26.x]
         os: [ubuntu-latest, macOS-latest, windows-latest]
+        # macOS runners are the scarce ones: the plan allows five at a time, and when
+        # GitHub's macOS arm64 pool is short a queued job is dropped ("not acquired by
+        # Runner of type hosted even after multiple attempts") and reported as cancelled.
+        # The workflow asked for seven, so every busy period failed a run that nothing in
+        # the code had broken. A defect that appears for one Node version on one OS only
+        # is rare, and Linux and Windows still cover all three versions, so macOS keeps
+        # one. Together with the single macOS `browser` job this keeps the workflow at
+        # four macOS jobs — inside the limit, with one to spare.
+        exclude:
+          - os: macOS-latest
+            node-version: 22.x
+          - os: macOS-latest
+            node-version: 26.x
     runs-on: ${{ matrix.os }}
 
     steps:
@@ -107,14 +121,21 @@ jobs:
     # be made bigger on this plan, so it is spread out instead: the suite's six shards
     # are split over two jobs per OS (`BROWSER_SHARD_GROUP`), each still running its
     # shards one after another, each shard in a fresh browser.
+    #
+    # Except on macOS, which runs all six in one job (`1/1`, about eight minutes): macOS
+    # runners are the scarce resource (see the `test` matrix), and a second one here is
+    # worth less than the run not being dropped for want of a runner.
     needs: should-run
     timeout-minutes: 20
-    name: Browser tests in chromium on ${{ matrix.os }} (${{ matrix.group }}/2)
+    name: Browser tests in chromium on ${{ matrix.os }} (${{ matrix.group }})
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macOS-latest, windows-latest]
-        group: [1, 2]
+        os: [ubuntu-latest, windows-latest]
+        group: [1/2, 2/2]
+        include:
+          - os: macOS-latest
+            group: 1/1
     runs-on: ${{ matrix.os }}
 
     steps:
@@ -167,7 +188,7 @@ jobs:
         run: pnpm test:browser
         env:
           CI: true
-          BROWSER_SHARD_GROUP: ${{ matrix.group }}/2
+          BROWSER_SHARD_GROUP: ${{ matrix.group }}
           PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/ms-playwright
 
   browser-engines:
@@ -777,7 +798,9 @@ jobs:
 
   codeql:
     needs: should-run
-    timeout-minutes: 10
+    # The analysis alone takes eight to ten minutes, so a limit of 10 cancelled it on
+    # any slower runner.
+    timeout-minutes: 20
     name: CodeQL Security Scan
     runs-on: ubuntu-latest
     permissions:

@@ -362,6 +362,17 @@ A name is checked the same way whichever call gives it — `DefinedNames.add`, `
 `Cell.setNames`: one Excel would repair (`A1`, `1abc`, `has space`) or a table already uses is refused with a
 `ExcelDefinedNameError` before anything changes.
 
+A shared formula's other cells hold only their master's address, and read their formula from it. Writing over the
+master — a value, another formula, a row, a merge — first gives each of them the formula it read as its own, so the
+rest of the fill keeps its formulas, as in Excel. A value that declares the fill again
+(`{ formula, shareType: "shared", ref }`) keeps the cells its `ref` covers, which then follow its formula.
+
+`{ sharedFormula: "B1" }` names its master by address (`$B$1` and `b1` name the same cell). Every call that writes one
+— `Cell.setValue`, `Row.add`, `Range.setValues`, `Table.add` and the rest — checks it before writing anything: the
+master must be above the cell or to its left, and hold an ordinary formula, either already or as a value the same call
+writes, so a whole fill can go in one `Row.addMany`. Anything else is refused with `ExcelArgumentError`, where it used to
+fail only when the workbook was saved.
+
 Setting a formula stores it; it does not evaluate it. To compute results,
 import the calculation engine from the `documonster/excel/formula` subpath
 (kept separate so the ~200 KB engine stays out of bundles that only read and

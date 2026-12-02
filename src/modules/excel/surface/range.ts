@@ -18,7 +18,7 @@ import {
   cellSetStyle,
   cellSetValue,
   checkCellValue,
-  checkSharedFormulaAt
+  checkSharedFormulaWrites
 } from "@excel/core/cell";
 import type { RangeData, RangeInput } from "@excel/core/range";
 import {
@@ -345,16 +345,26 @@ export function setValues(
     for (let j = 0; j < row.length; j++) {
       const site = { where, field: `values[${i}][${j}]` };
       checkCellValue(row[j], site);
-      checkSharedFormulaAt(ws as WorksheetData, top + i, left + j, row[j], site);
       asStreamWorksheet(ws)?._checkValueLink(site.field, top + i, left + j, row[j]);
     }
   }
-  for (let i = 0; i < values.length; i++) {
-    const row = values[i];
-    for (let j = 0; j < row.length; j++) {
-      cellSetValue(getCell(ws as WorksheetData, top + i, left + j), row[j]);
+  // One walk for the check and the write: a hole in a row is written, as `undefined`, which clears the cell — so the check
+  // must see it too, or a hole over a master passed and left its dependent naming an empty cell.
+  const eachValue = (
+    visit: (row: number, col: number, value: CellValueInput, i: number, j: number) => void
+  ) => {
+    for (let i = 0; i < values.length; i++) {
+      const row = values[i];
+      for (let j = 0; j < row.length; j++) {
+        visit(top + i, left + j, row[j], i, j);
+      }
     }
-  }
+  };
+  // Together, so a dependent may name a master written by the same call: a fill is written that way.
+  checkSharedFormulaWrites(ws as WorksheetData, { where, values, depth: 2 }, write =>
+    eachValue((row, col, value, i, j) => write(row, col, value, `values[${i}][${j}]`))
+  );
+  eachValue((row, col, value) => cellSetValue(getCell(ws as WorksheetData, row, col), value));
 }
 
 /** Apply `apply` to every cell of the range, creating the cells it covers. */

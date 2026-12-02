@@ -670,28 +670,352 @@ function storedValueKind(c: CellData): LinkValueKind {
 
 /**
  * Whether some other cell of the sheet is a shared-formula dependent of `cell`. A master read from a file says so
- * itself (`shareType`); one made with `Cell.setValue(…, { sharedFormula })` does not, so its dependents — which lie
- * below it or to its right — are looked for.
+ * itself (`shareType`); one made with `Cell.setValue(…, { sharedFormula })` does not, so its dependents are looked up.
  */
 function isSharedMaster(cell: CellData): boolean {
-  const rows = cell.row.worksheet._rows;
-  const address = cell.address;
-  const top = cell.row.number;
-  const left = cell.column.number;
-  for (let r = top; r <= rows.length; r++) {
-    const cells = rows[r - 1]?.cells ?? [];
-    for (let c = r === top ? left + 1 : 1; c <= cells.length; c++) {
-      const other = cells[c - 1]?._value;
-      if (
-        other !== undefined &&
-        other.type === Types.Formula &&
-        (other.model as { sharedFormula?: string }).sharedFormula?.replace(/\$/g, "") === address
-      ) {
-        return true;
+  return sharedFollowers(cell, true).length > 0;
+}
+
+/**
+ * A sheet's shared-formula dependents by the address of the master they name — what `WorksheetData._sharedFollowers`
+ * holds. An entry is added wherever a cell is given such a value and never updated after, so it is checked against the
+ * cell before it is trusted ({@link isLiveFollower}). `size` counts the entries; when it reaches `compactAt` every
+ * entry is checked and the dead ones dropped, and the next threshold is twice what survived — so the index stays within
+ * a constant factor of the sheet's live dependents, at a constant cost per entry added.
+ */
+export interface SharedFollowerIndex {
+  readonly masters: Map<string, Set<CellData>>;
+  size: number;
+  compactAt: number;
+}
+
+/** Below this many entries the index is never compacted: checking them all would cost more than keeping them. */
+const MIN_COMPACT_AT = 1024;
+
+/** What a sheet keeps rows in: a document sheet's `_rows`, or a streaming writer's rows not yet written. */
+interface RowStore {
+  _rows?: readonly (RowData | undefined)[] | null;
+  findRow?: (rowNumber: number) => RowData | undefined;
+  _sharedFollowers?: SharedFollowerIndex;
+}
+
+/**
+ * Row `rowNumber` of `ws`, if the sheet holds it. A streaming writer keeps only the rows it has not written, in an
+ * array that does not start at row 1, so it is asked; a streaming reader keeps none.
+ */
+function heldRow(ws: RowStore, rowNumber: number): RowData | undefined {
+  return typeof ws.findRow === "function" ? ws.findRow(rowNumber) : ws._rows?.[rowNumber - 1];
+}
+
+/**
+ * Where the master a shared formula's dependent names (`sharedFormula`) is, or `undefined` when the text is not one
+ * cell's address. A column and a row, each optionally anchored by one `$`, in either case and with leading zeros
+ * allowed: `$B$1`, `B$1`, `b1` and `B01` all name `B1`, and `address` is that cell's own address. `Cell.setValue`
+ * refuses what this does not read, and a dependent stores the address it gives ({@link sharedMasterAddress}) — one
+ * reading for both, because the two used to differ: validation stripped every `$` and decoded the rest leniently, so
+ * `B$$1` and `B01` were accepted and then stored as given, where no writer found the master.
+ */
+function sharedMasterPosition(
+  text: string
+): { row: number; col: number; address: string } | undefined {
+  // Every dependent a file holds names its master canonically, so that form is read without building anything.
+  let address = text;
+  if (colCache.decodePlainRow(text) === 0) {
+    const cell = /^\$?([A-Za-z]{1,3})\$?(\d{1,7})$/.exec(text);
+    if (cell === null) {
+      return undefined;
+    }
+    address = `${cell[1].toUpperCase()}${Number(cell[2])}`;
+  }
+  // The canonical reading checks both parts against the sheet's bounds, and refuses row 0.
+  const row = colCache.decodePlainRow(address);
+  return row === 0 ? undefined : { row, col: colCache.decodeCol(address), address };
+}
+
+/**
+ * A shared formula's master address as the cell's own address, as {@link sharedMasterPosition} reads it. A dependent
+ * stores it in this form, because every reader of it — the writers, a structural edit, the dependents' index — takes
+ * it as the master's address and compares it with `cell.address`. Text that is not a cell address is kept as it is,
+ * for the writers to report: a file, or `Cell.setModel`, can still carry one.
+ */
+function sharedMasterAddress(text: string): string {
+  return sharedMasterPosition(text)?.address ?? text;
+}
+
+/**
+ * Record that `c` names the master at `key` — a canonical address, {@link sharedMasterAddress}'s — in its sheet's
+ * {@link SharedFollowerIndex}. Finding a master's dependents then costs their number rather than the sheet's size:
+ * searching the sheet made every write over a formula cell scan every row below it.
+ */
+function noteSharedFollower(c: CellData, key: string): void {
+  const ws = c.row?.worksheet as RowStore | undefined;
+  // A streaming reader holds no rows, and keeping its cells here would keep every row it has read alive.
+  if (ws === undefined || (typeof ws.findRow !== "function" && !Array.isArray(ws._rows))) {
+    return;
+  }
+  const index = (ws._sharedFollowers ??= {
+    masters: new Map(),
+    size: 0,
+    compactAt: MIN_COMPACT_AT
+  });
+  // Before `c` is added: a constructor calls this before the cell holds the value naming the master, so a compaction
+  // that saw `c` would find it still holding its old value and drop it.
+  if (index.size >= index.compactAt) {
+    compactSharedFollowers(ws, index);
+  }
+  let cells = index.masters.get(key);
+  if (cells === undefined) {
+    cells = new Set();
+    index.masters.set(key, cells);
+  }
+  const before = cells.size;
+  cells.add(c);
+  index.size += cells.size - before;
+}
+
+/**
+ * Drop every entry of `index` that is no longer true. A structural edit gives each dependent of a moved fill a new
+ * value naming the master's new place and drops the cells it moved them out of, so without this every insertion above a
+ * fill left a dead entry per dependent, keeping the dropped cell alive.
+ */
+function compactSharedFollowers(ws: RowStore, index: SharedFollowerIndex): void {
+  for (const [key, cells] of index.masters) {
+    for (const cell of cells) {
+      if (!isLiveFollower(ws, cell, key)) {
+        cells.delete(cell);
+      }
+    }
+    if (cells.size === 0) {
+      index.masters.delete(key);
+    }
+  }
+  index.size = 0;
+  for (const cells of index.masters.values()) {
+    index.size += cells.size;
+  }
+  index.compactAt = Math.max(MIN_COMPACT_AT, index.size * 2);
+}
+
+/**
+ * Whether `cell` is still on `ws` and still names the master at `key`. A stored `sharedFormula` is canonical — every
+ * path that stores one goes through {@link sharedMasterAddress} — so it is compared as it is.
+ */
+function isLiveFollower(ws: RowStore, cell: CellData, key: string): boolean {
+  const value = cell._value;
+  return (
+    value !== undefined &&
+    value.type === Types.Formula &&
+    (value.model as { sharedFormula?: string }).sharedFormula === key &&
+    isHeldCell(ws, cell)
+  );
+}
+
+/** Whether `cell` is the cell `ws` holds at its place — not one a write or a structural edit has since replaced. */
+function isHeldCell(ws: RowStore, cell: CellData): boolean {
+  const row = cell.row;
+  return (
+    row !== undefined &&
+    heldRow(ws, row.number) === row &&
+    row.cells[cell.column.number - 1] === cell
+  );
+}
+
+/**
+ * Drop the index entries of masters in `row`, which a streaming writer has just written: they can no longer be
+ * changed, so their dependents need never be found, and the entries would keep written rows alive.
+ */
+export function forgetSharedMastersIn(row: RowData): void {
+  const index = (row.worksheet as RowStore)._sharedFollowers;
+  if (index !== undefined) {
+    for (const cell of row.cells) {
+      const cells = cell === undefined ? undefined : index.masters.get(cell.address);
+      if (cells !== undefined) {
+        index.size -= cells.size;
+        index.masters.delete(cell!.address);
       }
     }
   }
-  return false;
+}
+
+/**
+ * The cells of `cell`'s sheet that are shared-formula dependents of it — those below it or to its right whose
+ * `sharedFormula` names it. With `first`, the search stops at the first one.
+ */
+function sharedFollowers(cell: CellData, first = false): CellData[] {
+  const ws = cell.row.worksheet as RowStore;
+  const index = ws._sharedFollowers;
+  const key = cell.address;
+  const candidates = index?.masters.get(key);
+  if (candidates === undefined) {
+    return [];
+  }
+  const top = cell.row.number;
+  const left = cell.column.number;
+  const found: CellData[] = [];
+  for (const other of candidates) {
+    if (
+      isLiveFollower(ws, other, key) &&
+      (other.row.number > top || (other.row.number === top && other.column.number > left))
+    ) {
+      found.push(other);
+      if (first) {
+        return found;
+      }
+    } else {
+      candidates.delete(other);
+      index!.size--;
+    }
+  }
+  if (candidates.size === 0) {
+    index!.masters.delete(key);
+  }
+  return found;
+}
+
+/**
+ * Give each shared-formula dependent of `c` the formula it reads as now, as a formula of its own, so that replacing
+ * what `c` holds leaves them as they were — as Excel does when the first cell of a fill is typed over. A dependent
+ * stores only its master's address and slides whatever formula the master holds at the time it is read, so without
+ * this a value over the master left its dependents with no formula at all (which no writer can save) and a formula
+ * over it silently changed theirs.
+ *
+ * `next` is what replaces `c`'s value, when it is known. One that is itself a shared master (`{ formula, shareType:
+ * "shared", ref }`, the form that declares a fill) keeps the dependents its `ref` covers: they are the fill it names, and
+ * follow its formula — so writing a master's own value back changes nothing.
+ */
+export function cellDetachSharedFollowers(c: CellData, next?: unknown): void {
+  const fill = cellFindSharedFill(c);
+  if (fill !== undefined) {
+    detachSharedFill(fill, next);
+  }
+}
+
+/**
+ * A shared fill as {@link cellFindSharedFill} found it, for {@link detachSharedFill}: its master's formula and address,
+ * and each dependent with the value it held then.
+ */
+export interface SharedFill {
+  readonly ws: Worksheet;
+  readonly formula: string;
+  readonly master: string;
+  readonly followers: readonly { readonly cell: CellData; readonly value: CellData["_value"] }[];
+}
+
+/**
+ * The fill `c` is the master of, or `undefined` when nothing names it — the first half of
+ * {@link cellDetachSharedFollowers}, for an edit that replaces `c` together with the cells around it (`Row.setValues`):
+ * the dependents are found while `c` still holds its formula, and {@link detachSharedFill} is called once the new values
+ * are in place, with what now replaces `c`. Finding them afterwards found a dependent the edit had just written as the
+ * new master's, and gave it the old master's formula.
+ */
+export function cellFindSharedFill(c: CellData): SharedFill | undefined {
+  const stored = c._value;
+  const formula =
+    stored.type === Types.Formula ? (stored.model as { formula?: string }).formula : undefined;
+  if (!formula) {
+    return undefined;
+  }
+  const found = sharedFollowers(c);
+  if (found.length === 0) {
+    return undefined;
+  }
+  return {
+    ws: c.row.worksheet,
+    formula,
+    master: c.address,
+    followers: found.map(cell => ({ cell, value: cell._value }))
+  };
+}
+
+/**
+ * Give each dependent of `fill` its own formula, unless `next` — what now replaces the master — declares a fill whose
+ * `ref` covers it. A dependent the edit replaced since the fill was found, or moved off the sheet, is left as the edit
+ * wrote it; so is one `keep` names (a streaming writer's, in the row it writes with their master).
+ */
+export function detachSharedFill(
+  fill: SharedFill,
+  next?: unknown,
+  keep?: (follower: CellData) => boolean
+): void {
+  const kept = sharedMasterRange(next);
+  for (const { cell, value } of fill.followers) {
+    if (cell._value !== value || !isHeldCell(fill.ws as RowStore, cell) || keep?.(cell) === true) {
+      continue;
+    }
+    const row = cell.row.number;
+    const col = cell.column.number;
+    if (
+      kept === undefined ||
+      row < kept.top ||
+      row > kept.bottom ||
+      col < kept.left ||
+      col > kept.right
+    ) {
+      giveOwnFormula(cell, slideFormula(fill.formula, fill.master, cell.address));
+    }
+  }
+}
+
+/**
+ * The cells a value declaring a shared formula's master covers (its `ref`), or `undefined` for any other value. A
+ * `ref` with no `shareType` declares one too — exceljs's form, which the writers read as `"shared"` — while
+ * `shareType: "array"`, or a dynamic array's `isDynamicArray: true`, is an array formula, not a fill.
+ */
+function sharedMasterRange(
+  value: unknown
+): { top: number; left: number; bottom: number; right: number } | undefined {
+  if (typeof value !== "object" || value === null) {
+    return undefined;
+  }
+  const { formula, shareType, ref, isDynamicArray } = value as {
+    formula?: unknown;
+    shareType?: unknown;
+    ref?: unknown;
+    isDynamicArray?: unknown;
+  };
+  if (
+    typeof formula !== "string" ||
+    formula === "" ||
+    (shareType !== "shared" && shareType !== undefined) ||
+    (shareType === undefined && isDynamicArray === true) ||
+    typeof ref !== "string"
+  ) {
+    return undefined;
+  }
+  const ends = ref.split(":").map(sharedMasterPosition);
+  if (ends.length > 2 || ends.some(end => end === undefined)) {
+    return undefined;
+  }
+  const [a, b] = [ends[0]!, ends[ends.length - 1]!];
+  return {
+    top: Math.min(a.row, b.row),
+    left: Math.min(a.col, b.col),
+    bottom: Math.max(a.row, b.row),
+    right: Math.max(a.col, b.col)
+  };
+}
+
+/**
+ * Give `c`, if it is a shared formula's dependent, the formula it reads as now, as a formula of its own — for an edit
+ * that moves it while leaving its formula's text alone, after which it would read its master from somewhere else.
+ */
+export function cellUnshareFormula(c: CellData): void {
+  const stored = c._value;
+  if (
+    stored.type === Types.Formula &&
+    (stored.model as { sharedFormula?: string }).sharedFormula !== undefined
+  ) {
+    const formula = cellFormula(c);
+    if (formula) {
+      giveOwnFormula(c, formula);
+    }
+  }
+}
+
+function giveOwnFormula(c: CellData, formula: string): void {
+  const own: FormulaValueData = { ...(cellStoredValue(c) as FormulaValueData), formula };
+  delete own.sharedFormula;
+  c._value = Value.create(Types.Formula, c, own as CellValueInput);
 }
 
 /** `c`'s stored value with `link` on it, as the `{ text, hyperlink }` box a reader sees. */
@@ -830,6 +1154,24 @@ export function cellSetValue(c: CellData, v: CellValueInput): void {
     return;
   }
   checkCellValue(v);
+  cellDetachSharedFollowers(c, v);
+  replaceValue(c, v);
+}
+
+/**
+ * {@link cellSetValue} for a structural edit, which plans a shared formula as a group — its master and dependents are
+ * rewritten or moved together — so the master's dependents must keep pointing at it.
+ */
+export function cellReplaceValue(c: CellData, v: CellValueInput): void {
+  if (cellType(c) === Types.Merge) {
+    cellReplaceValue(c._value.master!, v);
+    return;
+  }
+  checkCellValue(v);
+  replaceValue(c, v);
+}
+
+function replaceValue(c: CellData, v: CellValueInput): void {
   c._formulaGhostOwner = undefined;
   c._value.release();
   c._value = Value.create(Value.getType(v), c, v);
@@ -1062,10 +1404,176 @@ function checkValueShape(v: Record<string, unknown>, at: CellValueSite | undefin
 }
 
 /**
- * A shared formula's master must be a formula cell of the same sheet that comes before it — above it, or to its left
- * in the same row — because that is where the writer looks for it. Anything else failed only when the workbook was
- * written. Checked for a value about to be set at `row`, `col` of `ws`, before the cell exists — at the boundary
- * only: inside a structural edit a member can be moved before its master is.
+ * Hands {@link checkSharedFormulaWrites} one value a call is about to write: the place it will hold once the call is
+ * done, and the argument naming it (`values[2][0]`).
+ */
+export type LayCellWrite = (row: number, col: number, value: unknown, field: string) => void;
+
+/**
+ * The cell a sheet will hold at `row`, `col` once a call is done, where the call writes nothing — for a call that moves
+ * or clears cells as well as writing them. `undefined` when no cell will be there.
+ */
+export type CellAfterCall = (row: number, col: number) => CellData | undefined;
+
+/** What {@link checkSharedFormulaWrites} checks. */
+export interface SharedFormulaWrites {
+  /** The public call, which starts a refusal's message. */
+  readonly where: string;
+  /** What the call was given — a value, or arrays and records of them — and how deep its values are in it. */
+  readonly values: unknown;
+  readonly depth: number;
+  /** The cells the call leaves where it writes nothing; by default the ones the sheet holds. */
+  readonly after?: CellAfterCall;
+}
+
+/**
+ * Whether `input` holds a shared formula's dependent — a value, or arrays and records of them `depth` levels deep, as
+ * the calls that write many cells take them (`Range.setValues`'s rows of values are 2 deep). The depth is the caller's
+ * because only it knows where its values are: searching past them went on into every formula value's own fields.
+ */
+function containsSharedFormula(input: unknown, depth: number): boolean {
+  if (typeof input !== "object" || input === null || input instanceof Date) {
+    return false;
+  }
+  if (typeof (input as { sharedFormula?: unknown }).sharedFormula === "string") {
+    return true;
+  }
+  if (depth === 0) {
+    return false;
+  }
+  // Loops rather than `some` over `Object.values`: this runs over every value a bulk write is given, and allocating an
+  // array per value was most of its cost.
+  if (Array.isArray(input)) {
+    for (let i = 0; i < input.length; i++) {
+      const item: unknown = input[i];
+      if (typeof item === "object" && item !== null && containsSharedFormula(item, depth - 1)) {
+        return true;
+      }
+    }
+    return false;
+  }
+  for (const key in input) {
+    const item = (input as Record<string, unknown>)[key];
+    if (
+      typeof item === "object" &&
+      item !== null &&
+      Object.prototype.hasOwnProperty.call(input, key) &&
+      containsSharedFormula(item, depth - 1)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Refuse a shared formula's dependent among `writes` whose master no writer could find, before any of them is made.
+ *
+ * The master must come before the dependent — above it, or to its left in the same row — because that is where every
+ * writer looks for it, and it must hold an ordinary formula: not a hyperlink, not an array formula, and not another
+ * cell's shared formula, which no format can chain. It is either a value the same call writes earlier (a fill written
+ * in one `Row.add`, `Range.setValues` or `Table.add`), or the cell the sheet holds there — `after` says which cell that
+ * is for a call that also moves or clears cells. Anything else used to fail only when the workbook was written, or was
+ * written without the dependent's formula, and a value refused by `Cell.setValue` was accepted by every other call.
+ *
+ * `lay` hands over every value the call writes, where it will be ({@link LayCellWrite}) — the call's own placement
+ * rules, so the check cannot place a value differently from the write. It runs only when `values` holds a dependent,
+ * which nearly no call does, so a call writing none lays nothing out.
+ */
+export function checkSharedFormulaWrites(
+  ws: Worksheet,
+  writes: SharedFormulaWrites,
+  lay: (write: LayCellWrite) => void
+): void {
+  if (!containsSharedFormula(writes.values, writes.depth)) {
+    return;
+  }
+  const after: CellAfterCall =
+    writes.after ?? ((row, col) => heldRow(ws as RowStore, row)?.cells[col - 1]);
+  // Where a write lands: a value written to a merged cell other than the merge's first goes to the first
+  // (`cellSetValue`), so a master "written" there left the address its dependents name without a formula.
+  const land = (row: number, col: number): { row: number; col: number } => {
+    const cell = after(row, col);
+    const master =
+      cell !== undefined && cellType(cell) === Types.Merge ? cell._value.master : undefined;
+    return master === undefined
+      ? { row, col }
+      : { row: master.row.number, col: master.column.number };
+  };
+  const placeKey = (row: number, col: number): number => row * 16385 + col;
+  const laid: { row: number; col: number; value: unknown; field: string }[] = [];
+  const planned = new Map<number, unknown>();
+  lay((row, col, value, field) => {
+    const place = land(row, col);
+    laid.push({ ...place, value, field });
+    planned.set(placeKey(place.row, place.col), value);
+  });
+  for (const { row, col, value, field } of laid) {
+    const text =
+      typeof value === "object" && value !== null
+        ? (value as { sharedFormula?: unknown }).sharedFormula
+        : undefined;
+    if (typeof text !== "string") {
+      continue;
+    }
+    const master = sharedMasterPosition(text);
+    const before =
+      master !== undefined && (master.row < row || (master.row === row && master.col < col));
+    // A master inside a merge but not its first cell holds nothing: whatever is written there lands elsewhere.
+    const landing = master === undefined ? undefined : land(master.row, master.col);
+    const landsThere =
+      landing !== undefined && landing.row === master!.row && landing.col === master!.col;
+    const key = master === undefined ? 0 : placeKey(master.row, master.col);
+    const holdsFormula =
+      before &&
+      landsThere &&
+      (planned.has(key)
+        ? isOrdinaryFormulaValue(planned.get(key))
+        : holdsOrdinaryFormula(after(master!.row, master!.col)));
+    if (!holdsFormula) {
+      refuseShape(
+        { where: writes.where, field },
+        "sharedFormula",
+        "the address of a cell above or to the left of this one that holds an ordinary formula",
+        text
+      );
+    }
+  }
+}
+
+/** Whether a value about to be written can be a shared formula's master — see {@link checkSharedFormulaWrites}. */
+function isOrdinaryFormulaValue(value: unknown): boolean {
+  if (typeof value !== "object" || value === null) {
+    return false;
+  }
+  const v = value as {
+    formula?: unknown;
+    sharedFormula?: unknown;
+    shareType?: unknown;
+    hyperlink?: unknown;
+  };
+  return (
+    typeof v.formula === "string" &&
+    v.formula !== "" &&
+    v.sharedFormula === undefined &&
+    v.shareType !== "array" &&
+    v.hyperlink === undefined
+  );
+}
+
+/** Whether a cell the sheet holds can be a shared formula's master — see {@link checkSharedFormulaWrites}. */
+function holdsOrdinaryFormula(cell: CellData | undefined): boolean {
+  // `cellType`, the type a reader sees, so a formula under a link reads as the hyperlink it is.
+  if (cell === undefined || cellType(cell) !== Types.Formula) {
+    return false;
+  }
+  const model = cell._value.model as { formula?: string; shareType?: string };
+  return model.formula !== undefined && model.formula !== "" && model.shareType !== "array";
+}
+
+/**
+ * {@link checkSharedFormulaWrites} for a single value about to be set at `row`, `col` of `ws`, before the cell exists.
+ * At the boundary only: inside a structural edit a member can be moved before its master is.
  */
 export function checkSharedFormulaAt(
   ws: Worksheet,
@@ -1074,30 +1582,11 @@ export function checkSharedFormulaAt(
   v: unknown,
   at?: CellValueSite
 ): void {
-  if (typeof v !== "object" || v === null || !("sharedFormula" in v)) {
-    return;
-  }
-  const masterAddress = (v as { sharedFormula: string }).sharedFormula;
-  let master: CellData | undefined;
-  let decoded: { row: number; col: number } | undefined;
-  try {
-    decoded = colCache.decodeAddress(masterAddress.replace(/\$/g, ""));
-  } catch {
-    decoded = undefined;
-  }
-  if (decoded && Number.isInteger(decoded.row) && Number.isInteger(decoded.col)) {
-    master = ws._rows[decoded.row - 1]?.cells[decoded.col - 1];
-  }
-  const before =
-    decoded !== undefined && (decoded.row < row || (decoded.row === row && decoded.col < col));
-  if (!master || !before || cellType(master) !== Types.Formula || !cellFormula(master)) {
-    refuseShape(
-      at,
-      "sharedFormula",
-      "the address of a formula cell above or to the left of this one",
-      masterAddress
-    );
-  }
+  checkSharedFormulaWrites(
+    ws,
+    { where: at?.where ?? "Cell.setValue", values: v, depth: 0 },
+    write => write(row, col, v, at?.field ?? "value")
+  );
 }
 
 function isInvalidDate(v: unknown): boolean {
@@ -1361,6 +1850,8 @@ export function cellIsMerged(c: CellData): boolean {
 }
 
 export function cellMerge(c: CellData, master: CellData, ignoreStyle?: boolean): void {
+  // The cell's own value is discarded, as a value written over it would be.
+  cellDetachSharedFollowers(c);
   c._formulaGhostOwner = undefined;
   c._value.release();
   c._value = Value.create(Types.Merge, c, master);
@@ -1698,9 +2189,19 @@ export function cellSetModel(c: CellData, value: CellModel): void {
     typeof value.value === "object" &&
     value.value !== null &&
     Array.isArray((value.value as { richText?: unknown }).richText);
-  const model = richText ? { ...value, type: Types.RichText } : value;
+  let model = richText ? { ...value, type: Types.RichText } : value;
+  const master =
+    model.type === Types.Formula && typeof model.sharedFormula === "string"
+      ? sharedMasterAddress(model.sharedFormula)
+      : undefined;
+  if (master !== undefined && master !== model.sharedFormula) {
+    model = { ...model, sharedFormula: master };
+  }
   c._value = Value.create(model.type, c);
   c._value.model = model;
+  if (master !== undefined) {
+    noteSharedFollower(c, master);
+  }
   storeValueLink(c);
   if (value.comment) {
     switch (value.comment.type) {
@@ -2161,6 +2662,7 @@ class FormulaValue {
   declare public cell: CellData;
   declare public model: FormulaValueModel;
   declare private _translatedFormula?: string;
+  declare private _translatedFrom?: string;
   constructor(cell: CellData, value?: FormulaValueData) {
     this.cell = cell;
     this.model = {
@@ -2169,10 +2671,13 @@ class FormulaValue {
       shareType: value ? value.shareType : undefined,
       ref: value ? value.ref : undefined,
       formula: value ? value.formula : undefined,
-      sharedFormula: value ? value.sharedFormula : undefined,
+      sharedFormula: value?.sharedFormula ? sharedMasterAddress(value.sharedFormula) : undefined,
       result: value ? ownValue(value.result) : undefined,
       isDynamicArray: value ? value.isDynamicArray : undefined
     };
+    if (this.model.sharedFormula) {
+      noteSharedFollower(cell, this.model.sharedFormula);
+    }
   }
   private _copyModel(model: FormulaValueModel): FormulaValueData {
     const copy: FormulaValueData = {};
@@ -2213,7 +2718,8 @@ class FormulaValue {
       this.model.shareType = value.shareType;
     }
     if (value.sharedFormula) {
-      this.model.sharedFormula = value.sharedFormula;
+      this.model.sharedFormula = sharedMasterAddress(value.sharedFormula);
+      noteSharedFollower(this.cell, this.model.sharedFormula);
     }
     if (value.isDynamicArray !== undefined) {
       this.model.isDynamicArray = value.isDynamicArray;
@@ -2295,15 +2801,27 @@ class FormulaValue {
     this.model.address = value;
   }
   _getTranslatedFormula(): string | undefined {
-    if (!this._translatedFormula && this.model.sharedFormula) {
-      const { worksheet } = this.cell.row;
-      const addr = colCache.getAddress(this.model.sharedFormula);
-      const masterRow = worksheet._rows[addr.row - 1];
-      const master = masterRow ? masterRow.cells[addr.col - 1] : undefined;
-      this._translatedFormula =
-        master && cellFormula(master)
-          ? slideFormula(cellFormula(master)!, master.address, this.model.address)
-          : undefined;
+    if (!this.model.sharedFormula) {
+      return undefined;
+    }
+    const { worksheet } = this.cell.row;
+    const addr = sharedMasterPosition(this.model.sharedFormula);
+    const masterRow = addr === undefined ? undefined : heldRow(worksheet as RowStore, addr.row);
+    const master = masterRow ? masterRow.cells[addr!.col - 1] : undefined;
+    // The master's own formula, never one it derives: no format chains a shared formula through another's dependent,
+    // and asking a dependent for its formula here followed a pair naming each other until the stack ran out.
+    const source =
+      master !== undefined && master._value.type === Types.Formula
+        ? (master._value.model as { formula?: string }).formula
+        : undefined;
+    if (!source) {
+      return undefined;
+    }
+    // Keyed on the master's formula: a structural edit rewrites a master in place and leaves its dependents pointing at
+    // it, so a translation kept regardless went on reading the formula the master had before.
+    if (this._translatedFrom !== source) {
+      this._translatedFrom = source;
+      this._translatedFormula = slideFormula(source, master!.address, this.model.address);
     }
     return this._translatedFormula;
   }

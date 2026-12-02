@@ -321,6 +321,15 @@ DefinedNames.add(names, "Sheet2!$A$1", "Total", { localSheetId: 1 }); // 返回�
 无论通过哪个调用给出名称——`DefinedNames.add`、`Cell.addName`、`Cell.setNames`——检查都相同:
 Excel 会修复的名称(`A1`、`1abc`、`has space`)或已被表格使用的名称,会在改动任何内容之前以 `ExcelDefinedNameError` 拒绝。
 
+共享公式的其他单元格只记着主单元格的地址,公式从主单元格读出。覆盖主单元格——写入值、另一个公式、整行、合并——之前,
+会先把它们各自读出的公式写成它们自己的公式,因此填充区域的其余单元格保留原公式,与 Excel 一致。
+重新声明同一填充区域的值(`{ formula, shareType: "shared", ref }`)会保留 `ref` 覆盖的单元格,它们随新公式变化。
+
+`{ sharedFormula: "B1" }` 按地址指向主单元格(`$B$1`、`b1` 指同一格)。每个能写入它的调用——`Cell.setValue`、`Row.add`、
+`Range.setValues`、`Table.add` 等——都会在写入任何内容之前检查:主单元格必须在它上方或同一行左侧,并且是普通公式,
+可以是表里已有的,也可以是同一次调用里先写入的值,因此一整组填充可以用一次 `Row.addMany` 写入。不满足时以
+`ExcelArgumentError` 拒绝,而不是等到保存时才失败。
+
 设置公式只是存下公式,并不会求值。要计算结果,从 `documonster/excel/formula`
 subpath 导入计算引擎(单独拆开,好让约 200 KB 的引擎不进入只读写 XLSX 的
 bundle — 无需任何安装或注册步骤):

@@ -233,7 +233,11 @@ export function describeSheet(ws: Worksheet.Handle, explicitHeaderRow?: number):
       totalsRow: hasTotals ? bounds.bottom : null,
       bounds,
       columns: new Map(),
-      declaredColumns: Table.getModel(t).columns.map(column => column.name),
+      // Read column by column: `Table.getModel` would copy every value the table covers, and a table may cover the
+      // whole sheet.
+      declaredColumns: Array.from({ length: bounds.right - bounds.left + 1 }, (_, i) =>
+        Table.getColumnName(Table.getColumn(t, i)!)
+      ),
       hasData: false
     });
   }

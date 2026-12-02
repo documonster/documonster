@@ -1,23 +1,28 @@
-import type { CellData } from "@excel/core/cell";
+import type { CellAfterCall, CellData } from "@excel/core/cell";
 import {
+  cellDetachSharedFollowers,
   cellFormula,
   cellGetValue,
   cellOwnStyle,
   cellResult,
   cellSetValue,
   cellStoredValue,
+  cellUnshareFormula,
   checkCellValue,
+  checkSharedFormulaWrites,
   setFacetShared
 } from "@excel/core/cell";
 import { definedNamesHasName } from "@excel/core/defined-names";
 import { checkTable, checkTableColumn } from "@excel/core/feature-handles";
 import type { SheetHyperlink } from "@excel/core/hyperlink";
+import type { RowData } from "@excel/core/row";
 import { liftCellLink, placeCell } from "@excel/core/sheet-hyperlinks";
 import { sharedCellFacet } from "@excel/core/style-sharing";
 import { sanitizeTableName, tableNameProblem } from "@excel/core/table-name";
 import {
   checkWorksheetAttached,
   findCell,
+  findRows,
   getRow,
   getSheetWorkbook,
   rowGetCell
@@ -86,6 +91,15 @@ function clearStaleSortState(t: TableData): void {
 export interface TableData {
   worksheet: Worksheet;
   table: TableModel;
+  /**
+   * How many data rows the table has. A number rather than the length of `table.rows`: the data is the sheet's cells,
+   * and a table read from a file can span a million rows the sheet holds no cells for. Counting them with an array
+   * made reading such a file cost the table's area — a 169 KB workbook over `A1:XFD1048576` ran the process out of
+   * memory (GHSA-cj5w-9m2v-wpvf).
+   *
+   * @internal
+   */
+  height: number;
 }
 
 /**
@@ -135,7 +149,7 @@ export function adoptLoadedTotals(worksheet: Worksheet, table: TableModel, range
   if (!("dimensions" in decoded)) {
     return;
   }
-  const t: TableData = { worksheet, table };
+  const t: TableData = { worksheet, table, height: 0 };
   table.columns.forEach((column, j) => {
     if (j === 0 || column.totalsRowResult !== undefined) {
       return;
@@ -151,31 +165,21 @@ export function adoptLoadedTotals(worksheet: Worksheet, table: TableModel, range
   });
 }
 
-/** Create a table bound to a worksheet, validating + storing on-sheet if a model is given. */
+/**
+ * Create a table bound to a worksheet, validating + storing on-sheet if a model is given.
+ *
+ * A model with no `rows` and a `tableRef` is a table read back — from a file, or from a sheet model — whose data is
+ * already in the sheet's cells, which is where a table part leaves it. Its height comes from `tableRef`, its body is
+ * left as the sheet holds it, and only the header and totals rows are written from the part that defines them.
+ *
+ * Those rows used to be hydrated from the sheet first: a row and a cell were created for every position of the
+ * range, and each was written back. Reading a table therefore cost its area rather than the file's size, so a
+ * 169 KB workbook whose table spans `A1:XFD1048576` ran the process out of memory (GHSA-cj5w-9m2v-wpvf).
+ */
 export function createTable(worksheet: Worksheet, table?: TableModel): TableData {
-  const t: TableData = { worksheet, table: table as TableModel };
+  const t: TableData = { worksheet, table: table as TableModel, height: 0 };
   if (table) {
-    // When loading tables from xlsx, Excel stores table ranges and cell values in the worksheet,
-    // but may not embed row data into the table definition. Hydrate rows from the worksheet so
-    // table mutations (e.g. addRow) can correctly expand table ranges and serialize.
-    if (Array.isArray(table.rows) && table.rows.length === 0 && table.tableRef) {
-      const decoded = colCache.decode(table.tableRef);
-      if ("dimensions" in decoded) {
-        const startRow = decoded.top + (table.headerRow === false ? 0 : 1);
-        const endRow = decoded.bottom - (table.totalsRow === true ? 1 : 0);
-
-        if (endRow >= startRow) {
-          for (let r = startRow; r <= endRow; r++) {
-            const row = getRow(worksheet, r);
-            const values: CellValue[] = [];
-            for (let c = decoded.left; c <= decoded.right; c++) {
-              values.push(cellGetValue(rowGetCell(row, c)));
-            }
-            table.rows.push(values);
-          }
-        }
-      }
-    }
+    t.height = loadedHeight(table) ?? table.rows?.length ?? 0;
     // check things are ok first
     tableValidate(t);
 
@@ -184,16 +188,30 @@ export function createTable(worksheet: Worksheet, table?: TableModel): TableData
   return t;
 }
 
+/** The data rows of a table read back (see {@link createTable}), counted from its extent; `undefined` for any other. */
+function loadedHeight(table: TableModel): number | undefined {
+  if (!Array.isArray(table.rows) || table.rows.length > 0 || !table.tableRef) {
+    return undefined;
+  }
+  const decoded = colCache.decode(table.tableRef);
+  if (!("dimensions" in decoded)) {
+    return undefined;
+  }
+  const edges = (table.headerRow === false ? 0 : 1) + (table.totalsRow === true ? 1 : 0);
+  return Math.max(0, decoded.bottom - decoded.top + 1 - edges);
+}
+
 /**
  * Build a table a caller asked for, without writing anything: the model is validated, its values are checked as a
  * cell's are, and its area is checked against the sheet's other tables. {@link tableStore} then writes it. Splitting
  * the two is what lets `Table.add` refuse a duplicate name or an overlap before a single cell is overwritten.
  */
 export function tablePrepare(worksheet: Worksheet, table: TableModel): TableData {
-  const t: TableData = { worksheet, table };
+  const t: TableData = { worksheet, table, height: table.rows?.length ?? 0 };
   tableValidate(t);
   checkTableValues(table, "Table.add", "model");
-  checkNoOverlap(t, layoutOf(table));
+  checkNoOverlap(t, layoutOf(t));
+  checkStoredSharedFormulas(t, "Table.add", "model");
   return t;
 }
 
@@ -237,6 +255,33 @@ function checkTableValues(table: TableModel, where: string, argument: string): v
 }
 
 /**
+ * `checkSharedFormulaWrites` for the header and data cells {@link storeCells} will write for `t`, its model's `rows`
+ * named as `argument.rows[r][c]`. The totals row is below every data row, so no dependent among them can name it.
+ */
+function checkStoredSharedFormulas(
+  t: TableData,
+  where: string,
+  argument: string,
+  after?: CellAfterCall
+): void {
+  const rows = t.table.rows;
+  const layout = layoutOf(t);
+  checkSharedFormulaWrites(t.worksheet, { where, values: rows, depth: 2, after }, write =>
+    t.table.columns.forEach((column, j) => {
+      const col = layout.col + j;
+      if (layout.headerRow) {
+        write(headerRowOf(layout), col, column.name, `${argument}.columns[${j}].name`);
+      }
+      rows.forEach((data, i) => {
+        if (j < data.length) {
+          write(bodyRowOf(layout, i), col, data[j], `${argument}.rows[${i}][${j}]`);
+        }
+      });
+    })
+  );
+}
+
+/**
  * Refuse a table area that intersects another table of the sheet. Excel cannot hold two tables over one cell — the
  * file opens behind a repair prompt — and writing the second table's cells overwrote the first one's data.
  */
@@ -250,7 +295,7 @@ function checkNoOverlap(t: TableData, layout: Layout, self: TableData = t): void
     if (other === self || other.table === t.table) {
       continue;
     }
-    const o = layoutOf(other.table);
+    const o = layoutOf(other);
     if (
       layout.col < o.col + o.width &&
       o.col < layout.col + layout.width &&
@@ -293,7 +338,7 @@ export function tableWidth(t: TableData): number {
 /** Number of data rows. */
 export function tableHeight(t: TableData): number {
   checkTable(t);
-  return t.table.rows.length;
+  return t.height;
 }
 
 /** Data rows + optional header row. */
@@ -408,8 +453,16 @@ export function tableStore(t: TableData): void {
   storeCells(t);
 }
 
+/**
+ * Write the table's header row, the data rows its model brings and its totals row.
+ *
+ * The model's `rows` are input here and nothing else: once they are in the cells they are dropped, because the cells
+ * are what the table holds and a second copy would only fall out of step with them. A table read back brings none,
+ * and its body is left as the sheet holds it.
+ */
 function storeCells(t: TableData): void {
-  const layout = layoutOf(t.table);
+  const layout = layoutOf(t);
+  const rows = t.table.rows;
   for (let j = 0; j < layout.width; j++) {
     const column = t.table.columns[j];
     if (layout.headerRow) {
@@ -417,7 +470,7 @@ function storeCells(t: TableData): void {
       cellSetValue(cell, column.name);
       assignColumnStyle(cell, column.style);
     }
-    t.table.rows.forEach((data, i) => {
+    rows.forEach((data, i) => {
       if (j < data.length) {
         const cell = cellAt(t, bodyRowOf(layout, i), layout.col + j);
         cellSetValue(cell, storedValue(t, data[j]));
@@ -430,6 +483,7 @@ function storeCells(t: TableData): void {
       assignColumnStyle(cell, column.style);
     }
   }
+  t.table.rows = [];
 }
 
 /**
@@ -500,15 +554,15 @@ interface Layout {
   height: number;
 }
 
-function layoutOf(table: TableModel): Layout {
-  const { row, col } = colCache.decodeAddress(table.ref);
+function layoutOf(t: TableData): Layout {
+  const { row, col } = colCache.decodeAddress(t.table.ref);
   return {
     row,
     col,
-    headerRow: table.headerRow !== false,
-    totalsRow: table.totalsRow === true,
-    width: table.columns.length,
-    height: table.rows.length
+    headerRow: t.table.headerRow !== false,
+    totalsRow: t.table.totalsRow === true,
+    width: t.table.columns.length,
+    height: t.height
   };
 }
 
@@ -539,6 +593,32 @@ function contains(layout: Layout, row: number, col: number): boolean {
 
 function cellAt(t: TableData, row: number, col: number): CellData {
   return rowGetCell(getRow(t.worksheet, row), col);
+}
+
+/**
+ * The cells the sheet holds inside `layout`, header and totals rows included — only those that exist, so a pass over
+ * a table costs what the sheet holds there rather than the table's area. A table may span every row and column of the
+ * sheet while the sheet holds one row of it; visiting each position used to look up all 17 billion.
+ */
+function cellsIn(
+  worksheet: Worksheet,
+  layout: Layout
+): { row: number; col: number; cell: CellData }[] {
+  const found: { row: number; col: number; cell: CellData }[] = [];
+  const last = layout.col + layout.width - 1;
+  findRows(worksheet, layout.row, lastRowOf(layout) - layout.row + 1).forEach(row => {
+    if (!row) {
+      return;
+    }
+    const end = Math.min(last, row.cells.length);
+    for (let col = layout.col; col <= end; col++) {
+      const cell = row.cells[col - 1];
+      if (cell) {
+        found.push({ row: row.number, col, cell });
+      }
+    }
+  });
+  return found;
 }
 
 /**
@@ -573,17 +653,19 @@ interface Moved {
  */
 function editTable(t: TableData, edit: () => void, plan: EditPlan = {}): void {
   checkTableEditable(t);
-  const before = layoutOf(t.table);
+  const before = layoutOf(t);
   const saved = saveModel(t.table);
+  const height = t.height;
   try {
     edit();
     tableValidate(t);
-    checkNoOverlap(t, layoutOf(t.table));
+    checkNoOverlap(t, layoutOf(t));
   } catch (error) {
     restoreModel(t.table, saved);
+    t.height = height;
     throw error;
   }
-  relayout(t, before, layoutOf(t.table), plan);
+  relayout(t, before, layoutOf(t), plan);
   applyLiveStyles(t);
 }
 
@@ -602,21 +684,14 @@ function relayoutCells(t: TableData, before: Layout, after: Layout, plan: EditPl
     Array.from({ length: after.width }, (_, j) => columnSource(j) === j).every(Boolean);
 
   // Read every cell that moves before writing any: a destination is often another move's source.
-  const moved: Moved[] = [];
+  const moves: { row: number; col: number; fromRow: number; fromCol: number }[] = [];
   const written: { row: number; col: number; value: CellValue; column: TableColumnProperties }[] =
     [];
   const take = (row: number, col: number, fromRow: number, fromCol: number) => {
     if (row === fromRow && col === fromCol) {
       return;
     }
-    const source = findCell(worksheet, fromRow, fromCol);
-    moved.push({
-      row,
-      col,
-      value: source ? cellStoredValue(source) : null,
-      style: source?.style,
-      link: liftCellLink(worksheet, fromRow, fromCol)
-    });
+    moves.push({ row, col, fromRow, fromCol });
   };
 
   for (let i = 0; i < after.height; i++) {
@@ -641,6 +716,27 @@ function relayoutCells(t: TableData, before: Layout, after: Layout, plan: EditPl
       }
     }
   }
+  // A cell moves without what it says being rewritten, so a shared formula among the moved cells is unshared first —
+  // a master's dependents and a moving dependent take the formula they read — and each keeps its text, as an ordinary
+  // formula does. Left shared, a dependent read its master from wherever the master had been, which after the move held
+  // another cell: a master moved down left every dependent without a formula, and a file no writer could save.
+  for (const { fromRow, fromCol } of moves) {
+    const source = findCell(worksheet, fromRow, fromCol);
+    if (source !== undefined) {
+      cellDetachSharedFollowers(source);
+      cellUnshareFormula(source);
+    }
+  }
+  const moved: Moved[] = moves.map(({ row, col, fromRow, fromCol }) => {
+    const source = findCell(worksheet, fromRow, fromCol);
+    return {
+      row,
+      col,
+      value: source ? cellStoredValue(source) : null,
+      style: source?.style,
+      link: liftCellLink(worksheet, fromRow, fromCol)
+    };
+  });
   // The header and totals rows are written from the model; only their formatting moves.
   const edgeStyles: {
     row: number;
@@ -692,10 +788,10 @@ function relayoutCells(t: TableData, before: Layout, after: Layout, plan: EditPl
     after.col + after.width >= before.col + before.width &&
     after.row <= before.row &&
     lastRowOf(after) >= lastRowOf(before);
-  for (let row = covers ? Infinity : before.row; row <= lastRowOf(before); row++) {
-    for (let col = before.col; col < before.col + before.width; col++) {
-      if (!contains(after, row, col) && findCell(worksheet, row, col)) {
-        cellSetValue(cellAt(t, row, col), null);
+  if (!covers) {
+    for (const { row, col, cell } of cellsIn(worksheet, before)) {
+      if (!contains(after, row, col)) {
+        cellSetValue(cell, null);
       }
     }
   }
@@ -801,8 +897,6 @@ interface SavedModel {
   style?: TableStyleProperties;
   columns: LoadedTableColumnProperties[];
   columnFields: Record<string, unknown>[];
-  rows: CellValue[][];
-  rowValues: CellValue[][];
 }
 
 function saveModel(model: TableModel): SavedModel {
@@ -810,9 +904,7 @@ function saveModel(model: TableModel): SavedModel {
     fields: { ...model },
     style: model.style ? { ...model.style } : undefined,
     columns: model.columns.slice(),
-    columnFields: model.columns.map(column => ({ ...column })),
-    rows: model.rows.slice(),
-    rowValues: model.rows.map(row => row.slice())
+    columnFields: model.columns.map(column => ({ ...column }))
   };
 }
 
@@ -841,36 +933,54 @@ function restoreModel(model: TableModel, saved: SavedModel): void {
     }
     Object.assign(fields, saved.columnFields[i]);
   });
-  model.rows.splice(0, model.rows.length, ...saved.rows);
-  saved.rows.forEach((row, i) => row.splice(0, row.length, ...saved.rowValues[i]));
 }
 
-/** The data rows as the sheet holds them. */
-function readRows(t: TableData): CellValue[][] {
-  if (!t.worksheet || !t.table.ref || !Array.isArray(t.table.rows)) {
-    return t.table.rows;
-  }
-  const layout = layoutOf(t.table);
-  return t.table.rows.map((_, i) => {
-    const values: CellValue[] = [];
-    for (let j = 0; j < layout.width; j++) {
-      const cell = findCell(t.worksheet, bodyRowOf(layout, i), layout.col + j);
-      values.push(cell ? cellGetValue(cell) : null);
-    }
-    return values;
+/** Data row `index` (0-based) as the sheet holds it, one value per column. Creates nothing. */
+export function tableReadRow(t: TableData, index: number): CellValue[] {
+  checkTable(t);
+  const layout = layoutOf(t);
+  return valuesAcross(layout, findRows(t.worksheet, bodyRowOf(layout, index), 1)[0]);
+}
+
+/** Column `index` (0-based) as the sheet holds it, one value per data row. Creates nothing. */
+export function tableReadColumn(t: TableData, index: number): CellValue[] {
+  checkTable(t);
+  const layout = layoutOf(t);
+  const col = layout.col + index;
+  const rows = findRows(t.worksheet, bodyRowOf(layout, 0), layout.height);
+  return Array.from({ length: layout.height }, (_, i) => {
+    const cell = rows[i]?.cells[col - 1];
+    return cell ? cellGetValue(cell) : null;
   });
 }
 
+/** The data rows as the sheet holds them. Creates nothing. */
+export function tableReadRows(t: TableData): CellValue[][] {
+  checkTable(t);
+  const layout = layoutOf(t);
+  const rows = findRows(t.worksheet, bodyRowOf(layout, 0), layout.height);
+  return Array.from({ length: layout.height }, (_, i) => valuesAcross(layout, rows[i]));
+}
+
+/** The values `row` holds across the table's columns, `null` where it holds no cell. */
+function valuesAcross(layout: Layout, row: RowData | undefined): CellValue[] {
+  const values: CellValue[] = [];
+  for (let j = 0; j < layout.width; j++) {
+    const cell = row?.cells[layout.col + j - 1];
+    values.push(cell ? cellGetValue(cell) : null);
+  }
+  return values;
+}
+
 /**
- * The table's model, its `rows` read from the sheet — the live object, which the table keeps using.
- *
- * Internal readers and the deprecated `Table.model` use this. A value edited through `Cell.setValue` is what the rows
- * report, and what a pivot table or a chart built from this table reads. The rows are fresh arrays each time, so the
- * ones a caller passed to `Table.add` are never rewritten.
+ * The table's model, its `rows` read from the sheet — the live object, which the table keeps using. For the
+ * deprecated `Table.model` only: anything inside the library that needs the rows reads them with
+ * {@link tableReadRows} (or one row or column at a time), and anything that needs the rest reads `t.table`, so
+ * that a lookup of a table's name or columns does not copy every value it covers.
  */
 export function tableModel(t: TableData): TableModel {
   checkTable(t);
-  t.table.rows = readRows(t);
+  t.table.rows = tableReadRows(t);
   return t.table;
 }
 
@@ -879,13 +989,30 @@ export function tableModel(t: TableData): TableModel {
  *
  * A copy, because a reader must not hand out what the table uses: editing the copy changes nothing until it is given
  * to {@link tableApplyModel}.
+ *
+ * The rows hold one value for every data row and column, read or not, so this costs the table's area — a table read
+ * from a file may cover the whole sheet. Its extent and columns are what `Table.getRef` and `Table.getColumn` answer,
+ * without reading a cell.
  */
 export function tableGetModel(t: TableData): TableModel {
   checkTable(t);
-  const rows = readRows(t);
+  const rows = tableReadRows(t);
   const copy = structuredClone({ ...t.table, rows: [] as CellValue[][] });
   copy.rows = structuredClone(rows);
   return copy;
+}
+
+/**
+ * A copy of the table's model as a sheet model carries it: everything but its `rows`, which stay `[]` because the
+ * sheet model already holds the cells they would repeat. {@link createTable} reads such a model back from its
+ * `tableRef`.
+ *
+ * The writers serialise the sheet model, and a table part has no rows to write; reading them for it made saving a
+ * table cost its area, so a sheet holding one row under a table over `A1:XFD1048576` could not be written.
+ */
+export function tableGetSheetModel(t: TableData): TableModel {
+  checkTable(t);
+  return structuredClone({ ...t.table, rows: [] as CellValue[][] });
 }
 
 /**
@@ -904,12 +1031,21 @@ export function tableApplyModel(t: TableData, value: TableModel): void {
     checkTableName("Table.setModel", "value.displayName", value.displayName);
   }
   const candidate = structuredClone(value);
-  const next: TableData = { worksheet: t.worksheet, table: candidate };
+  const next: TableData = {
+    worksheet: t.worksheet,
+    table: candidate,
+    height: candidate.rows.length
+  };
   tableValidate(next);
   // Everything that can refuse the model does so before the old cells are cleared: a value no cell can hold used to
   // be found while the new rows were being written, after the old ones were gone.
   checkTableValues(candidate, "Table.setModel", "value");
-  checkNoOverlap(next, layoutOf(candidate), t);
+  checkNoOverlap(next, layoutOf(next), t);
+  // The old table's cells are cleared before the new ones are written.
+  const old = layoutOf(t);
+  checkStoredSharedFormulas(next, "Table.setModel", "value", (r, c) =>
+    contains(old, r, c) ? undefined : findCell(t.worksheet, r, c)
+  );
   if (candidate.displayName !== undefined) {
     checkTableNameFree(t, candidate.displayName, "displayName");
   }
@@ -931,15 +1067,11 @@ export function tableApplyModel(t: TableData, value: TableModel): void {
     }
     checkTableNameFree(t, candidate.name, "name");
   }
-  const before = layoutOf(t.table);
-  for (let row = before.row; row <= lastRowOf(before); row++) {
-    for (let col = before.col; col < before.col + before.width; col++) {
-      if (findCell(ws, row, col)) {
-        cellSetValue(cellAt(t, row, col), null);
-      }
-    }
+  for (const { cell } of cellsIn(ws, layoutOf(t))) {
+    cellSetValue(cell, null);
   }
   t.table = candidate;
+  t.height = next.height;
   storeCells(t);
   if (tables && registeredAs !== undefined && registeredAs !== candidate.name) {
     delete tables[registeredAs];
@@ -980,7 +1112,7 @@ export function tableApplyLineEdit(t: TableData, edit: LineEdit): boolean {
   if (!tableSurvivesLineEdit(t, edit)) {
     return false;
   }
-  const before = layoutOf(t.table);
+  const before = layoutOf(t);
   const rangeForm = t.table.ref.includes(":");
   if (edit.kind === "rows") {
     const top = before.row;
@@ -995,7 +1127,7 @@ export function tableApplyLineEdit(t: TableData, edit: LineEdit): boolean {
     clearStaleSortState(t);
     t.table.headerRow = headerRow;
     t.table.totalsRow = totalsRow;
-    t.table.rows = Array.from({ length: height }, (_, i) => t.table.rows[i] ?? []);
+    t.height = height;
     t.table.ref = colCache.encodeAddress(span[0], before.col);
   } else {
     const left = before.col;
@@ -1029,10 +1161,9 @@ export function tableApplyLineEdit(t: TableData, edit: LineEdit): boolean {
     }
     clearStaleSortState(t);
     t.table.columns = columns;
-    t.table.rows = t.table.rows.map(() => []);
     t.table.ref = colCache.encodeAddress(before.row, span[0]);
     tableValidate(t);
-    const after = layoutOf(t.table);
+    const after = layoutOf(t);
     for (const j of added) {
       if (after.headerRow) {
         cellSetValue(cellAt(t, headerRowOf(after), after.col + j), columns[j].name);
@@ -1055,7 +1186,7 @@ export function tableApplyLineEdit(t: TableData, edit: LineEdit): boolean {
  */
 export function tableSurvivesLineEdit(t: TableData, edit: LineEdit): boolean {
   checkTable(t);
-  const layout = layoutOf(t.table);
+  const layout = layoutOf(t);
   if (edit.kind === "columns") {
     return editSpan(layout.col, layout.col + layout.width - 1, edit) !== undefined;
   }
@@ -1110,7 +1241,7 @@ function applyLiveStyles(t: TableData): void {
     return;
   }
   liveStyles.delete(t);
-  const layout = layoutOf(t.table);
+  const layout = layoutOf(t);
   for (const column of set) {
     const j = t.table.columns.indexOf(column);
     if (j < 0) {
@@ -1197,15 +1328,32 @@ export function tableAddRow(
 ): void;
 export function tableAddRow(t: TableData, values: readonly CellValue[], rowNumber?: number): void {
   checkTable(t);
-  const height = t.table.rows.length;
+  const height = t.height;
   checkRowValues(t, "Table.addRow", "values", values);
   const at = rowNumber ?? height;
   checkIndex(t, "rowNumber", at, height, "a data row position");
+  // The new row goes in at `at`, and the table's cells from there down move one row: none of them is the new row's to
+  // name.
+  const layout = layoutOf(t);
+  const row = bodyRowOf(layout, at);
+  checkSharedFormulaWrites(
+    t.worksheet,
+    {
+      where: "Table.addRow",
+      values,
+      depth: 1,
+      after: (r, c) =>
+        r >= row && c >= layout.col && c < layout.col + layout.width
+          ? undefined
+          : findCell(t.worksheet, r, c)
+    },
+    write => values.forEach((value, j) => write(row, layout.col + j, value, `values[${j}]`))
+  );
   editTable(
     t,
     () => {
       clearStaleSortState(t);
-      t.table.rows.splice(at, 0, values.slice());
+      t.height += 1;
     },
     { rowSource: i => (i < at ? i : i === at ? values : i - 1) }
   );
@@ -1223,16 +1371,16 @@ export function tableRemoveRows(
 export function tableRemoveRows(t: TableData, rowIndex: number, count: number = 1): void {
   checkTable(t);
   checkCount(t, count);
-  const height = t.table.rows.length;
+  const height = t.height;
   checkIndex(t, "rowIndex", rowIndex, count === 0 ? height : height - 1, "a data row");
-  const removed = Math.max(0, Math.min(count, t.table.rows.length - rowIndex));
+  const removed = Math.max(0, Math.min(count, height - rowIndex));
   editTable(
     t,
     () => {
       if (removed > 0) {
         clearStaleSortState(t);
       }
-      t.table.rows.splice(rowIndex, removed);
+      t.height -= removed;
     },
     { rowSource: i => (i < rowIndex ? i : i + removed) }
   );
@@ -1262,9 +1410,9 @@ export function tableAddColumn(
       `Table "${t.table.name}": the column's values must be an array, got ${String(values)}.`
     );
   }
-  if (values.length > t.table.rows.length) {
+  if (values.length > t.height) {
     throw new ExcelTableError(
-      `Table "${t.table.name}" has ${t.table.rows.length} data row(s); ${values.length} value(s) were given for the new column.`
+      `Table "${t.table.name}" has ${t.height} data row(s); ${values.length} value(s) were given for the new column.`
     );
   }
   values.forEach((value, i) =>
@@ -1272,14 +1420,32 @@ export function tableAddColumn(
   );
   const at = colIndex ?? width;
   checkIndex(t, "colIndex", at, width, "a column position");
+  // The new column goes in at `at` under its name, and the table's cells from there right move one column.
+  const layout = layoutOf(t);
+  const col = layout.col + at;
+  checkSharedFormulaWrites(
+    t.worksheet,
+    {
+      where: "Table.addColumn",
+      values,
+      depth: 1,
+      after: (r, c) =>
+        c >= col && c < layout.col + layout.width + 1 && r >= layout.row && r <= lastRowOf(layout)
+          ? undefined
+          : findCell(t.worksheet, r, c)
+    },
+    write => {
+      if (layout.headerRow) {
+        write(headerRowOf(layout), col, column.name, "column.name");
+      }
+      values.forEach((value, i) => write(bodyRowOf(layout, i), col, value, `values[${i}]`));
+    }
+  );
   editTable(
     t,
     () => {
       clearStaleSortState(t);
       t.table.columns.splice(at, 0, column);
-      t.table.rows.forEach((row, i) => {
-        row.splice(at, 0, values[i]);
-      });
     },
     {
       columnSource: j => (j < at ? j : j === at ? undefined : j - 1),
@@ -1301,9 +1467,6 @@ export function tableRemoveColumns(t: TableData, colIndex: number, count: number
         clearStaleSortState(t);
       }
       t.table.columns.splice(colIndex, removed);
-      t.table.rows.forEach(row => {
-        row.splice(colIndex, removed);
-      });
     },
     { columnSource: j => (j < colIndex ? j : j + removed) }
   );

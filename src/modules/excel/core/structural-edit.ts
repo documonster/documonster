@@ -26,7 +26,7 @@ import { markChartEntryDirty } from "@excel/chart/chart-handle";
 import type { ChartExEntry } from "@excel/chart/model/chart-ex-types";
 import type { ChartEntry } from "@excel/chart/model/types";
 import type { CellData, FormulaValueData } from "@excel/core/cell";
-import { cellFormula, cellSetValue, cellStoredType, cellStoredValue } from "@excel/core/cell";
+import { cellFormula, cellReplaceValue, cellStoredType, cellStoredValue } from "@excel/core/cell";
 import { definedNamesApplyEdit } from "@excel/core/defined-names";
 import { Enums } from "@excel/core/enums";
 import { normalizeLinkRef } from "@excel/core/hyperlink";
@@ -75,7 +75,7 @@ export function withReferenceEdit(
 ): void {
   const edit = withRemovedTables(wb, givenEdit);
   for (const [cell, value] of planCellWrites(wb, edit)) {
-    cellSetValue(cell, value);
+    cellReplaceValue(cell, value);
   }
   // The sheet's links follow their cells before the cells move, so a value the edit writes with a link of its own
   // (an inserted line's) lands at the cell's final place, as the values that move do.

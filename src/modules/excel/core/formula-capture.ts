@@ -398,7 +398,7 @@ function buildTables(ws: WorksheetData): TableSnapshot[] {
       name: model.name || model.displayName || "",
       columns,
       topLeft: { row: model.tl.row, col: model.tl.col },
-      dataRowCount: (model.rows || []).length,
+      dataRowCount: t.height,
       hasHeaderRow: model.headerRow !== false,
       hasTotalsRow: model.totalsRow === true
     });

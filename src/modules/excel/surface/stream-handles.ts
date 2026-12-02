@@ -1,5 +1,6 @@
 import type { CellData, CellView, NoteConfig } from "@excel/core/cell";
 import {
+  checkSharedFormulaAt,
   cellReadValue,
   cellSetAlignment,
   cellSetBorder,
@@ -89,6 +90,10 @@ export function getCellValue(c: CellData): CellValue {
 export function setCellValue(c: CellData, value: CellValueInput): void {
   checkCellHandle(c);
   checkRowOpen("set a cell value", c.row);
+  checkSharedFormulaAt(c.row.worksheet, c.row.number, c.column.number, value, {
+    where: "Stream.setCellValue",
+    field: "value"
+  });
   asStreamWorksheet(c.row.worksheet)?._checkValueLink(
     "value",
     c.row.number,

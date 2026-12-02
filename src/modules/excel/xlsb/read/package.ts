@@ -15,7 +15,7 @@
  */
 
 import { extractAll } from "@archive/unzip/extract";
-import { cellGetValue, cellKeepNumFmtId, cellSetComment } from "@excel/core/cell";
+import { cellKeepNumFmtId, cellSetComment } from "@excel/core/cell";
 import { dataValidationAdd } from "@excel/core/data-validations";
 // The public cell surface, on purpose: setting a value through it is what keeps dimensions,
 // row materialisation and shared-string bookkeeping consistent.
@@ -70,7 +70,7 @@ import { setStyle, setValue } from "@excel/surface/cell";
 import { setStyle as setColumnStyle, setWidth as setColumnWidth } from "@excel/surface/column";
 import { setHeight as setRowHeight, setStyle as setRowStyle } from "@excel/surface/row";
 import type { Style } from "@excel/types";
-import { decodeCell, decodeRange, encodeCol } from "@excel/utils/address";
+import { decodeCell, encodeCol } from "@excel/utils/address";
 import { containerReadError, containerReadLimits } from "@excel/utils/container-errors";
 import type { ContainerReadOptions } from "@excel/utils/container-errors";
 import { mediaFromDrawingAnchors } from "@excel/utils/drawing-utils";
@@ -1375,13 +1375,11 @@ async function readInto(
           // into the model — a model carrying it would let two workbooks merged by a caller collide.
           const { id: _id, ...rest } = table;
           // A table's *data* lives in the worksheet's own cells rather than in the table part, which
-          // MS-XLSB 2.1.7.51 states directly — so the rows are read back off the cells that were
-          // already applied above.
-          //
-          // **They cannot be left empty.** `tableSetModel` treats a model with fewer rows than the
-          // sheet as a table that has *shrunk* and blanks the difference, so handing it `rows: []`
-          // deleted every cell in the data region. The parity suite caught exactly that: seven cells
-          // across two committed fixtures came back empty through XLSB and correct through XLSX.
+          // MS-XLSB 2.1.7.51 states directly — and those cells were applied above. So the model carries no
+          // rows and names its extent as `tableRef`, which is how `createTable` knows a table read back:
+          // its height is counted from the extent and its body left as the sheet holds it. Reading the rows
+          // off the cells instead created a cell for every position of the range, so a table over
+          // `A1:XFD1048576` ran the process out of memory (GHSA-cj5w-9m2v-wpvf).
           found.push({
             ...rest,
             // A column's data format index resolved to the style it names and dropped, as a conditional format's is.
@@ -1390,12 +1388,8 @@ async function readInto(
               const style = dataDxfId === undefined ? undefined : styles?.dxfs[dataDxfId];
               return style === undefined ? model : { ...model, style };
             }),
-            rows: tableDataRows(
-              worksheet,
-              rest.ref,
-              rest.headerRow !== false,
-              rest.totalsRow === true
-            )
+            tableRef: rest.ref,
+            rows: []
           });
         }
       }
@@ -2462,48 +2456,6 @@ function defaultCellFormat(styles: StyleTable | undefined): Partial<Style> | und
 
 /** {@link defaultCellFormat}, once per styles part: every styled cell asks for it. */
 const defaultCellFormats = new WeakMap<StyleTable, Partial<Style> | undefined>();
-
-/**
- * A table's data rows, read off the cells already applied to the sheet.
- *
- * A table's *data* lives in the worksheet's own cells rather than in the table part — MS-XLSB 2.1.7.51
- * says so directly — so this recovers what the record stream never carried.
- *
- * **The rows cannot be left empty.** `tableSetModel` treats a model with fewer rows than the sheet as a
- * table that has *shrunk* and blanks the difference, so handing it `rows: []` deleted every cell in the
- * data region. The parity suite caught precisely that: seven cells across two committed fixtures came
- * back empty through XLSB and correct through XLSX.
- *
- * The header and totals rows are both excluded, because the model's `rows` is the data region alone.
- * Including either makes the table taller than it is on the next write.
- */
-function tableDataRows(
-  worksheet: WorksheetData,
-  ref: string,
-  hasHeader: boolean,
-  hasTotals: boolean
-): unknown[][] {
-  let decoded;
-  try {
-    decoded = decodeRange(ref);
-  } catch {
-    return [];
-  }
-  const rows: unknown[][] = [];
-  // Neither the header nor the totals row is data. MS-XLSB 2.4.100 puts it the same way: the range's
-  // height MUST exceed `crwHeader + crwTotals`, so the data region is what is left between them.
-  // Including the totals row made the table one row taller on the next write and stamped a second totals
-  // row over the cells below it — which is what the parity suite reported as `Foo!A16, Foo!B16`.
-  const last = decoded.e.r - (hasTotals ? 1 : 0);
-  for (let row = decoded.s.r + (hasHeader ? 1 : 0); row <= last; row++) {
-    const cells: unknown[] = [];
-    for (let column = decoded.s.c; column <= decoded.e.c; column++) {
-      cells.push(cellGetValue(getCell(worksheet, row + 1, column + 1)) ?? null);
-    }
-    rows.push(cells);
-  }
-  return rows;
-}
 
 /**
  * Where a `BrtHLink` points, or `undefined` when it points nowhere this read can follow.

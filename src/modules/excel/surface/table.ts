@@ -287,7 +287,14 @@ export function list(ws: WorksheetData): TableData[] {
  */
 export function create(worksheet: WorksheetData, table?: TableModel): TableData {
   checkWorksheet(worksheet);
-  return createTableImpl(worksheet, table);
+  // The table takes the caller's model as its own, as this always has, and a table drops the rows it has written to
+  // the cells. The caller's `rows` are theirs, so they are put back as given.
+  const rows = table?.rows;
+  const created = createTableImpl(worksheet, table);
+  if (table && rows !== undefined) {
+    table.rows = rows;
+  }
+  return created;
 }
 
 /** @deprecated Every edit applies to the sheet as it is made; there is never anything to commit. Removed in 1.0. */

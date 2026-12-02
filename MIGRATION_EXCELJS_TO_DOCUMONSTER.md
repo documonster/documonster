@@ -670,7 +670,8 @@ The value shapes are exceljs's, unchanged:
 | date                    | `Date` (§18)                                                   |
 | hyperlink               | `{ text, hyperlink, tooltip? }`                                |
 | formula                 | `{ formula: "A1+B1", result? }` — no leading `=`               |
-| shared formula          | `{ sharedFormula: "A1", result? }`                             |
+| shared formula (first)  | `{ formula, shareType: "shared", ref: "A1:A9", result? }`      |
+| shared formula (others) | `{ sharedFormula: "A1", result? }`                             |
 | array formula           | `{ formula, shareType: "array", ref: "A1:B2", result? }`       |
 | rich text               | `{ richText: [{ text, font? }, …] }`                           |
 | error                   | `{ error: "#N/A" }` — or `{ error: ErrorValue.NotApplicable }` |

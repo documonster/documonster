@@ -17,7 +17,7 @@ import type { ChartExModel } from "@excel/chart/model/chart-ex-types";
 import type { ChartModel, NumberReference, StringReference } from "@excel/chart/model/types";
 import { cellGetValue } from "@excel/core/cell";
 import { definedNamesGetAllEntries } from "@excel/core/defined-names";
-import { tableDisplayName, tableModel, tableName } from "@excel/core/table";
+import { tableDisplayName, tableName } from "@excel/core/table";
 import type { WorkbookData } from "@excel/core/workbook-core";
 import { getWorksheets } from "@excel/core/workbook-core";
 import type { WorksheetData } from "@excel/core/worksheet-core";
@@ -100,7 +100,7 @@ export function captureChartDataSnapshot(
 
 function captureTables(worksheet: WorksheetData): ChartTableSnapshot[] {
   return getTables(worksheet).map(table => {
-    const model = tableModel(table);
+    const model = table.table;
     return {
       name: tableName(table),
       displayName: tableDisplayName(table),

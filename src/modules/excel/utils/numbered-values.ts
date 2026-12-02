@@ -29,3 +29,17 @@ export function numberedValues<T>(values: readonly T[], base: ValuesBase): T[] {
   });
   return out;
 }
+
+/** Where the value at `index` of {@link numberedValues}`(values, base)` was in `values` — the caller's index. */
+export function numberedSourceIndex(index: number, base: ValuesBase): number {
+  return index - 1 + base;
+}
+
+/**
+ * How far a values list is shifted from the row or column number it is written to: a list with an index `0` is
+ * 0-based, so its first value goes to number 1; any other is numbered by row or column already. `rowSetValues` and
+ * `columnSetValuesAt` place values by it, as do the checks that lay a list out before it is written.
+ */
+export function listOffset(values: readonly unknown[]): 0 | 1 {
+  return Object.prototype.hasOwnProperty.call(values, "0") ? 1 : 0;
+}

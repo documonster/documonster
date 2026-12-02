@@ -1,11 +1,15 @@
 import { anchorCreate, anchorModel } from "@excel/core/anchor";
-import type { CellData } from "@excel/core/cell";
+import type { CellData, SharedFollowerIndex } from "@excel/core/cell";
 import {
   cellHyperlink,
   cellIsHyperlink,
   cellMerge,
+  cellFindSharedFill,
+  cellStoredValue,
+  detachSharedFill,
   cellUnmerge,
   checkRowList,
+  forgetSharedMastersIn,
   checkRowValues
 } from "@excel/core/cell";
 import type { ColumnData, ColumnDefn } from "@excel/core/column";
@@ -33,7 +37,7 @@ import {
   rowGetCellEx,
   rowSetValues
 } from "@excel/core/worksheet";
-import { checkColumnNumber } from "@excel/core/worksheet-core";
+import { checkColumnNumber, checkSharedFormulaRows } from "@excel/core/worksheet-core";
 import {
   ExcelArgumentError,
   ExcelStreamStateError,
@@ -286,6 +290,12 @@ class WorksheetWriter<TWorkbook = WorkbookWriterLike> {
   state: WorksheetState;
   /** Rows stored while being worked on. Set to null after commit. */
   private _rows: (RowData | undefined)[] | null;
+  /**
+   * The held rows' shared-formula dependents by master address, as `WorksheetData._sharedFollowers` — kept by
+   * `core/cell.ts`, and emptied of a row's masters once the row is written.
+   * @internal
+   */
+  _sharedFollowers?: SharedFollowerIndex;
   /** Column definitions */
   private _columns: ColumnData[];
   /** Column keys mapping: key => Column */
@@ -704,6 +714,7 @@ class WorksheetWriter<TWorkbook = WorkbookWriterLike> {
 
     // we _cannot_ accept new rows from now on
     this._rows = null;
+    this._sharedFollowers = undefined;
 
     if (this._xlsb !== undefined) {
       // The epilogue reads the sheet's metadata — merges, conditional formats, panes, page setup — at this moment
@@ -895,6 +906,7 @@ class WorksheetWriter<TWorkbook = WorkbookWriterLike> {
       this._rowZero++;
       if (row) {
         this._writeRow(row);
+        forgetSharedMastersIn(row);
         found = row.number === cRow.number;
         this._rowZero = row.number + 1;
       }
@@ -1132,6 +1144,7 @@ class WorksheetWriter<TWorkbook = WorkbookWriterLike> {
   addRow(value: RowValues): RowData {
     this._checkOpen("add a row");
     checkRowValues("WorksheetWriter.addRow", value, "value");
+    this._checkAppendedSharedFormulas("WorksheetWriter.addRow", [value], () => "value");
     this._checkAppendedLinks("value", [value]);
     return this._addCheckedRow(value);
   }
@@ -1140,15 +1153,33 @@ class WorksheetWriter<TWorkbook = WorkbookWriterLike> {
     this._checkOpen("add a row");
     // Every row is checked before the first is added, so a refused value adds nothing.
     checkRowList("WorksheetWriter.addRows", values);
+    this._checkAppendedSharedFormulas("WorksheetWriter.addRows", values, i => `values[${i}]`);
     this._checkAppendedLinks("values", values);
     return values.map(value => this._addCheckedRow(value));
   }
 
-  /** @internal `Row.add` / `Row.addMany`, which have checked `values` with the same rules under their own name. */
-  _appendCheckedRows(values: readonly RowValues[]): RowData[] {
+  /**
+   * @internal `Row.add` / `Row.addMany`, which have checked `values` with the same rules under their own name —
+   * `where`, with `argumentOf(i)` the argument holding row `i`.
+   */
+  _appendCheckedRows(
+    values: readonly RowValues[],
+    where: string,
+    argumentOf: (index: number) => string
+  ): RowData[] {
     this._checkOpen("add a row");
+    this._checkAppendedSharedFormulas(where, values, argumentOf);
     this._checkAppendedLinks("values", values);
     return values.map(value => this._addCheckedRow(value));
+  }
+
+  /** `checkSharedFormulaRows` for rows about to be appended, before the first of them is. */
+  private _checkAppendedSharedFormulas(
+    where: string,
+    values: readonly RowValues[],
+    argumentOf: (index: number) => string
+  ): void {
+    checkSharedFormulaRows(this._asWorksheet, where, this._nextRow, values, argumentOf);
   }
 
   /** {@link _checkRowValueLinks} for rows about to be appended, before the first of them is. */
@@ -1827,6 +1858,19 @@ class WorksheetWriter<TWorkbook = WorkbookWriterLike> {
   }
 
   private _writeRow(row: RowData): void {
+    // A row is written once, so a shared formula's master in it is final. The row's writer shares a formula with the
+    // dependents it writes alongside the master, declared or not; a dependent in a later row is written after the master
+    // has gone out, so it takes its own formula now unless the master declares a fill (`shareType: "shared"`, `ref`)
+    // that covers it. Left pointing at a master written as an ordinary formula, it named a group the file never opened:
+    // the XLSX reader dropped its formula and the XLSB writer wrote it pointing at nothing.
+    for (const cell of row.cells) {
+      if (cell !== undefined) {
+        const fill = cellFindSharedFill(cell);
+        if (fill !== undefined) {
+          detachSharedFill(fill, cellStoredValue(cell), follower => follower.row === row);
+        }
+      }
+    }
     this._claimValueLinks(row);
     if (this._xlsb !== undefined) {
       this._writeRowXlsb(row);
@@ -1888,6 +1932,9 @@ class WorksheetWriter<TWorkbook = WorkbookWriterLike> {
         }
       }
       xform.row.prepare(model, options);
+      // The next shared formula's `si`, which `prepare` advanced on the options: kept for the next row, or every group
+      // in the sheet was numbered from 0 and the second one's master claimed the first one's index.
+      this._siFormulae = options.siFormulae;
       for (const cell of model.cells ?? []) {
         const outer = cell === undefined ? undefined : overlappedArrayRange(cell);
         if (outer !== undefined) {

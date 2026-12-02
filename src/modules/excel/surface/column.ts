@@ -12,7 +12,8 @@
  * Every reader creates nothing — no column record, no row, no cell — except
  * {@link getStyle}, which hands out the column's live style object for editing.
  */
-import { cellType, checkCellValue } from "@excel/core/cell";
+import type { LayCellWrite } from "@excel/core/cell";
+import { cellType, checkCellValue, checkSharedFormulaWrites } from "@excel/core/cell";
 import type { ColumnDefn, ColumnHeaderValue } from "@excel/core/column";
 import {
   columnAddPageBreak,
@@ -77,7 +78,7 @@ import { copyPlain } from "@excel/utils/copy-plain";
 import { copyStyle, copyStyleFacet } from "@excel/utils/copy-style";
 import { DISPLAY_LOCALES } from "@excel/utils/display-locale";
 import type { ExcelDisplayLocale } from "@excel/utils/display-locale";
-import { numberedValues } from "@excel/utils/numbered-values";
+import { listOffset, numberedSourceIndex, numberedValues } from "@excel/utils/numbered-values";
 import type { ValuesBase, ValuesOptions } from "@excel/utils/numbered-values";
 import { checkStyle, checkStyleFacet } from "@excel/utils/style-checks";
 import { s } from "@utils/schema";
@@ -151,6 +152,14 @@ export function setDefinitions(
       checkStyle(where, definition.style, `${at}.style`);
     }
   });
+  checkSharedFormulaWrites(
+    ws as WorksheetData,
+    { where, values: definitions.map(definition => definition.header), depth: 2 },
+    write =>
+      definitions.forEach((definition, i) =>
+        layHeader(write, i + 1, definition.header, `definitions[${i}].header`)
+      )
+  );
   setColumns(ws, definitions);
 }
 
@@ -194,6 +203,23 @@ function checkHeader(header: ColumnHeaderValue | undefined, where: string, argum
     header.forEach((value, i) => checkCellValue(value, { where, field: `${argument}[${i}]` }));
   } else if (header !== undefined) {
     checkCellValue(header, { where, field: argument });
+  }
+}
+
+/**
+ * Hand `checkSharedFormulaWrites` the cells a header is written into — one per value of an array header, from row 1 of
+ * column `col`, as `columnSetHeader` writes them.
+ */
+function layHeader(
+  write: LayCellWrite,
+  col: number,
+  header: ColumnHeaderValue | undefined,
+  argument: string
+): void {
+  if (Array.isArray(header)) {
+    header.forEach((value, i) => write(i + 1, col, value, `${argument}[${i}]`));
+  } else if (header !== undefined) {
+    write(1, col, header, argument);
   }
 }
 
@@ -482,6 +508,11 @@ export function setHeader(
 ): void {
   editColumns(ws, "set a column header");
   checkHeader(header, "Column.setHeader", "header");
+  checkSharedFormulaWrites(
+    ws as WorksheetData,
+    { where: "Column.setHeader", values: header, depth: 1 },
+    write => layHeader(write, findColumnNumber(ws as WorksheetData, col), header, "header")
+  );
   columnSetHeader(getColumn(ws, col), header);
 }
 /** The column's key, or `undefined`. Creates nothing. */
@@ -865,7 +896,20 @@ export function setValues(
     checkCellValue(value, { where: "Column.setValues", field: `values[${i}]` })
   );
   const colNumber = findColumnNumber(ws, col);
-  columnSetValuesAt(ws, colNumber, options ? numberedValues(values, options.base) : values);
+  const laid = options ? numberedValues(values, options.base) : values;
+  // Laid out as `columnSetValuesAt` lays it.
+  checkSharedFormulaWrites(ws, { where: "Column.setValues", values, depth: 1 }, write => {
+    const offset = listOffset(laid);
+    laid.forEach((value, index) =>
+      write(
+        index + offset,
+        colNumber,
+        value,
+        `values[${options ? numberedSourceIndex(index, options.base) : index}]`
+      )
+    );
+  });
+  columnSetValuesAt(ws, colNumber, laid);
 }
 
 // --- printing ---

@@ -110,6 +110,7 @@ export type {
   CellHyperlinkValue,
   CellHyperlinkValueInput,
   CellRichTextValue,
+  CellSharedFormulaMasterValue,
   CellSharedFormulaValue
 } from "@excel/types";
 /**

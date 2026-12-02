@@ -9,8 +9,14 @@
  * handle: a function that creates rows answers with their numbers. Handles belong
  * to the streaming API (`Stream.RowHandle`).
  */
-import type { CellData } from "@excel/core/cell";
-import { cellType, checkCellValue, checkRowList, checkRowValues } from "@excel/core/cell";
+import type { CellAfterCall, CellData } from "@excel/core/cell";
+import {
+  cellType,
+  checkCellValue,
+  checkRowList,
+  checkRowValues,
+  checkSharedFormulaWrites
+} from "@excel/core/cell";
 import { ValueType } from "@excel/core/enums";
 import type { RowData, RowDimensions, RowModel } from "@excel/core/row";
 import {
@@ -53,15 +59,18 @@ import {
 } from "@excel/core/worksheet";
 import {
   addRow,
+  checkSharedFormulaRows,
   checkWorksheetAttached,
   eachRow,
   findRow,
   getRow,
+  get_nextRow,
   rowCommit,
   rowEachCell,
   rowGetCell,
   rowSetValues,
   rowSplice,
+  rowUnshareSplicedFormulas,
   lastCellColumn,
   settleStyledBlankRow
 } from "@excel/core/worksheet-core";
@@ -90,7 +99,7 @@ import { argumentChecks, checkNumber } from "@excel/utils/arguments";
 import { colCache } from "@excel/utils/col-cache";
 import { copyPlain } from "@excel/utils/copy-plain";
 import { copyStyle, copyStyleFacet } from "@excel/utils/copy-style";
-import { numberedValues } from "@excel/utils/numbered-values";
+import { numberedSourceIndex, numberedValues } from "@excel/utils/numbered-values";
 import type { ValuesBase, ValuesOptions } from "@excel/utils/numbered-values";
 import { checkStyle, checkStyleFacet } from "@excel/utils/style-checks";
 
@@ -244,9 +253,17 @@ export function add(
   const writer = asStreamWorksheet(ws);
   if (writer) {
     refuseStyleCopy(code, "Row.add");
-    return writer._appendCheckedRows([values as RowValues])[0].number;
+    return writer._appendCheckedRows([values as RowValues], "Row.add", () => "values")[0].number;
   }
-  return addRow(ws as WorksheetData, values as RowValues, code).number;
+  const sheet = ws as WorksheetData;
+  checkSharedFormulaRows(
+    sheet,
+    "Row.add",
+    get_nextRow(sheet),
+    [values as RowValues],
+    () => "values"
+  );
+  return addRow(sheet, values as RowValues, code).number;
 }
 
 /** Append several rows and return their numbers. */
@@ -258,11 +275,22 @@ export function addMany(
   const code = styleCode("Row.addMany", options, ["above"]);
   checkRowList("Row.addMany", values);
   const writer = asStreamWorksheet(ws);
+  const argumentOf = (i: number): string => `values[${i}]`;
   if (writer) {
     refuseStyleCopy(code, "Row.addMany");
-    return writer._appendCheckedRows(values as RowValues[]).map(r => r.number);
+    return writer
+      ._appendCheckedRows(values as RowValues[], "Row.addMany", argumentOf)
+      .map(r => r.number);
   }
-  return values.map(v => addRow(ws as WorksheetData, v as RowValues, code).number);
+  const sheet = ws as WorksheetData;
+  checkSharedFormulaRows(
+    sheet,
+    "Row.addMany",
+    get_nextRow(sheet),
+    values as RowValues[],
+    argumentOf
+  );
+  return values.map(v => addRow(sheet, v as RowValues, code).number);
 }
 
 /**
@@ -280,6 +308,9 @@ export function insert(
 ): number {
   refuseWrittenRows(ws, "Row.insert", "insert a row");
   checkRowValues("Row.insert", values);
+  checkSharedFormulaRows(ws, "Row.insert", row, [values as RowValues], () => "values", {
+    after: insertedRowsAfter(ws, row)
+  });
   insertRow(ws, row, values as RowValues, styleCode("Row.insert", options, ["above", "below"]));
   return row;
 }
@@ -293,6 +324,9 @@ export function insertMany(
 ): number[] {
   refuseWrittenRows(ws, "Row.insertMany", "insert rows");
   checkRowList("Row.insertMany", values);
+  checkSharedFormulaRows(ws, "Row.insertMany", row, values as RowValues[], i => `values[${i}]`, {
+    after: insertedRowsAfter(ws, row)
+  });
   insertRows(
     ws,
     row,
@@ -331,7 +365,18 @@ export function splice(
 ): void {
   refuseWrittenRows(ws, "Row.splice", "splice rows");
   inserts.forEach((values, i) => checkRowValues("Row.splice", values, `inserts[${i}]`));
+  checkSharedFormulaRows(ws, "Row.splice", start, inserts as RowValues[], i => `inserts[${i}]`, {
+    after: insertedRowsAfter(ws, start)
+  });
   spliceRows(ws, start, count, ...(inserts as RowValues[]));
+}
+
+/**
+ * The cells a sheet holds where a call inserting rows at `start` writes nothing: the rows above `start` stay, and a
+ * dependent among the inserted rows cannot name anything below them, which comes after it.
+ */
+function insertedRowsAfter(ws: WorksheetData, start: number): CellAfterCall {
+  return (row, col) => (row < start ? findRow(ws, row)?.cells[col - 1] : undefined);
 }
 
 /**
@@ -361,6 +406,18 @@ export function spliceCells(
   checkNumber(where, "count", count, { min: 0, integer: true });
   inserts.forEach((value, i) => checkCellValue(value, { where, field: `inserts[${i}]` }));
   checkRowSpliceFits(ws, where, row, start, count, inserts.length);
+  // The row's cells from `start` on are removed or moved right, past every inserted value.
+  checkSharedFormulaWrites(
+    ws as WorksheetData,
+    {
+      where,
+      values: inserts,
+      depth: 1,
+      after: (r, c) =>
+        r === row && c >= start ? undefined : findRow(ws as WorksheetData, r)?.cells[c - 1]
+    },
+    write => inserts.forEach((value, i) => write(row, start + i, value, `inserts[${i}]`))
+  );
   // The handle and the row number checked, creating nothing, before the merges are read.
   editRow(ws, where, row, false);
   const writer = asStreamWorksheet(ws);
@@ -387,6 +444,7 @@ export function spliceCells(
     // of its own puts it at its final place.
     spliceRowHyperlinks(sheet, row, start, count, inserts.length);
   }
+  rowUnshareSplicedFormulas(cells, start, count, inserts.length);
   rowSplice(cells, start, count, ...(inserts as CellValue[]));
   for (const range of plan.moved) {
     const moved = { ...range, left: range.left + plan.shift, right: range.right + plan.shift };
@@ -746,6 +804,15 @@ export function setValues(
   const laid = (
     options && Array.isArray(values) ? numberedValues(values, options.base) : values
   ) as RowValues;
+  // The row is replaced, so a master to the left of a dependent must be among the values given.
+  const sheet = ws as WorksheetData;
+  checkSharedFormulaRows(sheet, "Row.setValues", row, [laid], () => "values", {
+    after: (r, c) => (r === row ? undefined : findRow(sheet, r)?.cells[c - 1]),
+    fieldIndex:
+      options && Array.isArray(values)
+        ? index => numberedSourceIndex(index, options.base)
+        : undefined
+  });
   asStreamWorksheet(ws)?._checkRowValueLinks("values", row, laid);
   rowSetValues(editRowCells(ws, "Row.setValues", row), laid);
 }

@@ -27,6 +27,7 @@ import {
   cellDisplayText,
   cellEffectiveType,
   cellFormula,
+  cellDetachSharedFollowers,
   cellGetModel,
   cellGetStyle,
   cellOwnStyle,
@@ -336,7 +337,8 @@ export function getValue(
  *
  * A value of a known shape is checked as that shape, and a malformed one is refused with `ExcelArgumentError`: rich
  * text (`{ richText: [{ text, font? }] }`), a formula or shared formula (non-empty text; a shared formula's master is a
- * formula cell above or to the left), its `result` (a scalar, a `Date` or `{ error }`), a hyperlink (`hyperlink`,
+ * cell above or to the left holding an ordinary formula — not an array formula, a linked one or another cell's shared
+ * formula), its `result` (a scalar, a `Date` or `{ error }`), a hyperlink (`hyperlink`,
  * `text` and `tooltip` are text), an error (`{ error: "#N/A" }` — one of Excel's error literals) and a checkbox. An
  * object or array of none of those shapes is stored as its JSON text, as it always has been.
  */
@@ -1328,14 +1330,20 @@ export function setModel(
     addr,
     modelOrCol,
     model,
-    (value, r, c) =>
-      checkCellModel(
-        "Cell.setModel",
-        "model",
-        value,
-        resolveAddress(ws as WorksheetData, r, c).address
-      )
+    (value, r, c) => {
+      const at = resolveAddress(ws as WorksheetData, r, c);
+      checkCellModel("Cell.setModel", "model", value, at.address);
+      // A model naming a master is checked as a value naming one is (`Cell.setValue`).
+      if (value.type === ValueType.Formula) {
+        checkSharedFormulaAt(ws as WorksheetData, at.row, at.col, value, {
+          where: "Cell.setModel",
+          field: "model"
+        });
+      }
+    }
   );
+  // The model replaces the cell's value, as `Cell.setValue` does.
+  cellDetachSharedFollowers(cell, resolved);
   cellSetModel(cell, copyPlain(resolved));
 }
 

@@ -1,8 +1,8 @@
 import type { AddChartExOptions, AddChartExSeriesOptions } from "@excel/chart/model/chart-ex-types";
 import type { AddChartOptions, AddChartSeriesOptions } from "@excel/chart/model/types";
 import { cellSetValue, checkCellValue } from "@excel/core/cell";
+import { checkTable } from "@excel/core/feature-handles";
 import type { TableData } from "@excel/core/table";
-import { tableModel } from "@excel/core/table";
 import type { Worksheet } from "@excel/core/worksheet";
 import {
   checkWorksheetAttached,
@@ -105,16 +105,17 @@ function resolveTableLayout(
   if (!resolved) {
     throw new ExcelChartOptionsError("table", `Table not found: ${String(table)}.`);
   }
+  checkTable(resolved);
   // A structured reference names the table wherever it is, but the plain ranges are built on `worksheet`: a table
   // from another sheet made the two forms of the same call chart different cells.
   if (resolved.worksheet !== worksheet) {
     throw new ExcelChartOptionsError(
       "table",
-      `Table ${JSON.stringify(tableModel(resolved).name)} is on sheet ${JSON.stringify(getSheetName(resolved.worksheet))}, ` +
+      `Table ${JSON.stringify(resolved.table.name)} is on sheet ${JSON.stringify(getSheetName(resolved.worksheet))}, ` +
         `not ${JSON.stringify(getSheetName(worksheet))}: pass the sheet the table is on.`
     );
   }
-  const model = tableModel(resolved);
+  const model = resolved.table;
   const tableRef = colCache.decode(model.tableRef ?? model.ref);
   if (!("top" in tableRef)) {
     throw new ExcelChartOptionsError("table", `Invalid table range: ${model.ref}.`);

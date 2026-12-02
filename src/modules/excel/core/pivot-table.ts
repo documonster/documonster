@@ -25,7 +25,7 @@ import { rangeCreate, rangeExpand } from "@excel/core/range";
 import type { RowData } from "@excel/core/row";
 import { rowDimensions, rowValues } from "@excel/core/row";
 import type { TableData } from "@excel/core/table";
-import { tableModel } from "@excel/core/table";
+import { tableHeight, tableReadColumn, tableReadRow, tableReadRows } from "@excel/core/table";
 import type { WorksheetData } from "@excel/core/worksheet-core";
 import { columnValues, findCell, getSheetName } from "@excel/core/worksheet-core";
 import { ExcelPivotTableError } from "@excel/errors";
@@ -320,18 +320,17 @@ const DATA_START_INDEX = 2;
  */
 function createTableSourceAdapter(table: TableData): PivotTableSource {
   // Checked once, when the pivot table is added: a pivot needs a header row to name its fields and a row to read.
-  const initial = tableModel(table);
-  if (initial.headerRow === false) {
+  if (table.table.headerRow === false) {
     throw new ExcelPivotTableError(
       "Cannot create pivot table from a table without headers. Set headerRow: true on the table."
     );
   }
-  if (!initial.rows || initial.rows.length === 0) {
+  if (tableHeight(table) === 0) {
     throw new ExcelPivotTableError(
       "Cannot create pivot table from an empty table. Add data rows to the table."
     );
   }
-  const names = initial.columns.map(col => col.name);
+  const names = table.table.columns.map(col => col.name);
   const nameSet = new Set<string>();
   for (const name of names) {
     if (nameSet.has(name)) {
@@ -344,16 +343,18 @@ function createTableSourceAdapter(table: TableData): PivotTableSource {
 
   // **Read from the table each time, not copied when the pivot is added.** The cache is recomputed when the workbook
   // is written (see `refreshCache`), so a row added to the table, or a value changed in it, is in the cache the file
-  // carries — as Excel's own cache would be after a refresh.
+  // carries — as Excel's own cache would be after a refresh. Each call reads only what it asks for: reading every row
+  // for one row or one column made building a cache cost the table's area once per column.
   const current = () => {
-    const model = tableModel(table);
-    const tl = model.tl;
+    const tl = table.table.tl;
     if (!tl) {
-      throw new ExcelPivotTableError(`Table "${model.name}" is missing top-left cell address (tl)`);
+      throw new ExcelPivotTableError(
+        `Table "${table.table.name}" is missing top-left cell address (tl)`
+      );
     }
     return {
-      model,
-      columnNames: model.columns.map(col => col.name),
+      height: tableHeight(table),
+      columnNames: table.table.columns.map(col => col.name),
       startRow: tl.row,
       startCol: tl.col
     };
@@ -371,53 +372,48 @@ function createTableSourceAdapter(table: TableData): PivotTableSource {
       return table.table.name;
     },
     getRow(rowNumber: number): { values: unknown[] } {
-      const { model, columnNames } = current();
+      const { height, columnNames } = current();
       if (rowNumber === 1) {
         return { values: [undefined, ...columnNames] };
       }
       const dataIndex = rowNumber - DATA_START_INDEX; // rowNumber 2 maps to index 0
-      if (dataIndex >= 0 && dataIndex < model.rows.length) {
-        return { values: [undefined, ...model.rows[dataIndex]] };
+      if (dataIndex >= 0 && dataIndex < height) {
+        return { values: [undefined, ...tableReadRow(table, dataIndex)] };
       }
       return { values: [] };
     },
     getColumn(columnNumber: number): { values: unknown[] } {
-      const { model, columnNames } = current();
+      const { columnNames } = current();
       if (columnNumber < 1 || columnNumber > columnNames.length) {
         return { values: [] };
       }
       // Sparse: header at index 1, data from index 2.
       const values: unknown[] = [];
       values[1] = columnNames[columnNumber - 1];
-      for (let i = 0; i < model.rows.length; i++) {
-        values[i + 2] = model.rows[i][columnNumber - 1];
-      }
+      tableReadColumn(table, columnNumber - 1).forEach((value, i) => {
+        values[i + 2] = value;
+      });
       return { values };
     },
     getNumberFormat(rowNumber: number, columnNumber: number): string | undefined {
-      // The table's rows are a copy of its values; the formats stay on the worksheet's cells.
+      // The formats stay on the worksheet's cells.
       const { startRow, startCol } = current();
       return formatCodeOf(
         findCell(table.worksheet, startRow + rowNumber - 1, startCol + columnNumber - 1)
       );
     },
     getSheetValues(): unknown[][] {
-      const { model, columnNames } = current();
+      const { columnNames } = current();
       const result: unknown[][] = [];
       result[1] = [undefined, ...columnNames];
-      for (let i = 0; i < model.rows.length; i++) {
-        result[i + 2] = [undefined, ...model.rows[i]];
-      }
+      tableReadRows(table).forEach((row, i) => {
+        result[i + 2] = [undefined, ...row];
+      });
       return result;
     },
     get dimensions(): RangeData {
-      const { model, columnNames, startRow, startCol } = current();
-      return rangeCreate(
-        startRow,
-        startCol,
-        startRow + model.rows.length,
-        startCol + columnNames.length - 1
-      );
+      const { height, columnNames, startRow, startCol } = current();
+      return rangeCreate(startRow, startCol, startRow + height, startCol + columnNames.length - 1);
     }
   };
 }

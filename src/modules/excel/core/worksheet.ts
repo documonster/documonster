@@ -33,7 +33,9 @@ import {
   cellAlignment,
   cellCol,
   cellComment,
+  cellDetachSharedFollowers,
   cellReadValue,
+  checkSharedFormulaWrites,
   cellIsMerged,
   cellMaster,
   cellMerge,
@@ -97,7 +99,7 @@ import type { TableData, TableModel } from "@excel/core/table";
 import {
   checkTableNameFree,
   markTableRemoved,
-  tableGetModel,
+  tableGetSheetModel,
   tableName,
   tablePrepare,
   tableStore
@@ -144,7 +146,7 @@ import {
   moveStyledBlankLines,
   rowEachCell,
   rowGetCell,
-  rowSetValues,
+  rowReplaceValues,
   rowSplice,
   settleStyledBlankRow,
   styledBlankExtent
@@ -163,6 +165,7 @@ import type {
   AddShapeOptions,
   AutoFilter,
   CellValue,
+  CellValueInput,
   ColBreak,
   ConditionalFormattingOptions,
   HeaderFooter,
@@ -486,6 +489,27 @@ export function spliceColumns(
     );
   });
   checkSpliceFits(ws, "Column.splice", "columns", start, count, inserts.length);
+  // Where the cells are once the columns have moved: left of `start` they stay, the inserted columns hold the values
+  // given, and the columns after them are the ones from `start + count` on.
+  const shift = inserts.length - count;
+  checkSharedFormulaWrites(
+    ws,
+    {
+      where: "Column.splice",
+      values: inserts,
+      depth: 2,
+      after: (row, col) =>
+        col < start
+          ? findCell(ws, row, col)
+          : col < start + inserts.length
+            ? undefined
+            : findCell(ws, row, col - shift)
+    },
+    write =>
+      inserts.forEach((column, j) =>
+        column.forEach((value, r) => write(r + 1, start + j, value, `inserts[${j}][${r}]`))
+      )
+  );
   withLineEdit(ws, "columns", start, count, inserts.length, () =>
     _spliceColumnCells(ws, start, count, inserts)
   );
@@ -591,6 +615,9 @@ function withLineEdit(
   apply: () => void
 ): void {
   const overwritten = Math.min(count, inserted);
+  // An overwritten line takes new values as `Cell.setValue` would give them, so a shared formula whose master it holds
+  // leaves its dependents their own formulas — before the edit, which then rewrites them like any other formula.
+  detachOverwrittenMasters(ws, kind, start, overwritten);
   const wb = getSheetWorkbook(ws);
   if (count === inserted || !wb) {
     apply();
@@ -607,6 +634,31 @@ function withLineEdit(
   withReferenceEdit(wb, edit, apply);
   // The sheet's links followed their cells; one that came to overlap another is split — see `settleHyperlinks`.
   settleHyperlinks(ws);
+}
+
+/** {@link cellDetachSharedFollowers} for every cell of the `count` lines from `start`. */
+function detachOverwrittenMasters(
+  ws: WorksheetData,
+  kind: "rows" | "columns",
+  start: number,
+  count: number
+): void {
+  const detachCells = (row: RowData | undefined, from: number, to: number): void => {
+    const last = Math.min(to, row?.cells.length ?? 0);
+    for (let col = from; col <= last; col++) {
+      const cell = row!.cells[col - 1];
+      if (cell !== undefined) {
+        cellDetachSharedFollowers(cell);
+      }
+    }
+  };
+  if (kind === "rows") {
+    for (let r = start; r < start + count; r++) {
+      detachCells(ws._rows[r - 1], 1, Infinity);
+    }
+  } else {
+    ws._rows.forEach(row => detachCells(row, start, start + count - 1));
+  }
 }
 
 function _spliceColumnCells(
@@ -906,7 +958,7 @@ function _spliceRowCells(
         rSrc = ws._rows[i - 1];
         if (rSrc) {
           const rDst = getRow(ws, i + nExpand);
-          rowSetValues(rDst, rowValuesForStructuralCopy(rSrc));
+          rowReplaceValues(rDst, rowValuesForStructuralCopy(rSrc));
           rDst.style = (copyStyle(rSrc.style) as Partial<Style>) ?? {};
           rDst.height = rSrc.height;
           rowEachCell(rSrc, { includeEmpty: true }, (cell: CellData, colNumber: number) => {
@@ -925,7 +977,7 @@ function _spliceRowCells(
         rSrc = ws._rows[i - 1];
         if (rSrc) {
           const rDst = getRow(ws, i + nExpand);
-          rowSetValues(rDst, rowValuesForStructuralCopy(rSrc));
+          rowReplaceValues(rDst, rowValuesForStructuralCopy(rSrc));
           rDst.style = (copyStyle(rSrc.style) as Partial<Style>) ?? {};
           rDst.height = rSrc.height;
           rowEachCell(rSrc, { includeEmpty: true }, (cell: CellData, colNumber: number) => {
@@ -943,7 +995,7 @@ function _spliceRowCells(
     for (i = 0; i < nInserts; i++) {
       const rDst = getRow(ws, start + i);
       rDst.style = {};
-      rowSetValues(rDst, inserts[i]);
+      rowReplaceValues(rDst, inserts[i]);
     }
   });
 
@@ -3055,8 +3107,23 @@ export function addJSON(
   data: readonly Record<string, CellValue>[],
   opts?: AddJsonOptions
 ): WorksheetData {
+  eachJsonCell(ws, data, opts, (row, col, value) => cellSetValue(getCell(ws, row, col), value));
+  return ws;
+}
+
+/**
+ * Every cell {@link addJSON} writes, in order, with the record it came from (`-1` for the header row) and its key —
+ * which `Worksheet.addJson` also reads to check the values before any is written, so the two cannot place a value
+ * differently.
+ */
+export function eachJsonCell(
+  ws: WorksheetData,
+  data: readonly Readonly<Record<string, CellValueInput>>[],
+  opts: AddJsonOptions | undefined,
+  visit: (row: number, col: number, value: CellValue, record: number, key: string) => void
+): void {
   if (data.length === 0) {
-    return ws;
+    return;
   }
 
   const o = opts || {};
@@ -3086,25 +3153,23 @@ export function addJSON(
   // Write header row
   if (!o.skipHeader) {
     headers.forEach((h, colIdx) => {
-      cellSetValue(getCell(ws, rowNum, startCol + colIdx), h);
+      visit(rowNum, startCol + colIdx, h, -1, h);
     });
     rowNum++;
   }
 
   // Write data rows
-  for (const row of data) {
+  data.forEach((row, record) => {
     headers.forEach((key, colIdx) => {
       const val = row[key];
       if (val === null && o.nullError) {
-        cellSetValue(getCell(ws, rowNum, startCol + colIdx), { error: "#NULL!" });
+        visit(rowNum, startCol + colIdx, { error: "#NULL!" }, record, key);
       } else if (val !== undefined && val !== null) {
-        cellSetValue(getCell(ws, rowNum, startCol + colIdx), val);
+        visit(rowNum, startCol + colIdx, val as CellValue, record, key);
       }
     });
     rowNum++;
-  }
-
-  return ws;
+  });
 }
 
 /**
@@ -3143,8 +3208,19 @@ export function addAOA(
   data: readonly (readonly CellValue[])[],
   opts?: AddAoaOptions
 ): WorksheetData {
+  eachAoaCell(ws, data, opts, (row, col, value) => cellSetValue(getCell(ws, row, col), value));
+  return ws;
+}
+
+/** Every cell {@link addAOA} writes, in order, with its indices in `data` — see {@link eachJsonCell}. */
+export function eachAoaCell(
+  ws: WorksheetData,
+  data: readonly (readonly CellValueInput[])[],
+  opts: AddAoaOptions | undefined,
+  visit: (row: number, col: number, value: CellValue, i: number, j: number) => void
+): void {
   if (data.length === 0) {
-    return ws;
+    return;
   }
 
   let startRow = 1;
@@ -3161,12 +3237,10 @@ export function addAOA(
     }
     row.forEach((val, colIdx) => {
       if (val !== undefined && val !== null) {
-        cellSetValue(getCell(ws, startRow + rowIdx, startCol + colIdx), val);
+        visit(startRow + rowIdx, startCol + colIdx, val as CellValue, rowIdx, colIdx);
       }
     });
   });
-
-  return ws;
 }
 
 /** The used range — the smallest range covering every cell that holds a value. A copy. */
@@ -3307,6 +3381,10 @@ export function getMergedRegions(ws: WorksheetData): ReadonlyArray<{
  * **It shares objects with the sheet**: the cells' value records, the views, the page setup and the other settings are
  * the sheet's own, so editing them edits the sheet without any of the setters' checks. Treat it as read-only, or
  * apply a changed copy with `Worksheet.setModel`.
+ *
+ * Its tables carry no `rows`: their data is the cells, which `rows` here already holds, and each table's `tableRef`
+ * says how far it reaches. Repeating the data in the table made writing a table cost its area — see
+ * `tableGetSheetModel`.
  */
 export function getSheetModel(ws: WorksheetData): WorksheetModel {
   return buildSheetModel(ws, false);
@@ -3370,7 +3448,7 @@ function buildSheetModel(ws: WorksheetData, deferRows: boolean): WorksheetModel 
     media: ws._media.map(medium => imageModel(medium)),
     shapes: ws._shapes.map(shape => _resolveShapeModel(ws, shape)),
     sheetProtection: ws.sheetProtection,
-    tables: Object.values(ws.tables).map(table => tableGetModel(table)),
+    tables: Object.values(ws.tables).map(table => tableGetSheetModel(table)),
     pivotTables: ws.pivotTables,
     conditionalFormattings: ws.conditionalFormattings,
     formControls: ws.formControls.map(fc => fc.model),

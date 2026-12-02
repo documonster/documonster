@@ -8,7 +8,7 @@
  * auto-fitting — lives on `Row` and `Column`; Cell / Chart / Table / Image /
  * Pivot / ConditionalFormatting operations live in their own namespaces too.
  */
-import { checkCellValue } from "@excel/core/cell";
+import { checkCellValue, checkSharedFormulaWrites } from "@excel/core/cell";
 import type { RangeData, RangeInput } from "@excel/core/range";
 import { rangeCreate } from "@excel/core/range";
 import { rowGetValues } from "@excel/core/row";
@@ -17,6 +17,8 @@ import {
   toJSON as coreToJson,
   addAOA,
   addJSON,
+  eachAoaCell,
+  eachJsonCell,
   fillFormula as coreFillFormula,
   freeze as coreFreeze,
   protect as coreProtect,
@@ -503,6 +505,11 @@ export function addJson(
     const start = resolveOrigin("Worksheet.addJson", ws, options?.origin);
     checkExtent("Worksheet.addJson", start, data.length + (options?.skipHeader ? 0 : 1), keys.size);
   }
+  checkSharedFormulaWrites(ws, { where: "Worksheet.addJson", values: data, depth: 2 }, write =>
+    eachJsonCell(ws, data, options, (row, col, value, record, key) =>
+      write(row, col, value, record < 0 ? "options.header" : `data[${record}].${key}`)
+    )
+  );
   return addJSON(ws, data as readonly Record<string, CellValue>[], options);
 }
 
@@ -536,6 +543,11 @@ export function addAoa(
       columns
     );
   }
+  checkSharedFormulaWrites(ws, { where: "Worksheet.addAoa", values: data, depth: 2 }, write =>
+    eachAoaCell(ws, data, options, (row, col, value, i, j) =>
+      write(row, col, value, `data[${i}][${j}]`)
+    )
+  );
   return addAOA(ws, data as readonly (readonly CellValue[])[], options);
 }
 
@@ -635,6 +647,10 @@ export function setAutoFilter(ws: WorksheetData, range: AutoFilter | null | unde
  *
  * It used to share the cells' value records, the views and the page setup with the sheet, so an edit to it changed
  * the sheet with none of the setters' checks.
+ *
+ * Its tables carry no `rows`: a table's data is the sheet's cells, which the model's own `rows` already hold, and
+ * its `tableRef` says how far it reaches. {@link setModel} reads it back that way. `Table.getModel` reads a table's
+ * rows from the cells.
  */
 export function getModel(ws: WorksheetData): WorksheetModel {
   return copyPlain(getSheetModel(ws));

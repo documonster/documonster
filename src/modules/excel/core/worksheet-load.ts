@@ -49,6 +49,8 @@ export function setSheetModel(ws: WorksheetData, value: WorksheetModel): void {
   ws._columns = columnFromModel(ws, value.cols ?? []);
   // The model is the sheet's links too: its cells' `{ text, hyperlink }` models give the sheet theirs as they load.
   ws._hyperlinks = undefined;
+  // The model is the sheet's cells: an index of the cells it replaces would only keep them alive.
+  ws._sharedFollowers = undefined;
   _parseRows(ws, value);
   // Before the merges and tables, which give cells objects: one inside a rectangle is a styled blank of the model's.
   setStyledBlankRanges(
