@@ -13,6 +13,7 @@ import {
   Worksheet
 } from "@excel/index";
 import type { CellSharedFormulaMasterValue } from "@excel/index";
+import { escapeRegExp } from "@utils/regexp";
 import { describe, it, expect } from "vitest";
 
 describe("Worksheet", () => {
@@ -830,9 +831,7 @@ describe("Worksheet", () => {
       }
       expect(error).toBeInstanceOf(ExcelArgumentError);
       expect((error as ExcelArgumentError).message).toMatch(
-        new RegExp(
-          `^${where.replace(".", "\\.")}: ${field.replace(/[[\].]/g, "\\$&")}\\.sharedFormula must be`
-        )
+        new RegExp(`^${escapeRegExp(where)}: ${escapeRegExp(field)}\\.sharedFormula must be`)
       );
     });
 
