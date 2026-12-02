@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.29.1](https://github.com/documonster/documonster/compare/v0.29.0...v0.29.1) (2026-12-02)
+
+
+### Bug Fixes
+
+* **excel:** Keep a shared fill's formulas when its master is overwritten, and read tables without materialising their area ([0109156](https://github.com/documonster/documonster/commit/0109156a57bb86d5d121b95e0868f4db3c616114))
+* **test:** Improve error message regex for shared formula validation ([7a809be](https://github.com/documonster/documonster/commit/7a809beec18ce5d4bc64e169d6c5b614b9ba76b8))
+
 ## [0.29.0](https://github.com/documonster/documonster/compare/v0.28.0...v0.29.0) (2026-12-01)
 
 
