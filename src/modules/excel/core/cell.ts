@@ -63,7 +63,7 @@ import { copyPlain } from "@excel/utils/copy-plain";
 import { copyKeptValues, copyStyle, copyStyleFacet } from "@excel/utils/copy-style";
 import { shownCodeOfNumFmtId } from "@excel/utils/display-locale";
 import type { ExcelDisplayLocale } from "@excel/utils/display-locale";
-import { withInheritedFacets } from "@excel/utils/inherited-format";
+import { basedOnFormat, withInheritedFacets } from "@excel/utils/inherited-format";
 import { numFmtCode } from "@excel/utils/num-fmt-code";
 import { assignNumFmtId, numFmtIdOf, unrecognizedNumFmtId } from "@excel/utils/num-fmt-id";
 import { slideFormula } from "@excel/utils/shared-formula";
@@ -76,7 +76,6 @@ import {
   serialToParts,
   utcDateToParts
 } from "@utils/excel-serial";
-import { excelNameKey } from "@utils/name-key";
 import type { NumberFormatLayout } from "@utils/number-format-render";
 import type { DeepReadonly } from "@utils/types";
 import { UNRECOGNIZED_KEY } from "@utils/unrecognized-values";
@@ -2057,11 +2056,7 @@ export function shownStyleOf(
   const holder = workbook as
     | { _defaultStyle?: Partial<Style>; _cellStyles?: ReadonlyMap<string, Partial<Style>> }
     | undefined;
-  const name = style.styleName;
-  // `findCellStyleEntry`'s lookup, which `workbook-core` cannot lend this module without a cycle.
-  const inherited =
-    (name === undefined ? undefined : holder?._cellStyles?.get(excelNameKey(name))) ??
-    holder?._defaultStyle;
+  const inherited = basedOnFormat(style.styleName, holder?._cellStyles, holder?._defaultStyle);
   const shown = inherited === undefined ? style : withInheritedFacets(style, inherited, isDate);
   const builtInId = shown.numFmt ? undefined : numFmtIdOf(shown);
   const code = builtInId === undefined ? undefined : shownCodeOfNumFmtId(builtInId, locale);

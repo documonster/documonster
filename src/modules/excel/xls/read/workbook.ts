@@ -63,7 +63,7 @@ import { setHeight as setRowHeight, setStyle as setRowStyle } from "@excel/surfa
 import type { Font, Style } from "@excel/types";
 import { decodeRange, encodeCell } from "@excel/utils/address";
 import { type ContainerReadOptions, containerReadLimits } from "@excel/utils/container-errors";
-import { statePlainFacets } from "@excel/utils/inherited-format";
+import { basedOnFormat, statePlainFacets } from "@excel/utils/inherited-format";
 import { formatLegacyPasswordHash } from "@excel/utils/legacy-password";
 import { assignNumFmtId, showsDate } from "@excel/utils/num-fmt-id";
 import { setAsideInvalidSheetSettings } from "@excel/utils/sheet-settings-checks";
@@ -93,7 +93,6 @@ import { buildStyleTable } from "@excel/xls/read/styles";
 import { readDocumentProperties } from "@excel/xls/read/summary";
 import type { StyleTable } from "@excel/xlsb/styles";
 import { appendAll } from "@utils/array";
-import { excelNameKey } from "@utils/name-key";
 import { excelToDateIfInRange } from "@utils/utils";
 
 /** The options of a workbook read the XLS reader acts on — the subset `XlsbReadInput` has. */
@@ -954,9 +953,7 @@ class XlsFormats {
       const styleName = this.styles.styleNames[xf];
       statePlainFacets(
         style,
-        (styleName === undefined
-          ? undefined
-          : this.styles.namedFormats.get(excelNameKey(styleName))) ?? this.defaultFormat(),
+        basedOnFormat(styleName, this.styles.namedFormats, this.defaultFormat()),
         {
           font: this.styles.defaultFont ?? {},
           fill: { type: "pattern", pattern: "none" },

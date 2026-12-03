@@ -74,7 +74,7 @@ import { decodeCell, encodeCol } from "@excel/utils/address";
 import { containerReadError, containerReadLimits } from "@excel/utils/container-errors";
 import type { ContainerReadOptions } from "@excel/utils/container-errors";
 import { mediaFromDrawingAnchors } from "@excel/utils/drawing-utils";
-import { statePlainFacets } from "@excel/utils/inherited-format";
+import { basedOnFormat, statePlainFacets } from "@excel/utils/inherited-format";
 import { assignNumFmtId, showsDate } from "@excel/utils/num-fmt-id";
 import { OOXML_PATHS } from "@excel/utils/ooxml-paths";
 import {
@@ -2416,8 +2416,7 @@ function formatAt(
   if (index !== 0) {
     statePlainFacets(
       style,
-      (styleName === undefined ? undefined : styles.namedFormats.get(excelNameKey(styleName))) ??
-        defaultCellFormat(styles),
+      basedOnFormat(styleName, styles.namedFormats, defaultCellFormat(styles)),
       { font: styles.defaultFont ?? {}, fill: { type: "pattern", pattern: "none" }, border: {} },
       styles.numberFormatIds[index]
     );

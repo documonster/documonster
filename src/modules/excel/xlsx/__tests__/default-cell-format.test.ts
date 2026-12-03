@@ -1,6 +1,6 @@
 import { zip } from "@archive/create-archive";
 import { extractAll } from "@archive/unzip/extract";
-import { cellGetValue, type CellData } from "@excel/core/cell";
+import { cellGetValue, cellShownNumFmt, type CellData } from "@excel/core/cell";
 import { Cell, Workbook } from "@excel/index";
 import { WorkbookReader } from "@excel/stream/workbook-reader";
 import { iterateInterpretableRecords } from "@excel/xlsb/binary";
@@ -386,5 +386,74 @@ describe("the default cell format", () => {
     expect(Workbook.getDefaultStyle(wb)).toBeUndefined();
     expect(Cell.findStyle(Workbook.getWorksheet(wb, "S")!, "A1")).toEqual({});
     expect((await written(await Workbook.toBuffer(wb))).defaultXf).toBe("0/Calibri");
+  });
+
+  // Issue #280: a format whose own number format is General, under a cell style that has one (Percent, Comma), is
+  // General — as Excel shows it — and a save keeps it so, rather than taking the cell style's.
+  it("reads a format's own General under a cell style with a number format, and writes it back", async () => {
+    const xf = 'fontId="0" fillId="0" borderId="0"';
+    const styles = `<numFmts count="1"><numFmt numFmtId="43" formatCode="_(* #,##0.00_);_(* \\(#,##0.00\\);_(* &quot;-&quot;??_);_(@_)"/></numFmts><fonts count="1"><font><sz val="11"/><name val="Calibri"/></font></fonts><fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills><borders count="1"><border/></borders><cellStyleXfs count="3"><xf numFmtId="0" ${xf}/><xf numFmtId="9" ${xf}/><xf numFmtId="43" ${xf}/></cellStyleXfs><cellXfs count="5"><xf numFmtId="0" ${xf} xfId="0"/><xf numFmtId="0" ${xf} xfId="1" applyNumberFormat="1"/><xf numFmtId="0" ${xf} xfId="1"/><xf numFmtId="0" ${xf} xfId="2" applyNumberFormat="1"/><xf numFmtId="9" ${xf} xfId="1"/></cellXfs><cellStyles count="3"><cellStyle name="Normal" xfId="0" builtinId="0"/><cellStyle name="Percent" xfId="1" builtinId="5"/><cellStyle name="Comma" xfId="2" builtinId="3"/></cellStyles>`;
+    const cells =
+      '<row r="1"><c r="A1" s="1"><v>0.5</v></c></row><row r="2"><c r="A2" s="2"><v>0.5</v></c></row>' +
+      '<row r="3"><c r="A3" s="3"><v>61109</v></c></row><row r="4"><c r="A4" s="4"><v>0.5</v></c></row>';
+    const expected = {
+      A1: ["General", "0.5", "Percent"],
+      A2: ["General", "0.5", "Percent"],
+      A3: ["General", "61109", "Comma"],
+      A4: ["0%", "50%", "Percent"]
+    };
+    const shown = (wb: Awaited<ReturnType<typeof Workbook.read>>) => {
+      const ws = Workbook.getWorksheet(wb, "S")!;
+      return Object.fromEntries(
+        Object.keys(expected).map(a => [
+          a,
+          [Cell.getNumFmt(ws, a), Cell.getDisplayText(ws, a), Cell.findStyle(ws, a)?.styleName]
+        ])
+      );
+    };
+    const wb = await Workbook.read(await workbookWith(styles, cells));
+    expect(shown(wb)).toEqual(expected);
+    const streamed: ReturnType<typeof cellShownNumFmt>[] = [];
+    for await (const ws of new WorkbookReader(await workbookWith(styles, cells), {
+      worksheets: "emit",
+      styles: "cache"
+    })) {
+      for await (const row of ws) {
+        streamed.push(cellShownNumFmt((row as { cells: CellData[] }).cells[0]!));
+      }
+    }
+    expect(streamed).toEqual(["General", "General", "General", "0%"]);
+    for (const format of ["xlsx", "xlsb"] as const) {
+      const back = await Workbook.read(await Workbook.toBuffer(wb, { format }), { format });
+      expect(shown(back)).toEqual(expected);
+    }
+    const out = await written(await Workbook.toBuffer(wb));
+    expect([out.cells.A1, out.cells.A2, out.cells.A3]).toEqual([
+      "0/Calibri",
+      "0/Calibri",
+      "0/Calibri"
+    ]);
+  });
+
+  // The same rule for a facet a format leaves out of its xf: a format with no `<alignment>` under a cell style with one
+  // is aligned as a cell with no format is.
+  it("reads a format's plain alignment under a cell style with one, and writes it back", async () => {
+    const xf = 'numFmtId="0" fontId="0" fillId="0" borderId="0"';
+    const styles = `<fonts count="1"><font><sz val="11"/><name val="Calibri"/></font></fonts><fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills><borders count="1"><border/></borders><cellStyleXfs count="2"><xf ${xf}/><xf ${xf} applyAlignment="1"><alignment horizontal="center"/></xf></cellStyleXfs><cellXfs count="3"><xf ${xf} xfId="0"/><xf ${xf} xfId="1"/><xf ${xf} xfId="1" applyAlignment="1"><alignment horizontal="center"/></xf></cellXfs><cellStyles count="2"><cellStyle name="Normal" xfId="0" builtinId="0"/><cellStyle name="Centered" xfId="1"/></cellStyles>`;
+    const wb = await Workbook.read(
+      await workbookWith(
+        styles,
+        '<row r="1"><c r="A1" s="1"><v>1</v></c><c r="B1" s="2"><v>1</v></c></row>'
+      )
+    );
+    const alignments = (book: Awaited<ReturnType<typeof Workbook.read>>) => {
+      const ws = Workbook.getWorksheet(book, "S")!;
+      return [Cell.getAlignment(ws, "A1")?.horizontal, Cell.getAlignment(ws, "B1")?.horizontal];
+    };
+    expect(alignments(wb)).toEqual([undefined, "center"]);
+    expect(alignments(await Workbook.read(await Workbook.toBuffer(wb)))).toEqual([
+      undefined,
+      "center"
+    ]);
   });
 });

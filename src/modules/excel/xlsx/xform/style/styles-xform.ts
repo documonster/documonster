@@ -2,7 +2,11 @@ import { Enums } from "@excel/core/enums";
 import type { NamedStyleEntry } from "@excel/core/workbook-core";
 import { ExcelUnsupportedFeatureError } from "@excel/errors";
 import type { Alignment, Borders, Fill, Font, Protection, Style } from "@excel/types";
-import { statePlainFacets, withInheritedFacets } from "@excel/utils/inherited-format";
+import {
+  basedOnFormat,
+  statePlainFacets,
+  withInheritedFacets
+} from "@excel/utils/inherited-format";
 import { numFmtCode } from "@excel/utils/num-fmt-code";
 import {
   FIRST_CUSTOM_NUM_FMT_ID,
@@ -325,6 +329,8 @@ class StylesXform extends BaseXform {
   declare public defaultFont?: Partial<Font>;
   /** {@link getDefaultStyleModel}, once built: `null` when the default format sets nothing. */
   declare private defaultStyleModel?: Partial<Style> | null;
+  /** {@link getNamedStyles}, once read, by `excelNameKey` of their name — see {@link basedOnStyleModel}. */
+  declare private namedStyleModels?: Map<string, NamedStyleEntry>;
   /** {@link listDanglingNumFmts}, found once the part is read. */
   declare private danglingNumFmts?: string[];
   /** The format {@link setDefaultStyle} gave `cellXfs[0]`, when it gave it one. */
@@ -785,6 +791,7 @@ class StylesXform extends BaseXform {
           this.defaultFont = fontsModel[0];
         }
         this.defaultStyleModel = undefined;
+        this.namedStyleModels = undefined;
 
         // index numFmts
         this.index = {
@@ -850,11 +857,7 @@ class StylesXform extends BaseXform {
       }
     }
 
-    const named =
-      model.styleName === undefined
-        ? undefined
-        : this.namedStyles?.get(excelNameKey(model.styleName));
-    const inherited = named ?? defaults;
+    const inherited = basedOnFormat(model.styleName, this.namedStyles, defaults);
     if (inherited) {
       model = withInheritedFacets(model, inherited, type === Enums.ValueType.Date);
     }
@@ -1011,9 +1014,10 @@ class StylesXform extends BaseXform {
       }
     }
 
-    // A plain facet the default sets is stated — see `statePlainFacets`. The default's own facets are its own.
+    // A plain facet what the format is based on sets is stated — see `statePlainFacets`: its named style's, else the
+    // default's, the one a reader and the writer fill a facet it leaves out from. The default's own facets are its own.
     if (id !== 0) {
-      statePlainFacets(model, this.getDefaultStyleModel(), {
+      statePlainFacets(model, this.basedOnStyleModel(model.styleName), {
         font: (this.model.fonts as Partial<Font>[] | undefined)?.[0] ?? {},
         fill: (this.model.fills as Fill[] | undefined)?.[0] ?? { type: "pattern", pattern: "none" },
         border: (this.model.borders as Partial<Borders>[] | undefined)?.[0] ?? {}
@@ -1095,6 +1099,19 @@ class StylesXform extends BaseXform {
       this.defaultStyleModel = isEmptyStyleModel(model) ? null : model;
     }
     return this.defaultStyleModel ?? undefined;
+  }
+
+  /**
+   * The format a cell format of the named style `styleName` takes the facets it leaves out from — see
+   * `basedOnFormat` — with the named styles as {@link getNamedStyles} reads them.
+   */
+  private basedOnStyleModel(styleName: string | undefined): Partial<Style> | undefined {
+    if (styleName !== undefined && this.namedStyleModels === undefined) {
+      this.namedStyleModels = new Map(
+        this.getNamedStyles().map(entry => [excelNameKey(entry.name), entry])
+      );
+    }
+    return basedOnFormat(styleName, this.namedStyleModels, this.getDefaultStyleModel());
   }
 
   /**

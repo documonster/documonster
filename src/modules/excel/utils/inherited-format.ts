@@ -10,9 +10,28 @@
 import type { Borders, Fill, Font, Style } from "@excel/types";
 import { numFmtCode } from "@excel/utils/num-fmt-code";
 import { assignNumFmtId, numFmtIdOf, showsDate } from "@excel/utils/num-fmt-id";
+import { excelNameKey } from "@utils/name-key";
 
 /** The facets a format takes one by one from the format it inherits, where it does not hold them itself. */
 export const INHERITED_FACETS = ["font", "fill", "border", "alignment", "protection"] as const;
+
+/**
+ * The format a format of the named style `styleName` inherits what it leaves out from: that style's, else — a format
+ * of no named style, or of one `namedStyles` does not hold, as the Normal style is not — the default cell format.
+ * `namedStyles` is keyed by `excelNameKey`.
+ *
+ * Reading a format, showing it and writing it all ask this, and must give one answer: a read that states a plain facet
+ * against one format while display and the writer fill it in from another shows and saves the wrong one (#280).
+ */
+export function basedOnFormat(
+  styleName: string | undefined,
+  namedStyles: ReadonlyMap<string, Partial<Style>> | undefined,
+  defaults: Partial<Style> | undefined
+): Partial<Style> | undefined {
+  return (
+    (styleName === undefined ? undefined : namedStyles?.get(excelNameKey(styleName))) ?? defaults
+  );
+}
 
 /** A number format as both containers hold it: a code, or a built-in id, for a format with none (`num-fmt-id.ts`). */
 export interface NumberFormatRef {
@@ -87,24 +106,24 @@ export interface PlainFacets {
 }
 
 /**
- * Where the default cell format sets a facet that `model` — a format read from the file — leaves plain, say so: General,
- * the plain font, fill and border, no alignment, the default protection, the Normal style. A style that holds
- * nothing is the default format — it is what a cell with no style is written as — so a plain facet left out in a
- * workbook whose default is not plain would read, and be written, as the default's.
+ * Where the format `model` — read from the file — is based on (see {@link basedOnFormat}) sets a facet `model` leaves
+ * plain, say so: General, the plain font, fill and border, no alignment, the default protection, the Normal style. A
+ * style that holds nothing takes every facet from that format — it is what a cell with no style is written as — so a
+ * plain facet left out would read, be shown and be written as that format's.
  *
  * `ownNumFmtId` is the format's own built-in number-format id, for a reader that keeps it beside `model` rather than on it.
  */
 export function statePlainFacets(
   model: Partial<Style>,
-  defaults: Partial<Style> | undefined,
+  basedOn: Partial<Style> | undefined,
   plain: PlainFacets,
   ownNumFmtId?: number
 ): void {
-  if (defaults === undefined) {
+  if (basedOn === undefined) {
     return;
   }
   const own = numberFormatOfStyle(model);
-  const inherited = numberFormatOfStyle(defaults);
+  const inherited = numberFormatOfStyle(basedOn);
   if (
     (inherited.code !== undefined || inherited.builtInId !== undefined) &&
     own.code === undefined &&
@@ -113,22 +132,22 @@ export function statePlainFacets(
   ) {
     model.numFmt = "General";
   }
-  if (defaults.font && !model.font) {
+  if (basedOn.font && !model.font) {
     model.font = plain.font;
   }
-  if (defaults.fill && !model.fill) {
+  if (basedOn.fill && !model.fill) {
     model.fill = plain.fill;
   }
-  if (defaults.border && !model.border) {
+  if (basedOn.border && !model.border) {
     model.border = plain.border;
   }
-  if (defaults.alignment && !model.alignment) {
+  if (basedOn.alignment && !model.alignment) {
     model.alignment = {};
   }
-  if (defaults.protection && !model.protection) {
+  if (basedOn.protection && !model.protection) {
     model.protection = { locked: true, hidden: false };
   }
-  if (defaults.styleName && !model.styleName) {
+  if (basedOn.styleName && !model.styleName) {
     model.styleName = "Normal";
   }
 }
