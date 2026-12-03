@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.30.1](https://github.com/documonster/documonster/compare/v0.30.0...v0.30.1) (2026-12-03)
+
+
+### Bug Fixes
+
+* **excel:** Read a format's plain facets against its cell style, not only the default — closes [#280](https://github.com/documonster/documonster/issues/280) ([d94d123](https://github.com/documonster/documonster/commit/d94d1230fc88aed9b9cc9eb9b96a335d86a0c622))
+* **tests:** Improve timing logic in writers' attributes tests for accuracy ([1ef38f7](https://github.com/documonster/documonster/commit/1ef38f76f16e3d1cd5971e80f25ae71b90983a80))
+
 ## [0.30.0](https://github.com/documonster/documonster/compare/v0.29.2...v0.30.0) (2026-12-03)
 
 
