@@ -186,17 +186,31 @@ describe("the writers' attributes", () => {
       return performance.now() - started;
     };
     // 16× the attributes: linear work measures 20–55× here, under load included (hash and
-    // cache growth), quadratic at least 256×. Both sizes take long enough to time without a
-    // floor, and are timed alternately, fastest of three each, so a burst of load slows both.
+    // cache growth), quadratic at least 256×. Timed alternately, fastest of three each, so a
+    // burst of load slows both.
+    // The small size is repeated until its runs span many ticks of the clock and timed per run:
+    // WebKit's `performance.now()` advances in whole milliseconds, and a single run there often
+    // measured 0 — which gave the large run a limit of 0 and the ratio Infinity.
     // The large run also stops once it passes the bound, or at a ceiling hundreds of times what
     // it takes: a quadratic regression slows the small run too, so a bound relative to it
     // alone would let the large one run for minutes.
+    const timeSmall = (): number => {
+      const started = performance.now();
+      let runs = 0;
+      let elapsed = 0;
+      do {
+        time(4000);
+        runs++;
+        elapsed = performance.now() - started;
+      } while (elapsed < 25);
+      return elapsed / runs;
+    };
     const bound = 128;
     const ceilingMs = 5000;
     let small = Infinity;
     let large = Infinity;
     for (let round = 0; round < 3; round++) {
-      small = Math.min(small, time(4000));
+      small = Math.min(small, timeSmall());
       large = Math.min(large, time(64000, Math.min(small * bound, ceilingMs)));
     }
     expect(large / small).toBeLessThan(bound);
