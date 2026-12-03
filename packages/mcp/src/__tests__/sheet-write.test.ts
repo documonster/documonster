@@ -193,6 +193,35 @@ describe("sheet_write", () => {
     });
   });
 
+  it("gives a range a built-in number format by its id, and rejects one that is not", async () => {
+    const fx = await fixture();
+    await write(fx, {
+      path: "ids.xlsx",
+      sheets: [
+        {
+          name: "S",
+          rows: [[46286.75]],
+          styles: [{ range: "A1", style: { numFmtId: 14 } }]
+        }
+      ]
+    });
+    const ws = Workbook.getWorksheet(await reopen(fx, "ids.xlsx"), "S")!;
+    expect(Cell.findStyle(ws, "A1")?.numFmtId).toBe(14);
+    expect(Cell.getDisplayText(ws, "A1")).toBe("9/21/26");
+
+    for (const style of [{ numFmtId: 15 }, { numFmt: "0.00", numFmtId: 14 }]) {
+      await expect(
+        sheetWriteTool.handler(
+          {
+            path: "bad.xlsx",
+            sheets: [{ name: "S", rows: [[1]], styles: [{ range: "A1", style }] }]
+          },
+          { config: fx.config }
+        )
+      ).rejects.toMatchObject({ code: "invalid_input" });
+    }
+  });
+
   it("accepts a colour with or without a leading hash, and rejects nonsense", async () => {
     const fx = await fixture();
     await write(fx, {

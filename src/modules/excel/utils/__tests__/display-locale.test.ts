@@ -1,6 +1,6 @@
 import { zip } from "@archive/create-archive";
 import { Cell, Column, ExcelArgumentError, Workbook, Worksheet } from "@excel/index";
-import { DISPLAY_LOCALES, shownCodeOfKeptId } from "@excel/utils/display-locale";
+import { DISPLAY_LOCALES, shownCodeOfNumFmtId } from "@excel/utils/display-locale";
 import type { ExcelDisplayLocale } from "@excel/utils/display-locale";
 import { describe, expect, it } from "vitest";
 
@@ -126,14 +126,14 @@ const MEASURED: Readonly<Record<ExcelDisplayLocale, Readonly<Record<number, stri
   }
 };
 
-describe("shownCodeOfKeptId", () => {
+describe("shownCodeOfNumFmtId", () => {
   it.each(DISPLAY_LOCALES)(
     "gives the currencies and accounting formats Excel writes in %s",
     locale => {
       const measured = MEASURED[locale];
       for (const id of [5, 6, 7, 8, 23, 24, 25, 26, 41, 42, 43, 44, 63, 64, 65, 66]) {
         const expected = measured[id] ?? (id <= 8 || id >= 41 ? undefined : "General");
-        expect(shownCodeOfKeptId(id, locale), `${locale} ${id}`).toBe(
+        expect(shownCodeOfNumFmtId(id, locale), `${locale} ${id}`).toBe(
           expected ?? measured[id >= 63 ? id - 58 : id]
         );
       }
@@ -141,9 +141,11 @@ describe("shownCodeOfKeptId", () => {
   );
 
   it("is en-US's when no locale is named", () => {
-    expect(shownCodeOfKeptId(7)).toBe(shownCodeOfKeptId(7, "en-US"));
-    expect(shownCodeOfKeptId(30)).toBe("mm-dd-yy");
-    expect(shownCodeOfKeptId(82)).toBeUndefined();
+    expect(shownCodeOfNumFmtId(7)).toBe(shownCodeOfNumFmtId(7, "en-US"));
+    expect(shownCodeOfNumFmtId(30)).toBe("m/d/yy");
+    expect(shownCodeOfNumFmtId(14)).toBe("m/d/yy");
+    expect(shownCodeOfNumFmtId(22)).toBe("m/d/yy h:mm");
+    expect(shownCodeOfNumFmtId(82)).toBeUndefined();
   });
 });
 
@@ -197,7 +199,19 @@ describe("a cell whose format is a code-less built-in, shown in a locale", () =>
     ["th-TH", 63, "฿๔๕,๐๐๑ ", "(฿๑,๒๓๕)"],
     ["th-TH", 71, "๑๕/๓/๒๕๖๖", "########"],
     ["th-TH", 81, "15/3/66", "########"],
-    ["en-US", 71, "03-15-23", "########"],
+    ["en-US", 71, "3/15/23", "########"],
+    // The short date, alone and with the time: Excel for Mac's in US English, LibreOffice's elsewhere.
+    ["en-US", 14, "3/15/23", "########"],
+    ["en-US", 22, "3/15/23 18:00", "########"],
+    ["en-GB", 14, "15/03/2023", "########"],
+    ["en-GB", 22, "15/03/2023 18:00", "########"],
+    ["en-AU", 14, "15/03/2023", "########"],
+    ["zh-CN", 14, "2023-3-15", "########"],
+    ["zh-TW", 22, "2023/3/15 18:00", "########"],
+    ["zh-HK", 14, "15/3/2023", "########"],
+    ["ja-JP", 14, "2023/03/15", "########"],
+    ["ko-KR", 22, "2023-03-15 18:00", "########"],
+    ["th-TH", 14, "15/3/2023", "########"],
     // What Excel and LibreOffice both show in English, one built-in along from the Thai form from 72 on.
     ["en-US", 73, "15-Mar-23", "########"],
     ["en-US", 75, "Mar-23", "########"],

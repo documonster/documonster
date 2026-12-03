@@ -43,6 +43,7 @@ import {
   cellSetValue,
   cellStoredValue,
   cellType,
+  ownerSetStyle,
   setFacet,
   setFacetShared
 } from "@excel/core/cell";
@@ -107,6 +108,7 @@ import type {
 } from "@excel/types";
 import { colCache } from "@excel/utils/col-cache";
 import { copyStyle } from "@excel/utils/copy-style";
+import { numFmtIdOf } from "@excel/utils/num-fmt-id";
 import { listOffset } from "@excel/utils/numbered-values";
 import { excelNameKey, sheetNameKey } from "@utils/name-key";
 import { isRecordArgument } from "@utils/object";
@@ -794,7 +796,15 @@ export function inheritedNumFmt(
   if (blank !== undefined) {
     return blank.style.numFmt;
   }
-  return rowAt(ws, row)?.style.numFmt || ws._columns[col - 1]?.style.numFmt || undefined;
+  const rowStyle = rowAt(ws, row)?.style;
+  if (rowStyle?.numFmt) {
+    return rowStyle.numFmt;
+  }
+  // A row's built-in id is its format as much as a code is, and the column's does not reach past it.
+  if (numFmtIdOf(rowStyle) !== undefined) {
+    return undefined;
+  }
+  return ws._columns[col - 1]?.style.numFmt || undefined;
 }
 
 /**
@@ -1379,7 +1389,7 @@ export function columnFromModel(worksheet: WorksheetData, cols: ColumnModel[]): 
 // =============================================================================
 
 export function columnSetNumFmt(c: ColumnData, value: string | NumFmt | undefined): void {
-  c.style.numFmt = value;
+  setFacet(c.style, "numFmt", value);
   columnEachCell(c, cell => {
     cellSetNumFmt(cell, value);
   });
@@ -1436,33 +1446,11 @@ export function columnSetFill(c: ColumnData, value: Fill | undefined): void {
 }
 
 /**
- * Merge a partial style into the column, propagating each provided facet to
- * every existing cell in the column. Mirrors {@link cellSetStyle} /
- * `rowSetStyle`: only facets present on `style` are applied; omitted facets are
- * left untouched.
- *
- * Walks the column's cells a single time applying every provided facet, rather
- * than one full column pass per facet (the per-facet `columnSet*` setters each
- * iterate the whole column, so delegating to all six would scan the column up
- * to six times).
+ * Merge a partial style into the column, propagating it to every existing cell in the column — see
+ * {@link ownerSetStyle}. Only what `style` states is applied; omitted facets are left untouched.
  */
 export function columnSetStyle(c: ColumnData, style: Partial<Style>): void {
-  const keys = (Object.keys(style) as (keyof Style)[]).filter(k => style[k] !== undefined);
-  if (keys.length === 0) {
-    return;
-  }
-  // The column's own style holds each facet by reference; the cells share a single
-  // snapshot of it, so a column of 200k cells stores one copy rather than 200k.
-  for (const k of keys) {
-    setFacet(c.style, k, style[k]);
-  }
-  invalidateSharedCellStyle(c.style);
-  const shared = keys.map(k => sharedCellFacet(c.style, k));
-  columnEachCell(c, cell => {
-    for (let i = 0; i < keys.length; i++) {
-      setFacetShared(cell, keys[i], shared[i]);
-    }
-  });
+  ownerSetStyle(c.style, style, visit => columnEachCell(c, visit));
 }
 
 // =============================================================================

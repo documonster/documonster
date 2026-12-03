@@ -19,7 +19,12 @@ import {
 import { isNoteData, noteCreate, noteFromModel, noteModel } from "@excel/core/note";
 import type { NoteData } from "@excel/core/note";
 import type { RowData } from "@excel/core/row";
-import { EMPTY_CELL_STYLE, sharedCellContainer, sharedCellFacet } from "@excel/core/style-sharing";
+import {
+  EMPTY_CELL_STYLE,
+  invalidateSharedCellStyle,
+  sharedCellContainer,
+  sharedCellFacet
+} from "@excel/core/style-sharing";
 import {
   isTemporalPlainValue,
   partsToTemporal,
@@ -56,11 +61,11 @@ import { dateFormatKind, getCellDisplayLayout, getCellDisplayText } from "@excel
 import { colCache } from "@excel/utils/col-cache";
 import { copyPlain } from "@excel/utils/copy-plain";
 import { copyKeptValues, copyStyle, copyStyleFacet } from "@excel/utils/copy-style";
-import { shownCodeOfKeptId } from "@excel/utils/display-locale";
+import { shownCodeOfNumFmtId } from "@excel/utils/display-locale";
 import type { ExcelDisplayLocale } from "@excel/utils/display-locale";
 import { withInheritedFacets } from "@excel/utils/inherited-format";
-import { keepNumFmtId, keptNumFmtId } from "@excel/utils/kept-num-fmt";
 import { numFmtCode } from "@excel/utils/num-fmt-code";
+import { assignNumFmtId, numFmtIdOf, unrecognizedNumFmtId } from "@excel/utils/num-fmt-id";
 import { slideFormula } from "@excel/utils/shared-formula";
 import { isStoredOrdinaryFormula, markStoredOrdinaryFormula } from "@excel/utils/stored-formulas";
 import type { ExcelDateTimeParts } from "@utils/excel-serial";
@@ -74,6 +79,7 @@ import {
 import { excelNameKey } from "@utils/name-key";
 import type { NumberFormatLayout } from "@utils/number-format-render";
 import type { DeepReadonly } from "@utils/types";
+import { UNRECOGNIZED_KEY } from "@utils/unrecognized-values";
 import { excelToDate } from "@utils/utils";
 
 export type FormulaResult = string | number | boolean | Date | CellErrorValue;
@@ -264,17 +270,17 @@ export function mergeCellStyle(
   if (styleName) {
     style.styleName = styleName;
   }
-  // A built-in format kept by its id is the owner's format as much as a code is — see `kept-num-fmt.ts` — so it
+  // A built-in format named by its id is the owner's format as much as a code is — see `num-fmt-id.ts` — so it
   // takes the code's place in the order: the row's, then the column's.
   const rowNumFmt = rowStyle && rowStyle.numFmt;
-  const rowKeptId = rowNumFmt ? undefined : keptNumFmtId(rowStyle);
+  const rowKeptId = rowNumFmt ? undefined : numFmtIdOf(rowStyle);
   const numFmt = rowNumFmt || (rowKeptId === undefined && colStyle && colStyle.numFmt);
   if (numFmt) {
     style.numFmt = numFmt;
   } else {
-    const keptId = rowKeptId ?? keptNumFmtId(colStyle);
-    if (keptId !== undefined) {
-      keepNumFmtId(style, keptId);
+    const builtInId = rowKeptId ?? numFmtIdOf(colStyle);
+    if (builtInId !== undefined) {
+      assignNumFmtId(style, builtInId);
     }
   }
   // Object facets are taken from the owner's shared snapshot rather than deep-copied
@@ -368,8 +374,9 @@ export function cellNumFmt(c: CellData): string | NumFmt | undefined {
   return c.style.numFmt;
 }
 
+/** Set the cell's number format code — `undefined` clears it — which replaces a built-in id it held. */
 export function cellSetNumFmt(c: CellData, value: string | NumFmt | undefined): void {
-  ownStyleContainer(c).numFmt = value;
+  setFacet(ownStyleContainer(c), "numFmt", value);
 }
 
 export function cellFont(c: CellData): Partial<Font> | undefined {
@@ -480,13 +487,18 @@ export function cellOwnStyle(c: CellData): Partial<Style> {
 }
 
 /**
- * Give the cell the number format a read could name only by its built-in id — see `kept-num-fmt.ts`. It is the
- * cell's own format, so a code it inherited from its row or column is replaced.
+ * Give the cell the built-in number format `id` in place of a code — see `num-fmt-id.ts`. It is the cell's own
+ * format, so a code or an id it held, or inherited from its row or column, is replaced.
  */
-export function cellKeepNumFmtId(c: CellData, id: number): void {
-  const style = ownStyleContainer(c);
+function cellAssignNumFmtId(c: CellData, id: number): void {
+  replaceNumFmtById(ownStyleContainer(c), id);
+}
+
+/** Make the built-in `id` the number format of `style`, in place of the code or id it had. */
+function replaceNumFmtById(style: Partial<Style>, id: number): void {
   delete style.numFmt;
-  keepNumFmtId(style, id);
+  delete style.numFmtId;
+  assignNumFmtId(style, id);
 }
 
 /**
@@ -498,10 +510,19 @@ export function cellGetStyle(c: CellData): Partial<Style> {
   return c.style;
 }
 
-/** Merge a partial style into the cell's existing style. */
+/**
+ * Merge a partial style into the cell's existing style. Its number format is its code or its built-in id
+ * (`numFmtId`, or an unknown one a read set aside — see `num-fmt-id.ts`), whichever it states, and replaces the
+ * cell's: a style `Cell.findStyle` handed out gives another cell the same format.
+ */
 export function cellSetStyle(c: CellData, style: Partial<Style>): void {
   if (style.numFmt !== undefined) {
-    ownStyleContainer(c).numFmt = style.numFmt;
+    setFacet(ownStyleContainer(c), "numFmt", style.numFmt);
+  } else {
+    const builtInId = numFmtIdOf(style);
+    if (builtInId !== undefined) {
+      cellAssignNumFmtId(c, builtInId);
+    }
   }
   if (style.styleName !== undefined) {
     ownStyleContainer(c).styleName = style.styleName;
@@ -544,14 +565,66 @@ export function setFacetShared<K extends keyof Style>(
   key: K,
   value: Style[K] | undefined
 ): void {
-  ownStyleContainer(cell)[key] = value;
+  setFacet(ownStyleContainer(cell), key, value);
   cell._sharedStyle = true;
+}
+
+/**
+ * Merge a partial style into a row's or column's own style, `owner`, and into every cell it already covers, which
+ * `eachCell` visits — the body `rowSetStyle` and `columnSetStyle` share. Only what `style` states is applied. Its
+ * number format is its code or its built-in id (`numFmtId`, or an unknown one a read set aside — `num-fmt-id.ts`),
+ * which replaces the owner's and each cell's, so a style `Row.getStyle` handed out gives the same format back. The
+ * set-aside values are not a facet, and are not copied over the owner's.
+ *
+ * The owner holds each facet by reference; the cells share one snapshot of it (`style-sharing.ts`), so a column of
+ * 200k cells stores one copy rather than 200k. The cells are walked once for every facet, not once per facet.
+ */
+export function ownerSetStyle(
+  owner: Partial<Style>,
+  style: Partial<Style>,
+  eachCell: (visit: (cell: CellData) => void) => void
+): void {
+  const keys = (Object.keys(style) as (keyof Style)[]).filter(
+    k =>
+      (k as string) !== UNRECOGNIZED_KEY &&
+      style[k] !== undefined &&
+      // Where `style` states both, the code is its format, as `cellSetStyle` takes it.
+      !(k === "numFmtId" && style.numFmt !== undefined)
+  );
+  // An unknown built-in id a read set aside is not a key: it is set as the format, as `numFmtId` is.
+  const builtInId =
+    style.numFmt === undefined && style.numFmtId === undefined
+      ? unrecognizedNumFmtId(style)
+      : undefined;
+  if (keys.length === 0 && builtInId === undefined) {
+    return;
+  }
+  for (const k of keys) {
+    setFacet(owner, k, style[k]);
+  }
+  if (builtInId !== undefined) {
+    replaceNumFmtById(owner, builtInId);
+  }
+  invalidateSharedCellStyle(owner);
+  const shared = keys.map(k => sharedCellFacet(owner, k));
+  eachCell(cell => {
+    for (let i = 0; i < keys.length; i++) {
+      setFacetShared(cell, keys[i], shared[i]);
+    }
+    if (builtInId !== undefined) {
+      cellAssignNumFmtId(cell, builtInId);
+    }
+  });
 }
 
 /**
  * Assign a single style facet onto `target` by reference (no clone). Companion
  * to {@link setFacetCloned}; the generic `K` exists for the same reason — to
  * keep the key/value index types linked across a `keyof Style` assignment.
+ *
+ * `numFmt` and `numFmtId` are one setting in two forms (`num-fmt-id.ts`): a code, cleared or not, replaces an id,
+ * and an id replaces a code. Every setter comes through here, so a style the setters made never holds both; one
+ * edited in place may, and then its code is its format.
  */
 export function setFacet<K extends keyof Style>(
   target: Partial<Style>,
@@ -559,6 +632,11 @@ export function setFacet<K extends keyof Style>(
   value: Style[K] | undefined
 ): void {
   target[key] = value;
+  if (key === "numFmt") {
+    delete target.numFmtId;
+  } else if (key === "numFmtId" && value !== undefined) {
+    delete target.numFmt;
+  }
 }
 
 export function cellCol(c: CellData): number {
@@ -1089,12 +1167,12 @@ export function ownValue<T>(value: T): T {
  * The default number format for a date cell of a known kind.
  *
  * **The number format is where the kind is stored.** A cell holding a `Date` with no `numFmt` is written with
- * Excel's built-in `mm-dd-yy` (see `StylesXform`) whatever it contains — so a time-of-day renders as
+ * Excel's built-in short date, 14 (see `StylesXform`), whatever it contains — so a time-of-day renders as
  * `12-30-1899` and a date-time silently drops its time. That the three need different formats is the second
  * thing `Date` could not express, and the reason this is worth more than a type change: nothing in the value
  * told the writer which of the three it had.
  *
- * All three are given one, including `"date"`. Leaving that case to inherit `mm-dd-yy` was tried first, to keep
+ * All three are given one, including `"date"`. Leaving that case to inherit the short date was tried first, to keep
  * a caller moving from `new Date(...)` to `PlainDate` from finding their formatting changed — but the format is
  * the *only* record of the kind, so an unformatted cell reads back as `"dateTime"` and a `PlainDate` did not
  * survive its own round trip. A new input type has no existing behaviour to preserve; a value that comes back
@@ -1177,9 +1255,9 @@ function replaceValue(c: CellData, v: CellValueInput): void {
   c._value = Value.create(Value.getType(v), c, v);
   storeValueLink(c);
   const kind = temporalKindOf(v);
-  if (kind !== undefined && c.style.numFmt === undefined) {
-    // Only when the cell has none of its own: an explicit format the caller set is theirs, and a value assignment
-    // is not the place to overrule it.
+  if (kind !== undefined && c.style.numFmt === undefined && numFmtIdOf(c.style) === undefined) {
+    // Only when the cell has none of its own — a code or a built-in id: an explicit format the caller set is theirs,
+    // and a value assignment is not the place to overrule it.
     ownStyleContainer(c).numFmt = defaultNumFmtFor(kind);
   }
 }
@@ -1745,7 +1823,7 @@ export function cellSetDateParts(
   // Through the serial, not through `partsToUtcDate`, so Excel's fictitious 1900-02-29 survives: it has a
   // serial (60) but no `Date`, and building one would silently move it to March 1.
   cellSetValue(c, excelToDate(partsToSerial(filled, date1904), date1904));
-  if (c.style.numFmt === undefined) {
+  if (c.style.numFmt === undefined && numFmtIdOf(c.style) === undefined) {
     ownStyleContainer(c).numFmt = defaultNumFmtFor(resolved);
   }
 }
@@ -1968,7 +2046,7 @@ export function cellShownStyle(c: CellData, locale?: ExcelDisplayLocale): Partia
  * `isDate` is whether the value shown is a date, which takes only a date's number format.
  *
  * A number format kept by its built-in id is shown with the code Excel in `locale` gives that id
- * (`shownCodeOfKeptId`); the style the cell holds keeps the id, and that is what is written.
+ * (`shownCodeOfNumFmtId`); the style the cell holds keeps the id, and that is what is written.
  */
 export function shownStyleOf(
   style: Partial<Style>,
@@ -1985,8 +2063,8 @@ export function shownStyleOf(
     (name === undefined ? undefined : holder?._cellStyles?.get(excelNameKey(name))) ??
     holder?._defaultStyle;
   const shown = inherited === undefined ? style : withInheritedFacets(style, inherited, isDate);
-  const keptId = shown.numFmt ? undefined : keptNumFmtId(shown);
-  const code = keptId === undefined ? undefined : shownCodeOfKeptId(keptId, locale);
+  const builtInId = shown.numFmt ? undefined : numFmtIdOf(shown);
+  const code = builtInId === undefined ? undefined : shownCodeOfNumFmtId(builtInId, locale);
   return code === undefined ? shown : { ...shown, numFmt: code };
 }
 

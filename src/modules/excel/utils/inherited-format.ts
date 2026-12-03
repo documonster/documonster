@@ -8,16 +8,16 @@
  * hands these functions the parts they decide on.
  */
 import type { Borders, Fill, Font, Style } from "@excel/types";
-import { keepNumFmtId, keptNumFmtId, showsDate } from "@excel/utils/kept-num-fmt";
 import { numFmtCode } from "@excel/utils/num-fmt-code";
+import { assignNumFmtId, numFmtIdOf, showsDate } from "@excel/utils/num-fmt-id";
 
 /** The facets a format takes one by one from the format it inherits, where it does not hold them itself. */
 export const INHERITED_FACETS = ["font", "fill", "border", "alignment", "protection"] as const;
 
-/** A number format as both containers hold it: a code, or a built-in id kept for want of one (`kept-num-fmt.ts`). */
+/** A number format as both containers hold it: a code, or a built-in id, for a format with none (`num-fmt-id.ts`). */
 export interface NumberFormatRef {
   readonly code?: string | undefined;
-  readonly keptId?: number | undefined;
+  readonly builtInId?: number | undefined;
 }
 
 /**
@@ -29,19 +29,24 @@ export function inheritedNumberFormat(
   inherited: NumberFormatRef | undefined,
   isDate: boolean
 ): NumberFormatRef | undefined {
-  if (inherited === undefined || (inherited.code === undefined && inherited.keptId === undefined)) {
+  if (
+    inherited === undefined ||
+    (inherited.code === undefined && inherited.builtInId === undefined)
+  ) {
     return undefined;
   }
-  if (isDate && !showsDate(inherited.code, inherited.keptId)) {
+  if (isDate && !showsDate(inherited.code, inherited.builtInId)) {
     return undefined;
   }
-  return inherited.code !== undefined ? { code: inherited.code } : { keptId: inherited.keptId };
+  return inherited.code !== undefined
+    ? { code: inherited.code }
+    : { builtInId: inherited.builtInId };
 }
 
 /** A style's number format as a {@link NumberFormatRef}. */
 export function numberFormatOfStyle(style: Partial<Style> | undefined): NumberFormatRef {
   const numFmt = style?.numFmt;
-  return numFmt ? { code: numFmtCode(numFmt) } : { keptId: keptNumFmtId(style) };
+  return numFmt ? { code: numFmtCode(numFmt) } : { builtInId: numFmtIdOf(style) };
 }
 
 /**
@@ -55,12 +60,12 @@ export function withInheritedFacets(
 ): Partial<Style> {
   const merged: Partial<Style> = { ...model };
   const own = numberFormatOfStyle(model);
-  if (own.code === undefined && own.keptId === undefined) {
+  if (own.code === undefined && own.builtInId === undefined) {
     const taken = inheritedNumberFormat(numberFormatOfStyle(inherited), isDate);
     if (taken?.code !== undefined) {
       merged.numFmt = taken.code;
-    } else if (taken?.keptId !== undefined) {
-      keepNumFmtId(merged, taken.keptId);
+    } else if (taken?.builtInId !== undefined) {
+      assignNumFmtId(merged, taken.builtInId);
     }
   }
   for (const facet of INHERITED_FACETS) {
@@ -87,13 +92,13 @@ export interface PlainFacets {
  * nothing is the default format — it is what a cell with no style is written as — so a plain facet left out in a
  * workbook whose default is not plain would read, and be written, as the default's.
  *
- * `ownKeptId` is the format's own kept number-format id, for a reader that keeps it beside `model` rather than on it.
+ * `ownNumFmtId` is the format's own built-in number-format id, for a reader that keeps it beside `model` rather than on it.
  */
 export function statePlainFacets(
   model: Partial<Style>,
   defaults: Partial<Style> | undefined,
   plain: PlainFacets,
-  ownKeptId?: number
+  ownNumFmtId?: number
 ): void {
   if (defaults === undefined) {
     return;
@@ -101,10 +106,10 @@ export function statePlainFacets(
   const own = numberFormatOfStyle(model);
   const inherited = numberFormatOfStyle(defaults);
   if (
-    (inherited.code !== undefined || inherited.keptId !== undefined) &&
+    (inherited.code !== undefined || inherited.builtInId !== undefined) &&
     own.code === undefined &&
-    own.keptId === undefined &&
-    ownKeptId === undefined
+    own.builtInId === undefined &&
+    ownNumFmtId === undefined
   ) {
     model.numFmt = "General";
   }

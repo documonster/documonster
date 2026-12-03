@@ -71,19 +71,23 @@ describe("the format table", () => {
   });
 
   it("resolves a built-in id to the string the XLSX path uses", () => {
-    // Format 14 is the one that identified `iFmt`'s offset in a real `styles.bin`.
-    expect(builtinNumberFormat(14)).toBe("mm-dd-yy");
+    expect(builtinNumberFormat(15)).toBe("d-mmm-yy");
     expect(builtinNumberFormat(0)).toBe("General");
     expect(builtinNumberFormat(9)).toBe("0%");
     // A locale-specific entry carries no single string, and guessing one would invent a format
-    // the file never specified.
+    // the file never specified — the short dates 14 and 22 included.
     expect(builtinNumberFormat(30)).toBeUndefined();
+    expect(builtinNumberFormat(14)).toBeUndefined();
+    expect(builtinNumberFormat(22)).toBeUndefined();
     expect(builtinNumberFormat(9999)).toBeUndefined();
   });
 
   it("maps a built-in code back to its id, and every id to itself", () => {
-    expect(builtinNumberFormatId("mm-dd-yy")).toBe(14);
+    expect(builtinNumberFormatId("d-mmm-yy")).toBe(15);
     expect(builtinNumberFormatId("General")).toBe(0);
+    // A code one locale shows the short date as is a custom format, which every locale shows as written.
+    expect(builtinNumberFormatId("mm-dd-yy")).toBeUndefined();
+    expect(builtinNumberFormatId("m/d/yy h:mm")).toBeUndefined();
     expect(builtinNumberFormatId("yyyy-mm-dd")).toBeUndefined();
     for (let id = 0; id < 164; id++) {
       const code = builtinNumberFormat(id);

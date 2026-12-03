@@ -4,6 +4,7 @@ import {
   cellGetModel,
   cellReadValue,
   cellType,
+  ownerSetStyle,
   setFacet,
   setFacetShared
 } from "@excel/core/cell";
@@ -70,7 +71,7 @@ export interface RowData {
  * test covered it.
  */
 function applyStyle<K extends keyof Style>(r: RowData, name: K, value: Style[K] | undefined): void {
-  r.style[name] = value;
+  setFacet(r.style, name, value);
   invalidateSharedCellStyle(r.style);
   // One snapshot for the whole row, shared by every cell — see `style-sharing.ts`.
   const shared = sharedCellFacet(r.style, name);
@@ -214,26 +215,15 @@ export function rowGetStyle(r: RowData): Partial<Style> {
   return r.style;
 }
 
-/** Merge a partial style into the row (propagates to existing cells). */
+/** Merge a partial style into the row (propagates to existing cells) — see {@link ownerSetStyle}. */
 export function rowSetStyle(r: RowData, style: Partial<Style>): void {
-  // Collect the provided facets once, then walk the cells a single time —
-  // applying every facet per cell — instead of one full pass per facet.
-  const keys = (Object.keys(style) as (keyof Style)[]).filter(k => style[k] !== undefined);
-  if (keys.length === 0) {
-    return;
-  }
-  for (const k of keys) {
-    setFacet(r.style, k, style[k]);
-  }
-  invalidateSharedCellStyle(r.style);
-  const shared = keys.map(k => sharedCellFacet(r.style, k));
-  r.cells.forEach(cell => {
-    if (cell) {
-      for (let i = 0; i < keys.length; i++) {
-        setFacetShared(cell, keys[i], shared[i]);
+  ownerSetStyle(r.style, style, visit =>
+    r.cells.forEach(cell => {
+      if (cell) {
+        visit(cell);
       }
-    }
-  });
+    })
+  );
 }
 
 export function rowHidden(r: RowData): boolean {

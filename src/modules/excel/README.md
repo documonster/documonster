@@ -312,14 +312,19 @@ Cell.setNumFmt(worksheet, "A1", '#,##0.00 "units"');
 ```
 
 `Cell.getDisplayText` shows a value through its format. A few built-in formats have no code of
-their own — a file names them by id (the currencies 5–8, the accounting formats 41–44, the East
-Asian and Thai dates) and every Excel shows them in its own locale's form. The read keeps the id
-and writes it back; `locale` says whose display the text is, and `Pdf.fromExcel`,
-`WordExcel.toDocx`, `Worksheet.toJson` and `Column.autoFit` take the same option. `Row.autoFit` does
+their own — a file names them by id (the short date 14 and, with the time, 22, the currencies 5–8,
+the accounting formats 41–44, the East Asian and Thai dates) and every Excel shows them in its own
+locale's form. Such a format is the style's `numFmtId`: a read gives it there, with `numFmt`
+absent, it is written back by its id, and you set one the same way — `Cell.setStyle(worksheet, "A1",
+{ numFmtId: 14 })` for the reader's short date. Setting a code clears the id and setting an
+id clears the code; where a style states both, the code is its format. A code you set is written as that code, so `"mm-dd-yy"` shows as
+`09-21-26` in every locale, while a `Date` with no format of its own is written as 14, as Excel
+writes one. `locale` says whose display the text is, and `Pdf.fromExcel`, `WordExcel.toDocx`, `Worksheet.toJson` and `Column.autoFit` take the same option. `Row.autoFit` does
 not: Excel wraps only text, never a number or a date, and no locale's form changes a text's words — so no
 row's height depends on it:
 
 ```typescript
+Cell.findStyle(worksheet, "C1")?.numFmtId; // 7, a currency
 Cell.getDisplayText(worksheet, "C1"); // "$3.50 " — en-US when no locale is named
 Cell.getDisplayText(worksheet, "C1", { locale: "zh-CN" }); // "¥3.50 "
 ```

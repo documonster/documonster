@@ -162,7 +162,7 @@ export function buildStyleRecords(options: {
   const customFormats = new Map<string, number>();
   const formatIdOf = (facets: InternedFormat | undefined): number => {
     if (facets?.numberFormat === undefined) {
-      return facets?.keptFormatId ?? 0;
+      return facets?.numberFormatId ?? 0;
     }
     const code = facets.numberFormat;
     const builtIn = code === "General" ? 0 : builtinNumberFormatId(code);
@@ -324,7 +324,7 @@ export function buildStyleRecords(options: {
 function facetsOfNamed(named: NamedStyleLike): InternedFormat {
   return {
     ...(named.numFmt === undefined ? {} : { numberFormat: named.numFmt }),
-    ...(named.keptFormatId === undefined ? {} : { keptFormatId: named.keptFormatId }),
+    ...(named.numberFormatId === undefined ? {} : { numberFormatId: named.numberFormatId }),
     ...(named.font === undefined ? {} : { font: named.font }),
     ...(named.fill === undefined ? {} : { fill: named.fill }),
     ...(named.border === undefined ? {} : { border: named.border }),

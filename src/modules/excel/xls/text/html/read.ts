@@ -61,6 +61,7 @@ import { setHeight as setRowHeight } from "@excel/surface/row";
 import { merge } from "@excel/surface/worksheet";
 import type { CellValue, Font, Style } from "@excel/types";
 import { encodeCol } from "@excel/utils/address";
+import { assignNumFmtId } from "@excel/utils/num-fmt-id";
 import { decodeTextWorkbook, xmlDeclaredEncoding } from "@excel/xls/text/charset";
 import { parseStyleSheet } from "@excel/xls/text/html/css";
 import type { PlacedContent, Placement } from "@excel/xls/text/html/layout";
@@ -89,7 +90,8 @@ import {
   hasDatePart,
   isDateTimeFormat,
   isTextFormat,
-  parseFormattedDate
+  parseFormattedDate,
+  type TextFormat
 } from "@excel/xls/text/number-formats";
 import { asciiView, isMhtml } from "@excel/xls/text/prefix";
 import type {
@@ -435,7 +437,10 @@ function writeCell(
     value = typed.value;
     shownFormat = typed.numFmt ?? numFmt;
   }
-  if (shownFormat !== undefined) {
+  if (typeof shownFormat === "number") {
+    // A built-in with no code of its own is named by its id, as an XLSX read names it — see `num-fmt-id.ts`.
+    assignNumFmtId(style, shownFormat);
+  } else if (shownFormat !== undefined) {
     style.numFmt = shownFormat;
   }
   if (text.includes("\n")) {
@@ -473,6 +478,12 @@ interface ColumnTyping {
 /** A column's typing while its page is read: its conventions and the rows whose dates they could not order. */
 type ColumnState = Omit<ColumnTyping, "ambiguousDate"> & { readonly ambiguousRows: number[] };
 
+/** A cell's value, with the number format its text gave it, if any — as {@link TypedText} has it. */
+interface TypedCell {
+  readonly value: CellValue;
+  readonly numFmt?: TextFormat;
+}
+
 /**
  * The value of a cell from its text, its `x:` attributes and its number format — the rules in the module header.
  *
@@ -483,9 +494,9 @@ type ColumnState = Omit<ColumnTyping, "ambiguousDate"> & { readonly ambiguousRow
 function typeValue(
   text: string,
   cell: HtmlElement | undefined,
-  numFmt: string | undefined,
+  numFmt: TextFormat | undefined,
   typing: ColumnTyping
-): { value: CellValue; numFmt?: string } {
+): TypedCell {
   const typed = typeCellText(text, cell, numFmt, typing);
   const format = typed.numFmt ?? numFmt;
   if (!isDateTimeFormat(format)) {
@@ -509,9 +520,9 @@ function typeValue(
 function typeCellText(
   text: string,
   cell: HtmlElement | undefined,
-  numFmt: string | undefined,
+  numFmt: TextFormat | undefined,
   typing: ColumnTyping
-): { value: CellValue; numFmt?: string } {
+): TypedCell {
   const attrs = cell?.attributes;
   const trimmed = trimCellText(text);
   let value: CellValue | undefined;
@@ -562,7 +573,7 @@ function trimCellText(text: string): string {
 }
 
 /** Whether a cell is typed from its text alone (no `x:` type, no text format), and so is evidence for its column. */
-function isUnmarked(cell: HtmlElement | undefined, numFmt: string | undefined): boolean {
+function isUnmarked(cell: HtmlElement | undefined, numFmt: TextFormat | undefined): boolean {
   const attrs = cell?.attributes;
   return (
     !isTextFormat(numFmt) &&
@@ -573,10 +584,10 @@ function isUnmarked(cell: HtmlElement | undefined, numFmt: string | undefined): 
 function typeUnmarked(
   trimmed: string,
   text: string,
-  numFmt: string | undefined,
+  numFmt: TextFormat | undefined,
   typing: ColumnTyping,
   formulas: boolean
-): { value: CellValue; numFmt?: string } {
+): TypedCell {
   if (trimmed === "") {
     return { value: null };
   }
@@ -627,7 +638,7 @@ function typeUnmarked(
 
 function parseByFormat(
   text: string,
-  numFmt: string | undefined,
+  numFmt: TextFormat | undefined,
   typing: ColumnTyping
 ): number | Date | undefined {
   if (numFmt === undefined || isTextFormat(numFmt)) {

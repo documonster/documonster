@@ -436,16 +436,16 @@ describe("editDocxIncremental — comments the edit leaves without an anchor", (
   it("drops a comment replaceBody leaves without a reference, with its extended entry", async () => {
     const buffer = await commentedDocx();
     const before = await Io.read(buffer);
-    const keptId = before.comments!.find(c => c.author === "Ann")!.id;
+    const builtInId = before.comments!.find(c => c.author === "Ann")!.id;
     const edited = await Package.edit(buffer, [
       {
         type: "replaceBody",
         body: [
           Build.paragraph([
-            Build.commentRangeStart(keptId),
+            Build.commentRangeStart(builtInId),
             Build.text("still anchored"),
-            Build.commentRangeEnd(keptId),
-            Build.commentReference(keptId)
+            Build.commentRangeEnd(builtInId),
+            Build.commentReference(builtInId)
           ])
         ]
       }

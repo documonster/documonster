@@ -92,7 +92,7 @@ import type {
 import type { ArgumentChecks } from "@excel/utils/arguments";
 import { argumentChecks, checkNumber, normalizeReference } from "@excel/utils/arguments";
 import { copyStyle } from "@excel/utils/copy-style";
-import { checkStyle } from "@excel/utils/style-checks";
+import { checkDifferentialStyle } from "@excel/utils/style-checks";
 import { excelNameKey } from "@utils/name-key";
 
 const TOTALS_FUNCTIONS = [
@@ -143,7 +143,7 @@ function checkColumn(where: string, field: string, column: unknown): void {
   check.string(`${field}.totalsRowFormula`, column.totalsRowFormula);
   check.string(`${field}.calculatedColumnFormula`, column.calculatedColumnFormula);
   checkTotalsResult(check, `${field}.totalsRowResult`, column.totalsRowResult);
-  checkStyle(where, column.style, `${field}.style`);
+  checkDifferentialStyle(where, column.style, `${field}.style`);
 }
 
 /** The table-level settings of a model given to `add` or `setModel`. */
@@ -268,10 +268,13 @@ export function get(ws: WorksheetData, name: string): TableData | undefined {
   return getTable(ws, name);
 }
 
-/** Set a column's style; see {@link getColumnStyle}. The style is checked as a cell style is. */
+/**
+ * Set a column's style; see {@link getColumnStyle}. The style is checked as a cell style is, and states its number
+ * format as a code: it is also the column's differential format, which has no `numFmtId`.
+ */
 export function setColumnStyle(view: TableColumnView, value: Partial<Style> | undefined): void {
   checkTableColumn(view);
-  checkStyle("Table.setColumnStyle", value, "value");
+  checkDifferentialStyle("Table.setColumnStyle", value, "value");
   tableColumnSetStyle(view, value);
 }
 

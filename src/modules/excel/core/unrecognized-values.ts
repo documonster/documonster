@@ -2,8 +2,9 @@
  * The values a read kept because they are outside their field's vocabulary, listed — what
  * `Workbook.readWithDiagnostics` reports as `unrecognizedValues` and `Workbook.listUnrecognizedValues` returns.
  *
- * Two kinds: a sheet setting (`sheet-settings-checks`), and a number format kept by its built-in id on a cell, row,
- * column or styled blank range (`kept-num-fmt`), whose path names it as `Cell`, `Row` and `Column` address it —
+ * Two kinds: a sheet setting (`sheet-settings-checks`), and a reserved built-in number-format id no Excel defines
+ * (82–163, `num-fmt-id`) on a cell, row, column or styled blank range, whose path names it as `Cell`, `Row` and
+ * `Column` address it —
  * `A4.style.numFmt`, `4:4.style.numFmt`, `B:B.style.numFmt`, and `A5:C9.style.numFmt` for a styled blank range — or
  * on a workbook-level style, which belongs to no sheet — the default cell format (`defaultStyle.numFmt`), the Normal
  * style (`cellStyles["Normal"].numFmt`) or a named one (`cellStyles["Currency"].numFmt`).
@@ -24,7 +25,7 @@ import {
 } from "@excel/core/worksheet-core";
 import type { Style } from "@excel/types";
 import { colCache } from "@excel/utils/col-cache";
-import { keptNumFmtId } from "@excel/utils/kept-num-fmt";
+import { numFmtIdOf, unrecognizedNumFmtId } from "@excel/utils/num-fmt-id";
 import { findKeptSheetSettings } from "@excel/utils/sheet-settings-checks";
 import { excelNameKey } from "@utils/name-key";
 import {
@@ -58,7 +59,7 @@ function eachKeptNumFmt(
   visit: (at: string, style: Partial<Style>, replace: (style: Partial<Style>) => void) => void
 ): void {
   for (const column of ws._columns) {
-    if (column && keptNumFmtId(column.style) !== undefined) {
+    if (column && unrecognizedNumFmtId(column.style) !== undefined) {
       const letter = colCache.n2l(column.number);
       visit(`${letter}:${letter}`, column.style, style => (column.style = style));
     }
@@ -67,20 +68,20 @@ function eachKeptNumFmt(
     if (!row) {
       continue;
     }
-    if (keptNumFmtId(row.style) !== undefined) {
+    if (unrecognizedNumFmtId(row.style) !== undefined) {
       visit(`${row.number}:${row.number}`, row.style, style => (row.style = style));
     }
     for (const cell of row.cells) {
-      if (cell && keptNumFmtId(cell.style) !== undefined) {
+      if (cell && unrecognizedNumFmtId(cell.style) !== undefined) {
         visit(cell.address, cell.style, style => (cell.style = style));
       }
     }
   }
   const ranges = getStyledBlankRanges(ws);
-  if (ranges?.some(range => keptNumFmtId(range.style) !== undefined)) {
+  if (ranges?.some(range => unrecognizedNumFmtId(range.style) !== undefined)) {
     const replaced = ranges.map(range => {
       let style = range.style;
-      if (keptNumFmtId(style) !== undefined) {
+      if (unrecognizedNumFmtId(style) !== undefined) {
         const at = `${colCache.encodeAddress(range.firstRow + 1, range.firstColumn + 1)}:${colCache.encodeAddress(range.lastRow + 1, range.lastColumn + 1)}`;
         visit(at, style, next => (style = next));
       }
@@ -99,7 +100,7 @@ function eachKeptNumFmt(
 export function keptSettingsReport(wb: WorkbookData): UnrecognizedValue[] {
   const entries: UnrecognizedValue[] = [];
   for (const { path, style } of keptWorkbookFormats(wb)) {
-    entries.push({ path, value: String(keptNumFmtId(style)) });
+    entries.push({ path, value: String(unrecognizedNumFmtId(style)) });
   }
   for (const ws of getWorksheets(wb)) {
     const sheet = getSheetName(ws);
@@ -107,7 +108,7 @@ export function keptSettingsReport(wb: WorkbookData): UnrecognizedValue[] {
       entries.push({ sheet, path, value });
     }
     eachKeptNumFmt(ws, (at, style) => {
-      entries.push({ sheet, path: numFmtPath(at), value: String(keptNumFmtId(style)) });
+      entries.push({ sheet, path: numFmtPath(at), value: String(unrecognizedNumFmtId(style)) });
     });
   }
   return entries;
@@ -129,14 +130,14 @@ function keptWorkbookFormats(wb: WorkbookData): {
     style: Partial<Style>;
     replace: (style: Partial<Style>) => void;
   }[] = [];
-  if (keptNumFmtId(wb._defaultStyle) !== undefined) {
+  if (unrecognizedNumFmtId(wb._defaultStyle) !== undefined) {
     found.push({
       path: "defaultStyle.numFmt",
       style: wb._defaultStyle!,
       replace: style => (wb._defaultStyle = style)
     });
   }
-  if (keptNumFmtId(wb._normalStyle) !== undefined) {
+  if (unrecognizedNumFmtId(wb._normalStyle) !== undefined) {
     found.push({
       path: 'cellStyles["Normal"].numFmt',
       style: wb._normalStyle!,
@@ -144,7 +145,7 @@ function keptWorkbookFormats(wb: WorkbookData): {
     });
   }
   for (const style of wb._cellStyles?.values() ?? []) {
-    if (keptNumFmtId(style) !== undefined) {
+    if (unrecognizedNumFmtId(style) !== undefined) {
       found.push({
         path: `cellStyles[${JSON.stringify(style.name)}].numFmt`,
         style,
@@ -165,7 +166,7 @@ export function discardKeptWorkbookFormats(
 ): number {
   let discarded = 0;
   for (const { path, style, replace } of keptWorkbookFormats(wb)) {
-    if (filter !== undefined && !filter({ path, value: String(keptNumFmtId(style)) })) {
+    if (filter !== undefined && !filter({ path, value: String(unrecognizedNumFmtId(style)) })) {
       continue;
     }
     const copy = { ...style };
@@ -186,14 +187,13 @@ export function discardKeptNumFmts(
 ): number {
   let discarded = 0;
   // A sheet's format with no number format has the default's (`Workbook.getDefaultStyle`). Where the default sets one,
-  // dropping a kept id would hand the format the default's — the kept id itself, often — so it is stated as General:
+  // dropping a set-aside id would hand the format the default's — often that id itself — so it is stated as General:
   // that is what dropping it means, and what it is written as.
   const inherits =
-    defaults !== undefined &&
-    (defaults.numFmt !== undefined || keptNumFmtId(defaults) !== undefined);
+    defaults !== undefined && (defaults.numFmt !== undefined || numFmtIdOf(defaults) !== undefined);
   eachKeptNumFmt(ws, (at, style, replace) => {
     const path = numFmtPath(at);
-    if (filter !== undefined && !filter({ path, value: String(keptNumFmtId(style)) })) {
+    if (filter !== undefined && !filter({ path, value: String(unrecognizedNumFmtId(style)) })) {
       return;
     }
     const copy = { ...style };

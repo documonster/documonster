@@ -78,9 +78,11 @@ import type {
   WorksheetState
 } from "@excel/types";
 import { decodeCol, encodeCol } from "@excel/utils/address";
+import { numberFormatOfStyle } from "@excel/utils/inherited-format";
+import { assignNumFmtId, showsDate } from "@excel/utils/num-fmt-id";
 import { decodeTextWorkbook, xmlDeclaredEncoding } from "@excel/xls/text/charset";
 import { parseCssColor } from "@excel/xls/text/html/css";
-import { isDateTimeFormat, resolveNamedFormat } from "@excel/xls/text/number-formats";
+import { resolveNamedFormat } from "@excel/xls/text/number-formats";
 import type {
   MergedCellBudget,
   TextReadReport,
@@ -856,11 +858,8 @@ class Reader {
       value = this.readData(data, where);
       // A `Number` its style shows as a date or a time is a `Date`, as every other reader gives it — Excel writes a
       // date as `DateTime`, but another producer may write the serial, and the cell is the same cell.
-      const code = style?.numFmt;
-      if (
-        typeof value === "number" &&
-        isDateTimeFormat(typeof code === "object" ? code.formatCode : code)
-      ) {
+      const { code, builtInId } = numberFormatOfStyle(style);
+      if (typeof value === "number" && showsDate(code, builtInId)) {
         value = excelToDateIfInRange(value);
       }
     }
@@ -1585,11 +1584,14 @@ function applyStyleNode(style: Partial<Style>, node: Node, report: TextReadRepor
       case "NumberFormat": {
         const format = ss(facet, "Format");
         if (format !== undefined) {
-          const code = resolveNamedFormat(format);
-          if (code === undefined) {
-            delete style.numFmt;
-          } else {
-            style.numFmt = code;
+          const resolved = resolveNamedFormat(format);
+          // A style's own format replaces the one its parent gave it, whichever form either is in.
+          delete style.numFmt;
+          delete style.numFmtId;
+          if (typeof resolved === "number") {
+            assignNumFmtId(style, resolved);
+          } else if (resolved !== undefined) {
+            style.numFmt = resolved;
           }
         }
         break;

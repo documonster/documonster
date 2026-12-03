@@ -237,9 +237,25 @@ interface StyleBase {
  * `numFmtId` to its format code). The `NumFmt` arm exists because styles.xml
  * carries the `{ id, formatCode }` pair; it is accepted by the setters and by
  * the writer, but the library itself never stores one on a cell.
+ *
+ * A few built-in formats have no format code — see {@link Style.numFmtId} — and
+ * are held by their id instead. A style holds at most one of the two.
  */
 export interface Style extends StyleBase {
   numFmt: string | NumFmt;
+  /**
+   * A built-in number format that has no one format code, by its id: Excel shows each in the reader's own locale.
+   * They are the short date `14` and, with the time, `22` — what Excel formats a date with unless told otherwise —
+   * the currencies `5`–`8`, the accounting formats `41`–`44`, and the East Asian and Thai formats `23`–`36` and
+   * `50`–`81`. A read gives such a format here, with `numFmt` absent; `Cell.getDisplayText` shows it in its `locale`
+   * (`9/21/26` for 14 in `"en-US"`, `21/09/2026` in `"en-GB"`), and a write names it by the id.
+   *
+   * Setting `numFmt` clears it and setting it clears `numFmt`; where a style states both, `numFmt` is the format. A
+   * built-in that has a code is set as that code (`numFmt: "d-mmm-yy"`, not `15`), and a code — `"mm-dd-yy"` included — is written as the
+   * code, which every locale shows as written. A differential format (a conditional format's or a table column's
+   * style) states a code, and takes none.
+   */
+  numFmtId?: number;
   /** Name of the workbook-level named cell style this cell references, if any. */
   styleName?: string;
 }
@@ -265,6 +281,8 @@ export interface NamedStyle {
   border?: Partial<Borders>;
   fill?: Fill;
   numFmt?: string;
+  /** A built-in number format with no format code, by its id — see {@link Style.numFmtId}. */
+  numFmtId?: number;
   /**
    * Built-in style id (OOXML `builtinId`). Set only by the built-in presets
    * (Heading 1 = 16, Title = 15, …); omit for fully custom styles.

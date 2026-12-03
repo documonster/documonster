@@ -1,6 +1,6 @@
 import { zip } from "@archive/create-archive";
 import { Cell, Column, Workbook } from "@excel/index";
-import { keepNumFmtId } from "@excel/utils/kept-num-fmt";
+import { assignNumFmtId } from "@excel/utils/num-fmt-id";
 import { WordExcel } from "@word/excel";
 import type { Paragraph, Table } from "@word/types";
 import { describe, expect, it } from "vitest";
@@ -94,7 +94,7 @@ describe("WordExcel.toDocx and a format's fill", () => {
     const wb = Workbook.create();
     const ws = Workbook.addWorksheet(wb, "S");
     Cell.setValue(ws, "A1", 3.5);
-    keepNumFmtId(Cell.getStyle(ws, "A1"), 7);
+    assignNumFmtId(Cell.getStyle(ws, "A1"), 7);
     const text = (p: Paragraph) => JSON.stringify(p.children);
     expect(text(firstParagraph(wb)[0]!)).toContain("$3.50");
     expect(text(firstParagraph(wb, { locale: "zh-CN" })[0]!)).toContain("¥3.50");

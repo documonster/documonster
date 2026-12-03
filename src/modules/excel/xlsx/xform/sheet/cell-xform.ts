@@ -6,7 +6,7 @@ import { claimArrayRange, type ArrayRange } from "@excel/utils/array-ranges";
 import { cellContentError } from "@excel/utils/file-content-errors";
 import { fromFileFormula, hasUnnamedThisRow, toFileFormula } from "@excel/utils/future-functions";
 import { numberFormatOfStyle } from "@excel/utils/inherited-format";
-import { showsDate } from "@excel/utils/kept-num-fmt";
+import { showsDate } from "@excel/utils/num-fmt-id";
 import { slideFormula } from "@excel/utils/shared-formula";
 import { isStoredOrdinaryFormula, markStoredOrdinaryFormula } from "@excel/utils/stored-formulas";
 import { BaseXform } from "@excel/xlsx/xform/base-xform";
@@ -91,8 +91,8 @@ function parseDateValue(address: string, text: string): Date {
 
 /** Whether a cell's format shows its number as a date — see `showsDate`. */
 function formatShowsDate(style: Partial<Style>): boolean {
-  const { code, keptId } = numberFormatOfStyle(style);
-  return showsDate(code, keptId);
+  const { code, builtInId } = numberFormatOfStyle(style);
+  return showsDate(code, builtInId);
 }
 
 function getEffectiveCellType(cell) {

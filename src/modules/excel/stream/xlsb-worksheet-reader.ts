@@ -37,7 +37,7 @@ import type { WorksheetData } from "@excel/core/worksheet";
 import { rowSetModel } from "@excel/core/worksheet-core";
 import { streamBiffRecordBatches } from "@excel/stream/xlsb-record-stream";
 import { encodeCol } from "@excel/utils/address";
-import { showsDate } from "@excel/utils/kept-num-fmt";
+import { showsDate } from "@excel/utils/num-fmt-id";
 import { XlsbReader } from "@excel/xlsb/binary";
 import { errorTextOf } from "@excel/xlsb/error-values";
 import type { BinaryReader } from "@utils/binary";
@@ -52,8 +52,8 @@ export interface XlsbRowContext {
   readonly sharedStrings: readonly string[];
   /** Number formats by style index, so a serial wearing a date format becomes a `Date`. */
   readonly numberFormats?: readonly (string | undefined)[];
-  /** The built-in ids kept for want of a code, by style index — a date in the reader's locale is one. */
-  readonly keptFormatIds?: readonly (number | undefined)[];
+  /** The built-in ids of the formats with no code, by style index — a date in the reader's locale is one. */
+  readonly numberFormatIds?: readonly (number | undefined)[];
   /** `date1904`, which shifts every serial by four years and a day. */
   readonly date1904?: boolean;
   /** The sheet a row belongs to; the core row factory stores it as a back-pointer. */
@@ -186,7 +186,7 @@ function decodeCell(
   const styleIndex = reader.readUint32() & 0x00ffffff;
   const isDate = showsDate(
     context.numberFormats?.[styleIndex],
-    context.keptFormatIds?.[styleIndex]
+    context.numberFormatIds?.[styleIndex]
   );
   switch (name) {
     case "BrtCellBlank":

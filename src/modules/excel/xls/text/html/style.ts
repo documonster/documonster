@@ -20,7 +20,7 @@ import type { Alignment, Border, BorderStyle, Borders, Font, Style } from "@exce
 import type { StyleSheet } from "@excel/xls/text/html/css";
 import { cssUnescape, matchRules, parseCssColor, parseCssLength } from "@excel/xls/text/html/css";
 import type { HtmlElement } from "@excel/xls/text/html/tree";
-import { resolveNamedFormat } from "@excel/xls/text/number-formats";
+import { resolveNamedFormat, type TextFormat } from "@excel/xls/text/number-formats";
 import { parseCssDeclarations } from "@utils/css-declarations";
 import type { CssDeclarations } from "@utils/css-declarations";
 
@@ -208,7 +208,7 @@ function sizeFromShorthand(shorthand: string | undefined): string | undefined {
 }
 
 /** The number format a style asks for, from `mso-number-format`; `undefined` for General. */
-export function numFmtOf(style: ComputedStyle): string | undefined {
+export function numFmtOf(style: ComputedStyle): TextFormat | undefined {
   const format = style.get("mso-number-format");
   return format === undefined ? undefined : resolveNamedFormat(cssUnescape(format));
 }

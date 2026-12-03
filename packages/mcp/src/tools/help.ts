@@ -388,6 +388,31 @@ generic image source described in the \`images\` topic, where a diagram is one
 source among several rather than a special case.`
   },
 
+  numbers: {
+    summary: "Number formats in sheet_write / sheet_edit styles: a code, or a built-in id.",
+    body: `# Number formats
+
+A style sets a cell's number format one of two ways — give one, not both:
+
+- \`numFmt\` — a format code, shown the same everywhere: \`"#,##0.00"\`, \`"0.0%"\`,
+  \`"yyyy-mm-dd"\`. \`"mm-dd-yy"\` is a code too, and always shows \`09-21-26\`.
+- \`numFmtId\` — a built-in format Excel shows in the *reader's* locale:
+
+| id | format |
+| --- | --- |
+| 14 | short date — \`9/21/26\` in the US, \`21/09/2026\` in Britain |
+| 22 | short date and time |
+| 5–8 | currency: whole or two places, plain or red when negative |
+| 41–44 | accounting |
+| 23–36, 50–58 | East Asian dates, times and currencies |
+| 59–81 | Thai numbers, dates and times |
+
+Use 14 when a date should follow whoever opens the file; use a code when it must
+look the same for everyone. A date written with no format at all is given 14.
+Those are the only ids taken: any other built-in has a code of its own, so give it
+as a \`numFmt\` code instead.`
+  },
+
   formulas: {
     summary: "Formula syntax notes and one engine limitation worth knowing.",
     body: `# Formulas

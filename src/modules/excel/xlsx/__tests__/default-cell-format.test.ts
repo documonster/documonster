@@ -138,16 +138,16 @@ describe("the default cell format", () => {
   it("is handed out as a copy", async () => {
     const styles = CHANGED_DEFAULT.replace(
       '<cellXfs count="4"><xf numFmtId="2"',
-      '<cellXfs count="4"><xf numFmtId="7"'
+      '<cellXfs count="4"><xf numFmtId="100"'
     );
     const wb = await Workbook.read(await workbookWith(styles, CELLS));
     const copy = Workbook.getDefaultStyle(wb) as { font: { bold?: boolean }; _unrecognized: any };
     copy.font.bold = false;
-    copy._unrecognized.numFmt.value = "8";
+    copy._unrecognized.numFmt.value = "101";
     expect(Workbook.getDefaultStyle(wb)).toMatchObject({ font: ARIAL });
     expect(Workbook.listUnrecognizedValues(wb)[0]).toEqual({
       path: "defaultStyle.numFmt",
-      value: "7"
+      value: "100"
     });
   });
 
@@ -201,16 +201,27 @@ describe("the default cell format", () => {
     expect(out.cells).toMatchObject({ A1: "2/Arial", B1: "2/Arial", C1: "0/Calibri" });
   });
 
-  it("with a number format kept by its id, is reported, and dropped by discardUnrecognizedValues", async () => {
+  it("with a built-in number format with no code, holds it as numFmtId", async () => {
     const styles = CHANGED_DEFAULT.replace(
       '<cellXfs count="4"><xf numFmtId="2"',
       '<cellXfs count="4"><xf numFmtId="7"'
     );
     const wb = await Workbook.read(await workbookWith(styles, CELLS));
+    expect(Workbook.getDefaultStyle(wb)).toEqual({ numFmtId: 7, font: ARIAL });
+    expect(Workbook.listUnrecognizedValues(wb)).toEqual([]);
+    expect((await written(await Workbook.toBuffer(wb))).defaultXf).toBe("7/Arial");
+  });
+
+  it("with a reserved number format id no Excel defines, is reported, and dropped by discardUnrecognizedValues", async () => {
+    const styles = CHANGED_DEFAULT.replace(
+      '<cellXfs count="4"><xf numFmtId="2"',
+      '<cellXfs count="4"><xf numFmtId="100"'
+    );
+    const wb = await Workbook.read(await workbookWith(styles, CELLS));
     // B1 names `cellXfs[0]` with `s="0"`, and so has the format as its own.
     expect(Workbook.listUnrecognizedValues(wb)).toEqual([
-      { path: "defaultStyle.numFmt", value: "7" },
-      { sheet: "S", path: "B1.style.numFmt", value: "7" }
+      { path: "defaultStyle.numFmt", value: "100" },
+      { sheet: "S", path: "B1.style.numFmt", value: "100" }
     ]);
     expect(Workbook.discardUnrecognizedValues(wb)).toBe(2);
     expect(Workbook.getDefaultStyle(wb)).toEqual({ font: ARIAL });
@@ -221,11 +232,11 @@ describe("the default cell format", () => {
   });
 
   it.each(["xlsx", "xlsb"] as const)(
-    "states General where a kept id is dropped from a format the default would give one, through %s",
+    "states General where an unknown id is dropped from a format the default would give one, through %s",
     async format => {
       const styles = CHANGED_DEFAULT.replace(
         '<cellXfs count="4"><xf numFmtId="2"',
-        '<cellXfs count="4"><xf numFmtId="7"'
+        '<cellXfs count="4"><xf numFmtId="100"'
       );
       const wb = await Workbook.read(await workbookWith(styles, CELLS));
       Workbook.discardUnrecognizedValues(wb, { filter: v => v.path === "B1.style.numFmt" });
@@ -233,7 +244,7 @@ describe("the default cell format", () => {
       const back = await Workbook.read(await Workbook.toBuffer(wb, { format }), { format });
       expect(Cell.getNumFmt(Workbook.getWorksheet(back, "S")!, "B1")).toBe("General");
       expect(Workbook.listUnrecognizedValues(back)).toEqual([
-        { path: "defaultStyle.numFmt", value: "7" }
+        { path: "defaultStyle.numFmt", value: "100" }
       ]);
     }
   );
@@ -326,7 +337,7 @@ describe("the default cell format", () => {
   it("does not let an edit to one cell's live style reach another's kept values", async () => {
     const styles = CHANGED_DEFAULT.replace(
       '<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>',
-      '<xf numFmtId="7" fontId="0" fillId="0" borderId="0" xfId="0"/>'
+      '<xf numFmtId="100" fontId="0" fillId="0" borderId="0" xfId="0"/>'
     );
     const wb = await Workbook.read(
       await workbookWith(
@@ -337,11 +348,11 @@ describe("the default cell format", () => {
     const ws = Workbook.getWorksheet(wb, "S")!;
     (
       Cell.getStyle(ws, "A1") as { _unrecognized: { numFmt: { value: string } } }
-    )._unrecognized.numFmt.value = "8";
+    )._unrecognized.numFmt.value = "101";
     expect(Workbook.listUnrecognizedValues(wb)).toContainEqual({
       sheet: "S",
       path: "B1.style.numFmt",
-      value: "7"
+      value: "100"
     });
   });
 
@@ -354,7 +365,10 @@ describe("the default cell format", () => {
     Cell.setValue(Workbook.getWorksheet(wb, "S")!, "E1", new Date(Date.UTC(2023, 2, 15, 12, 15)));
     for (const format of ["xlsx", "xlsb"] as const) {
       const back = await Workbook.read(await Workbook.toBuffer(wb, { format }), { format });
-      expect(Cell.getNumFmt(Workbook.getWorksheet(back, "S")!, "E1")).toBe("m/d/yy h:mm");
+      const sheet = Workbook.getWorksheet(back, "S")!;
+      // 22, the short date with the time, which has no code of its own (`num-fmt-id.ts`).
+      expect(Cell.getNumFmt(sheet, "E1")).toBeUndefined();
+      expect(Cell.getDisplayText(sheet, "E1")).toBe("3/15/23 12:15");
     }
   });
 

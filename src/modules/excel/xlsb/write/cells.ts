@@ -14,7 +14,7 @@
 import { ValueType } from "@excel/core/enums";
 import type { CellValue } from "@excel/types";
 import { encodeCol } from "@excel/utils/address";
-import { keptNumFmtId } from "@excel/utils/kept-num-fmt";
+import { writtenNumFmtId } from "@excel/utils/num-fmt-id";
 import {
   encodeCell,
   encodeRange,
@@ -666,9 +666,10 @@ export function numberFormatOf(cell: CellLike): string | undefined {
   return typeof numFmt?.formatCode === "string" ? numFmt.formatCode : undefined;
 }
 
-/** A cell's number format as the built-in id a read kept for it — see `kept-num-fmt.ts` — or `undefined`. */
-export function keptFormatIdOf(cell: CellLike): number | undefined {
-  return numberFormatOf(cell) === undefined ? keptNumFmtId(cell.style) : undefined;
+/** A cell's number format as the built-in id a read kept for it — see `num-fmt-id.ts` — or `undefined`. */
+export function numberFormatIdOf(cell: CellLike): number | undefined {
+  const builtInId = writtenNumFmtId(cell.style);
+  return numberFormatOf(cell) === undefined ? builtInId : undefined;
 }
 
 /**

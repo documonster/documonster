@@ -18,7 +18,11 @@ const defaultNumFormats: { [key: number]: NumFormat } = {
   11: { f: "0.00E+00" },
   12: { f: "# ?/?" },
   13: { f: "# ??/??" },
-  14: { f: "mm-dd-yy" },
+  // **14 and 22 are the locale's short date**, alone and with the time, as 41–44 below are its accounting formats.
+  // ECMA-376 prints them as `mm-dd-yy` and `m/d/yy h:mm`, but Excel shows each in the reader's short date: Excel for
+  // Mac in the US shows 46286.75 under 14 as `9/21/26`, not `09-21-26`. With a code here a bare id 14 read as a
+  // `mm-dd-yy` that Excel does not show, and a custom `mm-dd-yy` was written as id 14, which Excel shows differently.
+  // Without one the id is kept (`num-fmt-id.ts`), a code is written as the code, and `display-locale.ts` shows them.
   15: { f: "d-mmm-yy" },
   16: { f: "d-mmm" },
   17: { f: "mmm-yy" },
@@ -26,7 +30,6 @@ const defaultNumFormats: { [key: number]: NumFormat } = {
   19: { f: "h:mm:ss AM/PM" },
   20: { f: "h:mm" },
   21: { f: "h:mm:ss" },
-  22: { f: "m/d/yy h:mm" },
 
   27: {
     "zh-tw": "[$-404]e/m/d",
@@ -95,7 +98,7 @@ const defaultNumFormats: { [key: number]: NumFormat } = {
   //
   // They once sat here as the codes a Chinese Excel wrote, under `f`. That made a bare id 42 read as a `￥` format
   // whatever the file's locale, and a `￥` code set by a caller written as id 42, which an English Excel shows in
-  // dollars. Without an `f` the bare id is kept instead (`kept-num-fmt.ts`) and a code is written as the code.
+  // dollars. Without an `f` the bare id is kept instead (`num-fmt-id.ts`) and a code is written as the code.
   45: { f: "mm:ss" },
   46: { f: "[h]:mm:ss" },
   // ECMA-376's table prints `mmss.0`, a misprint: Excel shows and writes id 47 as `mm:ss.0` (measured), and
@@ -182,6 +185,11 @@ const defaultNumFormats: { [key: number]: NumFormat } = {
 };
 
 export { defaultNumFormats };
+
+/** The built-in short date, which a date with no number format of its own is written with. */
+export const SHORT_DATE_NUM_FMT_ID = 14;
+/** The built-in short date with the time. */
+export const SHORT_DATE_TIME_NUM_FMT_ID = 22;
 
 /** The built-in format string for an id, or `undefined` when there is none. */
 function builtinNumberFormat(id: number): string | undefined {

@@ -90,6 +90,7 @@ describe("resources", () => {
         "documonster://help/editing",
         "documonster://help/formulas",
         "documonster://help/images",
+        "documonster://help/numbers",
         "documonster://help/overview",
         "documonster://help/roadmap",
         "documonster://help/sandbox"

@@ -76,7 +76,9 @@ describe("SpreadsheetML 2003 fixture", () => {
       style: "double",
       color: { argb: "FF0000FF" }
     });
-    expect(getStyle(ws, "C2").numFmt).toBe("mm-dd-yy"); // `Short Date`: built-in format 14
+    // `Short Date`: built-in format 14, kept by its id, which has no code.
+    expect(getStyle(ws, "C2").numFmt).toBeUndefined();
+    expect(getStyle(ws, "C2").numFmtId).toBe(14);
     const pct = getStyle(ws, "A8");
     expect(pct.numFmt).toBe("0.00%");
     expect(pct.alignment).toMatchObject({ horizontal: "center", vertical: "top", wrapText: true });

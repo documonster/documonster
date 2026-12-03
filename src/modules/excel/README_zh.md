@@ -273,13 +273,18 @@ Cell.setNumFmt(worksheet, "A1", "yyyy-mm-dd");
 Cell.setNumFmt(worksheet, "A1", '#,##0.00 "units"');
 ```
 
-`Cell.getDisplayText` 按格式显示值。少数内置格式没有自己的格式代码：文件里只记编号（货币 5–8、
-会计 41–44、东亚和泰文日期），每个 Excel 按自己的区域显示。读取时保留编号并原样写回；
+`Cell.getDisplayText` 按格式显示值。少数内置格式没有自己的格式代码：文件里只记编号（短日期 14
+及带时间的 22、货币 5–8、会计 41–44、东亚和泰文日期），每个 Excel 按自己的区域显示。这类格式是样式的
+`numFmtId`：读取时放在这里、`numFmt` 为空，写出时按编号写回，也可以这样设置——
+`Cell.setStyle(worksheet, "A1", { numFmtId: 14 })` 即读者所在区域的短日期。设置代码会清除编号，设置编号会清除代码；
+样式同时带两者时以代码为准。自己设置的格式代码按代码写出，所以 `"mm-dd-yy"` 在任何区域都显示为 `09-21-26`，
+而没有自己格式的 `Date` 按 14 写出，与 Excel 一致。
 `locale` 指定按哪个区域显示，`Pdf.fromExcel`、`WordExcel.toDocx`、`Worksheet.toJson` 和
 `Column.autoFit` 也接受同一个选项。`Row.autoFit` 没有这个选项：Excel 只折行文本、从不折行数字和日期，
 而区域不会改变文本本身的内容，所以行高与区域无关：
 
 ```typescript
+Cell.findStyle(worksheet, "C1")?.numFmtId; // 7，货币
 Cell.getDisplayText(worksheet, "C1"); // "$3.50 " —— 不指定时按 en-US
 Cell.getDisplayText(worksheet, "C1", { locale: "zh-CN" }); // "¥3.50 "
 ```

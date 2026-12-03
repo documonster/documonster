@@ -596,8 +596,8 @@ export function addWorksheet(
  * The values a read kept because they are outside their field's vocabulary, as the workbook keeps them **now** — each
  * with its sheet, its path and its text, in sheet order: what `Workbook.readWithDiagnostics` reported as
  * `unrecognizedValues`, less what an edit or {@link discardUnrecognizedValues} has since replaced or dropped. A sheet
- * setting's path names the setting (`pageSetup.orientation`); a number format a read could name only by its built-in
- * id (a currency or East Asian date format, which has no one format code) is listed by what holds it —
+ * setting's path names the setting (`pageSetup.orientation`); a number format a read could name only by a reserved
+ * built-in id no Excel defines (82–163 — a built-in it does know is the style's `numFmtId`) is listed by what holds it —
  * `A4.style.numFmt`, `4:4.style.numFmt`, `B:B.style.numFmt`, or `A5:C9.style.numFmt` for a range of styled blank
  * cells, and with no sheet `defaultStyle.numFmt` for the default cell format (see {@link getDefaultStyle}),
  * `cellStyles["Normal"].numFmt` for the Normal style and `cellStyles["Currency"].numFmt` for a named one — with the id
@@ -631,7 +631,7 @@ const _discardOptionsMatch: SchemaMatches<
 /**
  * Drop the values a read kept because they are outside their field's vocabulary — what
  * `Workbook.readWithDiagnostics` lists as `unrecognizedValues` — so the workbook is written with each such field as
- * it now reads. Returns how many there were. A number format kept by its id is then written as General.
+ * it now reads. Returns how many there were. A number format set aside by its id is then written as General.
  *
  * Until then a kept value is written back as read while its field is absent; assigning the field takes over, but
  * clearing it again brings the kept text back. This is how to remove one instead — all of them, or with `filter` the

@@ -6,7 +6,7 @@
  * can address by cell reference.
  */
 
-import { Address, Cell, Workbook, Worksheet } from "documonster/excel";
+import { Address, Cell, ExcelArgumentError, Workbook, Worksheet } from "documonster/excel";
 
 import { toolError } from "../errors.js";
 import { escapeTableCell } from "./result.js";
@@ -246,6 +246,50 @@ export function describeWindow(window: GridWindow): string {
  * Accepts `RGB` or `AARRGGBB`, with or without a leading `#`, because a model
  * writes all three.
  */
+/** The largest built-in number format a style can name by id (`Style.numFmtId`): the last Thai format. */
+export const MAX_NUM_FMT_ID = 81;
+
+/**
+ * The number-format fields of the style schemas, described once: `numFmt` a code, or `numFmtId` a built-in format
+ * shown in the reader's locale. One description for the pair, on `numFmt`, because the schema budget is tight; the
+ * detail is the `numbers` help topic.
+ */
+export const NUM_FMT_DESCRIPTION =
+  'Code, e.g. "#,##0.00". numFmtId: 14 = reader\'s short date (help: numbers).';
+
+/**
+ * Give a cell the number format a style entry asks for: `numFmt`, a code, or `numFmtId`, a built-in id — one of the
+ * two, as a cell holds one. An id the library refuses is the model's to correct, so it is an `invalid_input`.
+ */
+export function setNumberFormat(
+  ws: SheetHandle,
+  at: { row: number; col: number },
+  format: { readonly numFmt?: string; readonly numFmtId?: number }
+): void {
+  if (format.numFmt !== undefined && format.numFmtId !== undefined) {
+    throw toolError.invalidInput(
+      "numFmt and numFmtId are both given",
+      "Give one: a format code as numFmt, or a built-in format id as numFmtId."
+    );
+  }
+  if (format.numFmt !== undefined) {
+    Cell.setNumFmt(ws, at, format.numFmt);
+  } else if (format.numFmtId !== undefined) {
+    try {
+      Cell.setStyle(ws, at, { numFmtId: format.numFmtId });
+    } catch (error) {
+      if (error instanceof ExcelArgumentError) {
+        throw toolError.invalidInput(
+          `numFmtId ${format.numFmtId} is not a built-in number format with no fixed code`,
+          "Use a format with no code of its own — e.g. 14 (short date), 22 (short date and time), 5–8 (currency); see documonster_help numbers for all of them — or give the format as a numFmt code.",
+          { cause: error }
+        );
+      }
+      throw error;
+    }
+  }
+}
+
 export function toArgb(color: string): string {
   const hex = color.replace(/^#/, "").toUpperCase();
   if (/^[0-9A-F]{8}$/.test(hex)) {

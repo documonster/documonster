@@ -2,7 +2,7 @@
  * The forms a built-in number format takes in the reader's locale.
  *
  * Some built-in ids have no format code: the file names the id, and each Excel shows it in its own locale's form
- * (`kept-num-fmt.ts`). A read keeps the id and writes it back, so this is for display only — a cell's display text,
+ * (`num-fmt-id.ts`). A read keeps the id and writes it back, so this is for display only — a cell's display text,
  * a column fitted to it, an export to PDF or Word — and the caller says whose display it is: `"zh-CN"` shows id 7 as
  * `¥3.50`, `"en-US"` as `$3.50`. A locale changes nothing else: a format with a code shows as its code says.
  *
@@ -18,13 +18,23 @@
  *   LibreOffice give the Republic of China's (112 for 2023), writes the Thai day and month codes in the wrong order,
  *   and shows `上午/下午` as `AMtw/PMtw`. In a locale with no form of its own, these ids are shown as the built-in
  *   they translate, as Excel shows them there (an East Asian date as its short date, 14).
+ * - **The short date 14, and 22, the short date with the time**, are the locale's short date
+ *   ({@link LocaleForms.shortDate}), which is what Excel shows them in. Excel takes it from the system, so two
+ *   machines in one locale can disagree — Excel for Windows in the US shows 14 as `9/21/2026`, from Windows' own
+ *   short date — and the form here is one machine's. US English is Excel for Mac's (16.115, macOS region `en_US`),
+ *   which shows 14 as `m/d/yy` and 22 as `m/d/yy h:mm`; the others are LibreOffice's, which gives each locale the
+ *   short date of its own locale data.
  *
  * Measured with 45000.75 and -1234.5 in a cell of each id, for the nine locales below: every text then matches Excel
- * for Mac or LibreOffice, except a date shown as 14 or 22 — which Excel shows in the system's short date, and this
- * library in the code's own (`mm-dd-yy`) — and an accounting format's `*` fill, which only a renderer that knows the
- * cell's width expands.
+ * for Mac or LibreOffice, except an accounting format's `*` fill, which only a renderer that knows the cell's width
+ * expands.
  */
-import { defaultNumFormats } from "@excel/xlsx/defaultnumformats";
+import {
+  builtinNumberFormat,
+  defaultNumFormats,
+  SHORT_DATE_NUM_FMT_ID,
+  SHORT_DATE_TIME_NUM_FMT_ID
+} from "@excel/xlsx/defaultnumformats";
 
 /** The locales a display can be asked for. */
 export const DISPLAY_LOCALES = [
@@ -52,6 +62,10 @@ export const DEFAULT_DISPLAY_LOCALE: ExcelDisplayLocale = "en-US";
 type CurrencyStyle = "western" | "japanese";
 
 interface LocaleForms {
+  /** The short date, 14 — and with the time, 22 ({@link LocaleForms.shortDateTime}). */
+  readonly shortDate: string;
+  /** The short date with the time, 22. */
+  readonly shortDateTime: string;
   /** The currency symbol of 5–8 and 41–44. */
   readonly symbol: string;
   readonly currencyStyle: CurrencyStyle;
@@ -72,10 +86,27 @@ function each(ids: readonly number[], code: string): Record<number, string> {
 }
 
 const LOCALE_FORMS: Readonly<Record<ExcelDisplayLocale, LocaleForms>> = {
-  "en-US": { symbol: "$", currencyStyle: "western" },
-  "en-GB": { symbol: "£", currencyStyle: "western" },
-  "en-AU": { symbol: "$", currencyStyle: "western" },
+  "en-US": {
+    shortDate: "m/d/yy",
+    shortDateTime: "m/d/yy h:mm",
+    symbol: "$",
+    currencyStyle: "western"
+  },
+  "en-GB": {
+    shortDate: "dd/mm/yyyy",
+    shortDateTime: "dd/mm/yyyy hh:mm",
+    symbol: "£",
+    currencyStyle: "western"
+  },
+  "en-AU": {
+    shortDate: "d/mm/yyyy",
+    shortDateTime: "d/mm/yyyy h:mm",
+    symbol: "$",
+    currencyStyle: "western"
+  },
   "zh-CN": {
+    shortDate: "yyyy-m-d",
+    shortDateTime: "yyyy-m-d h:mm",
     symbol: "¥",
     currencyStyle: "western",
     dollar: "\\$",
@@ -86,6 +117,8 @@ const LOCALE_FORMS: Readonly<Record<ExcelDisplayLocale, LocaleForms>> = {
     }
   },
   "zh-TW": {
+    shortDate: "yyyy/m/d",
+    shortDateTime: "yyyy/m/d hh:mm",
     symbol: "$",
     currencyStyle: "western",
     dollar: '"US$"',
@@ -97,6 +130,8 @@ const LOCALE_FORMS: Readonly<Record<ExcelDisplayLocale, LocaleForms>> = {
   },
   // Hong Kong takes Taiwan's forms — Excel and LibreOffice both give it the `[$-404]` dates — in its own order.
   "zh-HK": {
+    shortDate: "d/m/yyyy",
+    shortDateTime: "d/m/yyyy h:mm",
     symbol: "HK$",
     currencyStyle: "western",
     dollar: '"US$"',
@@ -109,15 +144,30 @@ const LOCALE_FORMS: Readonly<Record<ExcelDisplayLocale, LocaleForms>> = {
       ...each([35, 53, 56], '上午/下午h"時"mm"分"ss"秒"')
     }
   },
-  "ja-JP": { symbol: "¥", currencyStyle: "japanese", dollar: "\\$", standard: "ja-jp" },
+  "ja-JP": {
+    shortDate: "yyyy/mm/dd",
+    shortDateTime: "yyyy/mm/dd h:mm",
+    symbol: "¥",
+    currencyStyle: "japanese",
+    dollar: "\\$",
+    standard: "ja-jp"
+  },
   "ko-KR": {
+    shortDate: "yyyy-mm-dd",
+    shortDateTime: "yyyy-mm-dd h:mm",
     symbol: "₩",
     currencyStyle: "western",
     dollar: "\\$",
     standard: "ko-kr",
     corrections: each([34, 52, 55], "yyyy/mm/dd")
   },
-  "th-TH": { symbol: "฿", currencyStyle: "western", standard: "th-th" }
+  "th-TH": {
+    shortDate: "d/m/yyyy",
+    shortDateTime: "d/m/yyyy h:mm",
+    symbol: "฿",
+    currencyStyle: "western",
+    standard: "th-th"
+  }
 };
 
 /** A currency format, 5–8 or 63–66 by its position from 5: whole or two places, plain or red when negative. */
@@ -179,7 +229,7 @@ const SHOWN_AS_BUILT_IN = new Map<number, number>([
  * The code a cell whose format is the kept built-in `id` is shown with in `locale`, or `undefined` for an id no
  * Excel defines a format for (82–163).
  */
-export function shownCodeOfKeptId(
+export function shownCodeOfNumFmtId(
   id: number,
   locale: ExcelDisplayLocale = DEFAULT_DISPLAY_LOCALE
 ): string | undefined {
@@ -200,6 +250,12 @@ export function shownCodeOfKeptId(
   if (id >= 41 && id <= 44) {
     return accountingCode(forms.symbol, forms.currencyStyle, id - 41);
   }
+  if (id === SHORT_DATE_NUM_FMT_ID) {
+    return forms.shortDate;
+  }
+  if (id === SHORT_DATE_TIME_NUM_FMT_ID) {
+    return forms.shortDateTime;
+  }
   if (id >= 23 && id <= 26) {
     return forms.dollar === undefined
       ? "General"
@@ -212,5 +268,7 @@ export function shownCodeOfKeptId(
     return standard;
   }
   const builtIn = SHOWN_AS_BUILT_IN.get(id);
-  return builtIn === undefined ? undefined : defaultNumFormats[builtIn]?.f;
+  return builtIn === undefined
+    ? undefined
+    : (builtinNumberFormat(builtIn) ?? shownCodeOfNumFmtId(builtIn, locale));
 }

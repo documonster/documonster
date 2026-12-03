@@ -35,7 +35,10 @@ import { textResult } from "./result.js";
 import { placeImage, imageSchema } from "./sheet-image.js";
 import {
   normalizeFormula,
+  MAX_NUM_FMT_ID,
+  NUM_FMT_DESCRIPTION,
   parseRange,
+  setNumberFormat,
   toArgb,
   type GridWindow,
   type SheetHandle,
@@ -56,10 +59,8 @@ const styleSchema = z
       .string()
       .optional()
       .describe('Solid background, hex RGB without "#", e.g. "FFEB3B".'),
-    numFmt: z
-      .string()
-      .optional()
-      .describe('Excel number format, e.g. "#,##0.00" or "0.0%" or "yyyy-mm-dd".')
+    numFmt: z.string().optional().describe(NUM_FMT_DESCRIPTION),
+    numFmtId: z.number().int().min(1).max(MAX_NUM_FMT_ID).optional()
   })
   .describe("Formatting applied to a range.");
 
@@ -420,9 +421,7 @@ function applyStyle(ws: SheetHandle, range: string, style: z.infer<typeof styleS
           }
         );
       }
-      if (style.numFmt !== undefined) {
-        Cell.setNumFmt(ws, { row, col: column }, style.numFmt);
-      }
+      setNumberFormat(ws, { row, col: column }, style);
     }
   }
 }

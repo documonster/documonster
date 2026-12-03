@@ -18,7 +18,7 @@
  *
  * `BrtXF` is sixteen bytes, and the fields below were read off a real `styles.bin` rather than
  * guessed. The workbook that produced it has a date cell, and its third cell format carries
- * `iFmt = 14` — the built-in `mm-dd-yy` — which is what identified the field's offset:
+ * `iFmt = 14` — the built-in short date — which is what identified the field's offset:
  *
  * ```text
  * 00 00 | 0e 00 | 00 00 | 00 00 | 00 00 | 00 00 | 10 10 | 01 00
@@ -27,19 +27,19 @@
  *
  * The built-in format strings are the ones `xlsx/defaultnumformats.ts` already carries. Reusing
  * them matters beyond saving a table: a reader that disagreed with the XLSX path about what
- * format 14 means would make the same file display differently depending on which container it
+ * format 15 means would make the same file display differently depending on which container it
  * arrived in.
  */
 
 import type { Alignment, Borders, Fill, Font, Protection, Style } from "@excel/types";
 import { INHERITED_FACETS, inheritedNumberFormat } from "@excel/utils/inherited-format";
+import { numFmtCode } from "@excel/utils/num-fmt-code";
 import {
   FIRST_CUSTOM_NUM_FMT_ID,
   isBuiltInNumFmtId,
-  keepNumFmtId,
-  keptNumFmtId
-} from "@excel/utils/kept-num-fmt";
-import { numFmtCode } from "@excel/utils/num-fmt-code";
+  assignNumFmtId,
+  writtenNumFmtId
+} from "@excel/utils/num-fmt-id";
 import {
   ATTRIBUTE_MASK,
   encodeAlignmentAndProtection,
@@ -60,7 +60,11 @@ import { MANDATORY_FILL_PATTERNS, encodeFill, mandatoryFill, readFill } from "@e
 import { defaultFont, encodeFont, readFont, unmodelledFlagsOf } from "@excel/xlsb/font";
 import { requireRecordSpec, recordSpec } from "@excel/xlsb/spec/records";
 import type { StyleFacets } from "@excel/xlsb/write/types";
-import { builtinNumberFormat, builtinNumberFormatId } from "@excel/xlsx/defaultnumformats";
+import {
+  builtinNumberFormat,
+  builtinNumberFormatId,
+  SHORT_DATE_NUM_FMT_ID
+} from "@excel/xlsx/defaultnumformats";
 import { BinaryWriter, concatUint8Arrays } from "@utils/binary";
 import { excelNameKey } from "@utils/name-key";
 
@@ -71,9 +75,6 @@ import { excelNameKey } from "@utils/name-key";
  * would silently redefine `General`.
  */
 const FIRST_CUSTOM_FORMAT_ID = 164;
-
-/** The built-in date format Excel gives a date cell that asks for no format of its own. */
-export const DEFAULT_DATE_FORMAT = "mm-dd-yy";
 
 /**
  * Byte offsets within a `BrtXF` payload.
@@ -99,10 +100,10 @@ export interface StyleTable {
    */
   readonly numberFormats: readonly (string | undefined)[];
   /**
-   * The built-in number-format id of each cell-format index whose id has no format code — see `kept-num-fmt.ts` —
+   * The built-in number-format id of each cell-format index whose id has no format code — see `num-fmt-id.ts` —
    * or `undefined`. Where it is set, {@link numberFormats} is `undefined`.
    */
-  readonly keptFormatIds: readonly (number | undefined)[];
+  readonly numberFormatIds: readonly (number | undefined)[];
   /**
    * The Normal style's format — the first style XF — as what it sets beyond a cell with no format, or `undefined`.
    * Index 0 of the cell formats is the default cell format, read through the per-index tables like any other.
@@ -204,7 +205,7 @@ export function createStylesReader(part: string): {
   /** Style XFs, which `BrtStyle.ixf` indexes. A different collection from the cell XFs. */
   const styleXfs: {
     numberFormat?: string;
-    keptFormatId?: number;
+    numberFormatId?: number;
     font?: Partial<Font>;
     fill?: Fill;
     border?: Partial<Borders>;
@@ -245,7 +246,7 @@ export function createStylesReader(part: string): {
     if (numberFormat !== undefined && numberFormat !== "General") {
       style.numFmt = numberFormat;
     } else if (numberFormat === undefined && isBuiltInNumFmtId(formatId)) {
-      keepNumFmtId(style, formatId);
+      assignNumFmtId(style, formatId);
     }
     for (const [facet, value] of Object.entries(ownFacets(payload))) {
       if (value !== undefined) {
@@ -256,7 +257,7 @@ export function createStylesReader(part: string): {
   };
   let inStyleXfs = false;
   const numberFormats: (string | undefined)[] = [];
-  const keptFormatIds: (number | undefined)[] = [];
+  const numberFormatIds: (number | undefined)[] = [];
   const fonts: (Partial<Font> | undefined)[] = [];
   const fills: (Fill | undefined)[] = [];
   const borders: (Partial<Borders> | undefined)[] = [];
@@ -350,7 +351,7 @@ export function createStylesReader(part: string): {
             // format including the built-ins — a bug the writer was hiding rather than one it lacked.
             numberFormat,
             ...(numberFormat === undefined && isBuiltInNumFmtId(formatId)
-              ? { keptFormatId: formatId }
+              ? { numberFormatId: formatId }
               : {}),
             font: fontTable[new XlsbReader(record.payload, XF_FONT_OFFSET, part).readUint16()],
             fill: fillTable[new XlsbReader(record.payload, XF_FILL_OFFSET, part).readUint16()],
@@ -372,7 +373,7 @@ export function createStylesReader(part: string): {
         );
         if (record.payload.length < XF_FILL_OFFSET + 2) {
           numberFormats.push(undefined);
-          keptFormatIds.push(undefined);
+          numberFormatIds.push(undefined);
           fonts.push(undefined);
           fills.push(undefined);
           borders.push(undefined);
@@ -388,7 +389,7 @@ export function createStylesReader(part: string): {
         // the only question they have — is there a format to apply — and the round trip through
         // `CellFormatTable`, whose index 0 *is* "no format", would stop being symmetric.
         numberFormats.push(format === "General" ? undefined : format);
-        keptFormatIds.push(format === undefined && isBuiltInNumFmtId(id) ? id : undefined);
+        numberFormatIds.push(format === undefined && isBuiltInNumFmtId(id) ? id : undefined);
         const own = ownFacets(record.payload);
         fonts.push(own.font);
         fills.push(own.fill);
@@ -405,7 +406,7 @@ export function createStylesReader(part: string): {
   function finish(): StyleTable {
     return {
       numberFormats,
-      keptFormatIds,
+      numberFormatIds,
       normalFormat: styleXfFormats[0],
       ...namedStyleLinks(namedStyles, styleXfFormats, cellParents),
       dxfs,
@@ -425,7 +426,7 @@ export function createStylesReader(part: string): {
           ...(xf.numberFormat === undefined || xf.numberFormat === "General"
             ? {}
             : { numFmt: xf.numberFormat }),
-          ...(xf.keptFormatId === undefined ? {} : { keptFormatId: xf.keptFormatId }),
+          ...(xf.numberFormatId === undefined ? {} : { numberFormatId: xf.numberFormatId }),
           ...(xf.font === undefined ? {} : { font: xf.font }),
           ...(xf.fill === undefined ? {} : { fill: xf.fill }),
           ...(xf.border === undefined ? {} : { border: xf.border }),
@@ -460,7 +461,7 @@ export function internStyle(
   return table.intern(
     {
       numberFormat: owner.numberFormat,
-      keptFormatId: owner.keptFormatId,
+      numberFormatId: owner.numberFormatId,
       styleName: owner.styleName,
       font: owner.font,
       fill: owner.fill,
@@ -476,7 +477,7 @@ export function internStyle(
 export interface InternedFormat {
   readonly numberFormat?: string | undefined;
   /** A built-in number-format id with no format code, written as it is; ignored beside a {@link numberFormat}. */
-  readonly keptFormatId?: number | undefined;
+  readonly numberFormatId?: number | undefined;
   /** The named cell style the format is based on, which it takes what it leaves out from. */
   readonly styleName?: string | undefined;
   /**
@@ -533,12 +534,12 @@ export class CellFormatTable {
 
   /**
    * Index for a cell format, adding it if new. An empty format maps to 0. A date's format with no number format of its
-   * own is a date format: the default's when that is one, as the XLSX writer gives it, else `mm-dd-yy` — without one, a
+   * own is a date format: the default's when that is one, as the XLSX writer gives it, else the short date 14 — without one, a
    * date opens as `45306`.
    */
   intern(format: InternedFormat, options?: { readonly date?: boolean }): number {
     const normalised = this.normalise(
-      options?.date && format.numberFormat === undefined && format.keptFormatId === undefined
+      options?.date && format.numberFormat === undefined && format.numberFormatId === undefined
         ? { ...format, ...this.dateFormat(this.namedFor(format.styleName)?.facets) }
         : format
     );
@@ -590,15 +591,15 @@ export class CellFormatTable {
   /** The number format a date takes when it has none of its own — see {@link intern}. */
   private dateFormat(
     named: InternedFormat | undefined
-  ): Pick<InternedFormat, "numberFormat" | "keptFormatId"> {
+  ): Pick<InternedFormat, "numberFormat" | "numberFormatId"> {
     const inherited = named ?? this.defaultSets;
     const taken = inheritedNumberFormat(
-      inherited && { code: inherited.numberFormat, keptId: inherited.keptFormatId },
+      inherited && { code: inherited.numberFormat, builtInId: inherited.numberFormatId },
       true
     );
     return taken === undefined
-      ? { numberFormat: DEFAULT_DATE_FORMAT }
-      : { numberFormat: taken.code, keptFormatId: taken.keptId };
+      ? { numberFormatId: SHORT_DATE_NUM_FMT_ID }
+      : { numberFormat: taken.code, numberFormatId: taken.builtInId };
   }
 
   /** The named style `name` names, among those {@link setDefaults} was given. */
@@ -623,13 +624,13 @@ export class CellFormatTable {
     const numberFormat =
       format.numberFormat === "General" &&
       parentHolds?.numberFormat === undefined &&
-      parentHolds?.keptFormatId === undefined &&
+      parentHolds?.numberFormatId === undefined &&
       normal?.numberFormat === undefined &&
-      normal?.keptFormatId === undefined
+      normal?.numberFormatId === undefined
         ? undefined
         : (format.numberFormat ?? undefined);
-    const keptFormatId =
-      format.numberFormat === undefined ? (format.keptFormatId ?? undefined) : undefined;
+    const numberFormatId =
+      format.numberFormat === undefined ? (format.numberFormatId ?? undefined) : undefined;
     // An empty facet is "no format", unless what the format inherits sets that facet: then it is the plain one.
     const keepPlain = <K extends "font" | "border" | "alignment" | "protection">(
       facet: K
@@ -644,7 +645,7 @@ export class CellFormatTable {
     };
     const entry: { -readonly [K in keyof InternedFormat]: InternedFormat[K] } = {
       numberFormat,
-      keptFormatId,
+      numberFormatId,
       font: keepPlain("font"),
       fill: format.fill,
       border: keepPlain("border"),
@@ -653,19 +654,19 @@ export class CellFormatTable {
     };
     const own =
       entry.numberFormat !== undefined ||
-      entry.keptFormatId !== undefined ||
+      entry.numberFormatId !== undefined ||
       INHERITED_FACETS.some(facet => entry[facet] !== undefined);
     if (!own && named === undefined) {
       return undefined;
     }
     if (inherited !== undefined) {
-      if (entry.numberFormat === undefined && entry.keptFormatId === undefined) {
+      if (entry.numberFormat === undefined && entry.numberFormatId === undefined) {
         const taken = inheritedNumberFormat(
-          { code: inherited.numberFormat, keptId: inherited.keptFormatId },
+          { code: inherited.numberFormat, builtInId: inherited.numberFormatId },
           false
         );
         entry.numberFormat = taken?.code;
-        entry.keptFormatId = taken?.keptId;
+        entry.numberFormatId = taken?.builtInId;
       }
       for (const facet of INHERITED_FACETS) {
         if (entry[facet] === undefined) {
@@ -680,12 +681,13 @@ export class CellFormatTable {
   }
 
   private keyed(entry: InternedFormat): { entry: InternedFormat; key: string } {
-    const { numberFormat, keptFormatId, font, fill, border, alignment, protection, parent } = entry;
+    const { numberFormat, numberFormatId, font, fill, border, alignment, protection, parent } =
+      entry;
     // Keys are structural. `JSON.stringify` is stable enough here because every value comes from
     // the same builder in the same field order, and a key collision would only cost a duplicate
     // entry rather than a wrong one.
     const key = JSON.stringify([
-      numberFormat ?? keptFormatId ?? null,
+      numberFormat ?? numberFormatId ?? null,
       font ?? null,
       fill ?? null,
       border ?? null,
@@ -694,7 +696,7 @@ export class CellFormatTable {
       parent ?? 0
     ]);
     return {
-      entry: { numberFormat, keptFormatId, font, fill, border, alignment, protection, parent },
+      entry: { numberFormat, numberFormatId, font, fill, border, alignment, protection, parent },
       key
     };
   }
@@ -822,8 +824,8 @@ export function writeStyles(
   const idByFormat = new Map<string, number>();
   // A built-in id kept because it has no code is its own identifier, and needs no `BrtFmt`.
   table.entries.forEach((entry, index) => {
-    if (entry.keptFormatId !== undefined) {
-      formatIdByIndex.set(index, entry.keptFormatId);
+    if (entry.numberFormatId !== undefined) {
+      formatIdByIndex.set(index, entry.numberFormatId);
     }
   });
   for (const [index, entry] of custom) {
@@ -865,7 +867,7 @@ export function writeStyles(
   const formatIdOfFacets = (facets: InternedFormat | undefined): number =>
     facets?.numberFormat !== undefined
       ? formatIdOf(facets.numberFormat)
-      : (facets?.keptFormatId ?? 0);
+      : (facets?.numberFormatId ?? 0);
   // Omitted when there is nothing in it. Excel writes no `BrtBeginFmts` at all for a workbook with only
   // built-in number formats — verified across eight styles parts it produced — while this wrote an empty
   // collection. The same distinction as `BrtBeginColInfos`, which is noted in the record table for the same
@@ -949,7 +951,7 @@ export function writeStyles(
       // identifier 0, which is `General`: the style kept its font and lost its number format.
       formatId:
         named.numFmt === undefined
-          ? (keptNumFmtId(named) ?? 0)
+          ? (writtenNumFmtId(named) ?? 0)
           : (builtinNumberFormatId(named.numFmt) ?? idByFormat.get(named.numFmt) ?? 0),
       fontIndex: table.fontIndex(named.font),
       fillIndex: table.fillIndex(named.fill),
@@ -1215,8 +1217,8 @@ export interface NamedStyleLike {
   readonly alignment?: Partial<Alignment>;
   readonly protection?: Partial<Protection>;
   readonly numFmt?: string;
-  /** On a read, a built-in number-format id with no code — see `kept-num-fmt.ts`. */
-  readonly keptFormatId?: number;
+  /** On a read, a built-in number-format id with no code — see `num-fmt-id.ts`. */
+  readonly numberFormatId?: number;
   readonly builtinId?: number;
   readonly hidden?: boolean;
   /**

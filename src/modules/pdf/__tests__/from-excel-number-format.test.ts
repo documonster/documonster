@@ -1,5 +1,5 @@
 import { Cell, Column, Workbook } from "@excel/index";
-import { keepNumFmtId } from "@excel/utils/kept-num-fmt";
+import { assignNumFmtId } from "@excel/utils/num-fmt-id";
 import { PdfArgumentError } from "@pdf/errors";
 import { excelWorkbookToPdf } from "@pdf/excel-bridge";
 import { Pdf } from "@pdf/index";
@@ -64,6 +64,6 @@ function currencyWorkbook(): Workbook.Handle {
   const ws = Workbook.addWorksheet(wb, "S");
   Cell.setValue(ws, "A1", 3.5);
   // The id is kept the way a read keeps one: set aside on the style while `numFmt` is absent.
-  keepNumFmtId(Cell.getStyle(ws, "A1"), 7);
+  assignNumFmtId(Cell.getStyle(ws, "A1"), 7);
   return wb;
 }

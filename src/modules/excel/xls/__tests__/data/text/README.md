@@ -80,9 +80,9 @@ What Excel showed, and what the readers do:
 | `1e3`, `1.5E+3`                          | [`0.00E+00`]                                | same                                            | ✓   |
 | `1234567890123456`                       | 1234567890123450                            | text — Excel drops the 16th digit               | ✗   |
 | `123456789012345`                        | number                                      | number                                          | ✓   |
-| `2026-11-05 14:30`                       | date [`m/d/yy h:mm`]                        | same                                            | ✓   |
+| `2026-11-05 14:30`                       | date [22, the short date and time]          | same                                            | ✓   |
 | `2026-11-05T14:30:00`                    | text                                        | date — ISO is unambiguous                       | ✗   |
-| `2026/11/05`, `5-Nov-2026`               | date [`mm-dd-yy`], [`d-mmm-yy`]             | same                                            | ✓   |
+| `2026/11/05`, `5-Nov-2026`               | date [14, the short date], [`d-mmm-yy`]     | same                                            | ✓   |
 | `11/05/26`, `13/02/2026`                 | 11 May, 13 Feb (machine is day-first)       | text — the column holds both orders             | ✗   |
 | `02/13/2026`, `05.11.2026`, `2026-02-30` | text                                        | text                                            | ✓   |
 | `14:30`, `2:30 PM`, `12:30:45`           | times [`h:mm`], [`h:mm AM/PM`], [`h:mm:ss`] | same — a `Date` on 1899-12-31, as from `.xlsx`  | ✓   |

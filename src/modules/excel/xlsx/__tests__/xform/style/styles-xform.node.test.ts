@@ -159,7 +159,7 @@ describe("StylesXform", () => {
 
     it("keys on cellType, because it selects the default number format", () => {
       const styles = new StylesXform(true);
-      // The same style object at two cell types: Date pulls in mm-dd-yy, Number
+      // The same style object at two cell types: Date pulls in the short date, Number
       // does not. A reference-keyed cache answered the second call with the
       // first call's id and silently dropped the date format.
       const shared: Partial<Style> = {};

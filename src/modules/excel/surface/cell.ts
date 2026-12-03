@@ -1396,7 +1396,11 @@ export function setFont(
   );
   cellSetFont(cell, resolved);
 }
-/** Read a cell's number format by `"A1"` address or `{ row, col }`. */
+/**
+ * Read a cell's number format code by `"A1"` address or `{ row, col }`. A built-in format with no code — the short
+ * date 14 a read gives most dates, a currency — reads as `undefined` here: it is the style's `numFmtId`
+ * (`Cell.findStyle(ws, addr)?.numFmtId`), which `Cell.getDisplayText` shows in its `locale`'s form.
+ */
 export function getNumFmt(
   ws: WorksheetData | StreamWorksheet,
   addr: string | CellPosition

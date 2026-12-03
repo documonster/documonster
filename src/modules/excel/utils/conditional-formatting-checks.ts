@@ -6,7 +6,7 @@ import { missingRuleFormula, textRuleKind } from "@excel/core/conditional-formul
 import { ExcelArgumentError } from "@excel/errors";
 import type { ArgumentChecks } from "@excel/utils/arguments";
 import { argumentChecks } from "@excel/utils/arguments";
-import { checkColor, checkStyle } from "@excel/utils/style-checks";
+import { checkColor, checkDifferentialStyle } from "@excel/utils/style-checks";
 
 // The published union, plus the rule types readers return and both writers write (see `ContainsTextRuleType`), and
 // the text conditions spelled as their own type, which `textRuleKind` reads.
@@ -248,7 +248,7 @@ function checkRule(
       `${where}: ${field}.formulae is missing — the ${missing}.`
     );
   }
-  checkStyle(where, rule.style, `${field}.style`);
+  checkDifferentialStyle(where, rule.style, `${field}.style`);
 }
 
 /**

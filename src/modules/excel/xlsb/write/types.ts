@@ -30,8 +30,8 @@ export interface StyleFacets {
    * seen every cell, and a caller building a row has no way to know it.
    */
   readonly numberFormat?: string;
-  /** A built-in number-format id the read kept because it has no format code — see `kept-num-fmt.ts`. */
-  readonly keptFormatId?: number;
+  /** A built-in number-format id the read kept because it has no format code — see `num-fmt-id.ts`. */
+  readonly numberFormatId?: number;
   /** The named cell style the format is based on — its parent style XF, which it takes what it leaves out from. */
   readonly styleName?: string;
   readonly font?: Partial<Font> | undefined;

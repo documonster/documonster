@@ -8,6 +8,11 @@
  */
 import { ExcelArgumentError } from "@excel/errors";
 import type { Alignment, BorderStyle, FillPatterns, Font, Style } from "@excel/types";
+import {
+  DIFFERENTIAL_NUM_FMT_ID_EXPECTED,
+  isLocaleNumFmtId,
+  LOCALE_NUM_FMT_ID_EXPECTED
+} from "@excel/utils/num-fmt-id";
 import { describeValue as describe } from "@utils/describe-value";
 
 const BORDER_STYLES: Record<BorderStyle, true> = {
@@ -286,6 +291,15 @@ class Checker {
     }
     this.fail(field, "a format code string", value);
   }
+
+  numFmtId(field: string, value: unknown): void {
+    if (
+      !this.optional(value) &&
+      !(typeof value === "number" && Number.isInteger(value) && isLocaleNumFmtId(value))
+    ) {
+      this.fail(field, LOCALE_NUM_FMT_ID_EXPECTED, value);
+    }
+  }
 }
 
 type Facet = "font" | "alignment" | "protection" | "border" | "fill" | "numFmt";
@@ -325,5 +339,18 @@ export function checkStyle(where: string, style: unknown, field = "style"): void
   checker.border(`${field}.border`, s.border);
   checker.fill(`${field}.fill`, s.fill);
   checker.numFmt(`${field}.numFmt`, s.numFmt);
+  checker.numFmtId(`${field}.numFmtId`, s.numFmtId);
   checker.str(`${field}.styleName`, s.styleName);
+}
+
+/**
+ * Check the style of a differential format — a conditional format's, a table column's — as {@link checkStyle} checks
+ * a cell style. A differential format states its number format as a code, so it takes no `numFmtId`.
+ */
+export function checkDifferentialStyle(where: string, style: unknown, field = "style"): void {
+  checkStyle(where, style, field);
+  const numFmtId = (style as Partial<Style> | undefined)?.numFmtId;
+  if (numFmtId !== undefined) {
+    new Checker(where).fail(`${field}.numFmtId`, DIFFERENTIAL_NUM_FMT_ID_EXPECTED, numFmtId);
+  }
 }

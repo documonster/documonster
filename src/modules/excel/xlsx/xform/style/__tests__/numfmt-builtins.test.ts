@@ -4,7 +4,7 @@
  * The table holds a code only for an id every locale shows the same way. The accounting formats 41–44 are the
  * locale's, as the currencies 5–8 are: Excel writes each with a `<numFmt>` declaring its own locale's form (a Chinese
  * Excel `￥`, an English one `$`), so a code read out of a file is the code, and a bare id is kept as an id
- * (`kept-num-fmt.ts`). They once carried the Chinese codes here, so a bare id 42 read as `￥` whatever the file, and a
+ * (`num-fmt-id.ts`). They once carried the Chinese codes here, so a bare id 42 read as `￥` whatever the file, and a
  * `￥` code was written as id 42 — which an English Excel shows in dollars.
  */
 import { defaultNumFormats } from "@excel/xlsx/defaultnumformats";

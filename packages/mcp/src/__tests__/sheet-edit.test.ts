@@ -184,13 +184,15 @@ describe("sheet_edit — operations", () => {
       path: file,
       ops: [
         { op: "set_style", range: "A1:C1", bold: true, fillColor: "FFEB3B" },
-        { op: "set_style", range: "C2:C4", numFmt: "#,##0.00" }
+        { op: "set_style", range: "C2:C4", numFmt: "#,##0.00" },
+        { op: "set_style", range: "B2:B2", numFmtId: 14 }
       ]
     });
 
     const ws = Workbook.getWorksheet(await reopen(fx, file), "Data")!;
     expect(Cell.getStyle(ws, "A1").font?.bold).toBe(true);
     expect(Cell.getNumFmt(ws, "C2")).toBe("#,##0.00");
+    expect(Cell.findStyle(ws, "B2")?.numFmtId).toBe(14);
   });
 
   it("adds a sheet", async () => {

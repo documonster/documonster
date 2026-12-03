@@ -22,6 +22,7 @@
 import type { WorksheetModel } from "@excel/core/worksheet";
 import type { BorderStyle, Cfvo, Color, Fill, Font, Style } from "@excel/types";
 import { DATABAR_MAX_LENGTH, DATABAR_MIN_LENGTH } from "@excel/utils/databar-lengths";
+import { refuseDifferentialNumFmtId } from "@excel/utils/num-fmt-id";
 import { BiffId } from "@excel/xls/biff/record-ids";
 import { xlUnicodeStringNoCch } from "@excel/xls/biff/writer";
 import {
@@ -614,6 +615,7 @@ function cfPayload(rule: PreparedRule, styles: WrittenStyles): Uint8Array {
 const DXFN_HEADER_LENGTH = 6;
 
 function dxfn(style: Partial<Style> | undefined, styles: WrittenStyles): Uint8Array {
+  refuseDifferentialNumFmtId(style);
   let flags = 0x003fffff; // every field "not specified"
   const blocks: Uint8Array[] = [];
   const icv = (color: Partial<Color> | undefined): number | undefined => {

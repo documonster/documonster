@@ -821,9 +821,12 @@ describe("HTML value typing: conventions from the file", () => {
       )
     );
     expect(getValue(ws, "A1")).toEqual(new Date(Date.UTC(2026, 10, 5)));
-    expect(getStyle(ws, "A1").numFmt).toBe("mm-dd-yy");
+    // Excel's short date, 14, and with the time, 22: built-ins with no code, kept by their ids.
+    expect(getStyle(ws, "A1").numFmt).toBeUndefined();
+    expect(getStyle(ws, "A1").numFmtId).toBe(14);
     expect(getValue(ws, "A2")).toEqual(new Date(Date.UTC(2026, 10, 5, 14, 30)));
-    expect(getStyle(ws, "A2").numFmt).toBe("m/d/yy h:mm");
+    expect(getStyle(ws, "A2").numFmt).toBeUndefined();
+    expect(getStyle(ws, "A2").numFmtId).toBe(22);
     expect(getValue(ws, "A3")).toEqual(new Date(Date.UTC(2026, 10, 5)));
     expect(getValue(ws, "A4")).toEqual(new Date(Date.UTC(2026, 10, 5)));
     expect(getStyle(ws, "A4").numFmt).toBe("d-mmm-yy");

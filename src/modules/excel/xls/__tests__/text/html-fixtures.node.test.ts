@@ -62,7 +62,9 @@ describe("HTML workbook fixtures", () => {
     expect(getValue(ws, "A2")).toBe("0012345678");
     expect(getStyle(ws, "A2").numFmt).toBe("@");
     expect(getValue(ws, "B2")).toEqual(new Date(Date.UTC(2024, 0, 15)));
-    expect(getStyle(ws, "B2").numFmt).toBe("mm-dd-yy"); // `Short Date`: built-in format 14
+    // `Short Date`: built-in format 14, kept by its id, which has no code.
+    expect(getStyle(ws, "B2").numFmt).toBeUndefined();
+    expect(getStyle(ws, "B2").numFmtId).toBe(14);
     expect(getValue(ws, "C2")).toBe(-1234.5);
     expect(getStyle(ws, "C2").numFmt).toBe("#,##0.00");
     expect(getStyle(ws, "C2").font?.color?.argb).toBe("FFFF0000");

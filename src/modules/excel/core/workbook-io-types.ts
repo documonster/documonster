@@ -212,8 +212,9 @@ export interface WorkbookReadReport {
    * Settings the file states with a value outside what the setting takes, one entry each:
    * `{ sheet: "S", path: "pageSetup.orientation", value: "sideways" }` — the shape the
    * `Workbook.discardUnrecognizedValues` filter receives, and the `{ path, value }` Word reports. A number format the
-   * file names only by a built-in id that has no one format code (5–8 are currencies, 41–44 accounting formats,
-   * 27–36 East Asian dates, all shown in the reader's locale) is one too: `{ sheet: "S", path: "A4.style.numFmt", value: "7" }`.
+   * file names by a reserved built-in id no Excel defines a format for (82–163) is one too:
+   * `{ sheet: "S", path: "A4.style.numFmt", value: "100" }`. A built-in that has no one code but that Excel does show
+   * — the short date 14, the currencies 5–8 — is not: it is the style's `numFmtId`.
    *
    * Not losses, and that is why they are not in `lost`: each is kept as read — its field reads as absent — and written
    * back unchanged by an XLSX write while the field is absent; `Workbook.discardUnrecognizedValues` drops them. Both

@@ -25,7 +25,7 @@ import {
   type ArrayRange
 } from "@excel/utils/array-ranges";
 import { hasUnnamedThisRow, toFileFormula } from "@excel/utils/future-functions";
-import { keptNumFmtId } from "@excel/utils/kept-num-fmt";
+import { writtenNumFmtId } from "@excel/utils/num-fmt-id";
 import { slideFormula } from "@excel/utils/shared-formula";
 import { isStoredOrdinaryFormula } from "@excel/utils/stored-formulas";
 import { tableNameAt, type TableExtent } from "@excel/utils/table-at";
@@ -62,7 +62,7 @@ import type { SheetTable } from "@excel/xlsb/tables";
 import {
   formulaCachedResultLoss,
   hyperlinkLabelLoss,
-  keptFormatIdOf,
+  numberFormatIdOf,
   numberFormatOf,
   unsupportedKind,
   writableValue
@@ -146,7 +146,7 @@ export function sheetRowsFromModel(
         column,
         value: writableValue(cell),
         numberFormat: numberFormatOf(cell),
-        keptFormatId: keptFormatIdOf(cell),
+        numberFormatId: numberFormatIdOf(cell),
         font: cell.style?.font,
         fill: cell.style?.fill,
         border: cell.style?.border,
@@ -281,9 +281,9 @@ function expandStyledBlanks(
           column,
           value: null,
           ...(range.style?.numFmt === undefined ? {} : { numberFormat: range.style.numFmt }),
-          ...(range.style === undefined || keptNumFmtId(range.style) === undefined
+          ...(range.style === undefined || writtenNumFmtId(range.style) === undefined
             ? {}
-            : { keptFormatId: keptNumFmtId(range.style) }),
+            : { numberFormatId: writtenNumFmtId(range.style) }),
           ...(range.style?.font === undefined ? {} : { font: range.style.font }),
           ...(range.style?.fill === undefined ? {} : { fill: range.style.fill }),
           ...(range.style?.border === undefined ? {} : { border: range.style.border }),
@@ -1124,7 +1124,7 @@ export function styleFacets(style: CellLike["style"]): ReturnType<typeof styleOf
  */
 function styleOf(owner: { readonly style?: CellLike["style"] }): {
   numberFormat?: string;
-  keptFormatId?: number;
+  numberFormatId?: number;
   font?: Partial<Font>;
   fill?: Fill;
   border?: Partial<Borders>;
@@ -1137,10 +1137,10 @@ function styleOf(owner: { readonly style?: CellLike["style"] }): {
     return {};
   }
   const numberFormat = numberFormatOf({ address: "A1", style });
-  const keptFormatId = keptFormatIdOf({ address: "A1", style });
+  const numberFormatId = numberFormatIdOf({ address: "A1", style });
   return {
     ...(numberFormat === undefined ? {} : { numberFormat }),
-    ...(keptFormatId === undefined ? {} : { keptFormatId }),
+    ...(numberFormatId === undefined ? {} : { numberFormatId }),
     ...(style.font === undefined ? {} : { font: style.font }),
     ...(style.fill === undefined ? {} : { fill: style.fill }),
     ...(style.border === undefined ? {} : { border: style.border }),

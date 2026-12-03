@@ -1227,6 +1227,15 @@ for the default 1900 date system and any date after February 1900,
 its format says (`"date"`, `"time"`, `"dateTime"`, `"duration"` or `"unknown"`). A `Date` you write without a number
 format is written with a date format, so it reads back as a `Date`; set your own with `Cell.setNumFmt` as before.
 
+**The short date has no format string.** Excel formats a date it is given as built-in format 14, and shows 14 (and 22,
+the same with the time) in the reader's own short date — `9/21/26` on a US Mac, `21/09/2026` in Britain. exceljs read
+14 as `"mm-dd-yy"` and wrote `"mm-dd-yy"` as 14, so a custom `mm-dd-yy` (`09-21-26` everywhere) turned into the short
+date when saved. documonster holds 14 and 22 by their id, as the style's `numFmtId` (`Cell.findStyle(ws, a)?.numFmtId`
+is `14`, `Cell.getNumFmt` reads as absent): the id is written back, `Cell.getDisplayText` shows them in its `locale`'s
+short date, and a code you set — `"mm-dd-yy"` included — is written as that code. To ask for the reader's short date,
+set `{ numFmtId: 14 }` with `Cell.setStyle`; a `Date` written with no format is written as 14, as Excel and exceljs
+write it. The same holds for the other built-ins with no one code, such as the currencies 5–8.
+
 ---
 
 ## 19. Errors

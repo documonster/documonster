@@ -488,7 +488,7 @@ export abstract class WorkbookReaderBase<
   protected _xlsbSharedStrings?: readonly string[];
   /** Number formats by style index, from `styles.bin`. */
   protected _xlsbNumberFormats?: readonly (string | undefined)[];
-  /** Beside {@link _xlsbNumberFormats}: the built-in ids kept for want of a code, which a date may be. */
+  /** Beside {@link _xlsbNumberFormats}: the built-in ids of the formats with no code, which a date may be. */
   protected _xlsbKeptFormatIds?: readonly (number | undefined)[];
   protected _sheetByRelId?: Record<string, SheetMetadata>;
   /** The read's yield point, shared by every part so the budget counts the work of the whole read. */
@@ -1057,7 +1057,7 @@ export abstract class WorkbookReaderBase<
     await this._readXlsbRecords(entry, XLSB_PATHS.styles, record => reader.add(record));
     const table = reader.finish();
     this._xlsbNumberFormats = table.numberFormats;
-    this._xlsbKeptFormatIds = table.keptFormatIds;
+    this._xlsbKeptFormatIds = table.numberFormatIds;
   }
 
   /**
@@ -1105,7 +1105,9 @@ export abstract class WorkbookReaderBase<
     reader.xlsbContext = {
       sharedStrings: this._xlsbSharedStrings ?? [],
       ...(this._xlsbNumberFormats === undefined ? {} : { numberFormats: this._xlsbNumberFormats }),
-      ...(this._xlsbKeptFormatIds === undefined ? {} : { keptFormatIds: this._xlsbKeptFormatIds }),
+      ...(this._xlsbKeptFormatIds === undefined
+        ? {}
+        : { numberFormatIds: this._xlsbKeptFormatIds }),
       ...(this._xlsbWorkbook?.date1904 === undefined
         ? {}
         : { date1904: this._xlsbWorkbook.date1904 }),

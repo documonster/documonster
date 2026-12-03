@@ -24,7 +24,7 @@ import type {
   Protection,
   Style
 } from "@excel/types";
-import { isBuiltInNumFmtId, keepNumFmtId } from "@excel/utils/kept-num-fmt";
+import { isBuiltInNumFmtId, assignNumFmtId } from "@excel/utils/num-fmt-id";
 import { type BiffCursor, readXlUnicodeString } from "@excel/xls/biff/reader";
 import { HORIZONTAL_ALIGNMENT, READING_ORDER, VERTICAL_ALIGNMENT } from "@excel/xlsb/alignment";
 import { borderStyleName } from "@excel/xlsb/border";
@@ -525,7 +525,7 @@ export function buildStyleTable(sources: XlsStyleSources): StyleTable {
         ).font;
 
   const numberFormats: (string | undefined)[] = [];
-  const keptFormatIds: (number | undefined)[] = [];
+  const numberFormatIds: (number | undefined)[] = [];
   const fonts: (Partial<Font> | undefined)[] = [];
   const fills: (Fill | undefined)[] = [];
   const borders: (Partial<Borders> | undefined)[] = [];
@@ -541,7 +541,7 @@ export function buildStyleTable(sources: XlsStyleSources): StyleTable {
       );
     }
     numberFormats.push(format === "General" ? undefined : format);
-    keptFormatIds.push(
+    numberFormatIds.push(
       format === undefined && isBuiltInNumFmtId(xf.format) ? xf.format : undefined
     );
     const extended = applyExtensions(
@@ -567,8 +567,8 @@ export function buildStyleTable(sources: XlsStyleSources): StyleTable {
     const style: Partial<Style> = {};
     if (numberFormats[index] !== undefined) {
       style.numFmt = numberFormats[index];
-    } else if (keptFormatIds[index] !== undefined) {
-      keepNumFmtId(style, keptFormatIds[index]);
+    } else if (numberFormatIds[index] !== undefined) {
+      assignNumFmtId(style, numberFormatIds[index]);
     }
     const facets = {
       font: fonts[index],
@@ -605,7 +605,9 @@ export function buildStyleTable(sources: XlsStyleSources): StyleTable {
       name: named.name,
       ...(named.builtinId === undefined ? {} : { builtinId: named.builtinId }),
       ...(numberFormats[named.xf] === undefined ? {} : { numFmt: numberFormats[named.xf] }),
-      ...(keptFormatIds[named.xf] === undefined ? {} : { keptFormatId: keptFormatIds[named.xf] }),
+      ...(numberFormatIds[named.xf] === undefined
+        ? {}
+        : { numberFormatId: numberFormatIds[named.xf] }),
       ...(fonts[named.xf] === undefined ? {} : { font: fonts[named.xf] }),
       ...(fills[named.xf] === undefined ? {} : { fill: fills[named.xf] }),
       ...(borders[named.xf] === undefined ? {} : { border: borders[named.xf] }),
@@ -621,7 +623,7 @@ export function buildStyleTable(sources: XlsStyleSources): StyleTable {
   );
   return {
     numberFormats,
-    keptFormatIds,
+    numberFormatIds,
     normalFormat: styleXfFormat(0),
     styleNames: sources.xfs.map(xf => (xf.isStyle ? undefined : nameByXf.get(xf.parent))),
     namedFormats,

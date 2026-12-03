@@ -37,8 +37,11 @@ import { imageSchema, placeImage } from "./sheet-image.js";
 import {
   describeWindow,
   normalizeFormula,
+  MAX_NUM_FMT_ID,
+  NUM_FMT_DESCRIPTION,
   parseRange,
   requireSheet,
+  setNumberFormat,
   sheetName,
   toArgb,
   type SheetHandle
@@ -99,7 +102,8 @@ const opSchema = z.discriminatedUnion("op", [
     italic: z.boolean().optional(),
     fontColor: z.string().optional().describe('Hex RGB, e.g. "C00000".'),
     fillColor: z.string().optional().describe('Hex RGB, e.g. "FFEB3B".'),
-    numFmt: z.string().optional().describe('Number format, e.g. "#,##0.00".')
+    numFmt: z.string().optional().describe(NUM_FMT_DESCRIPTION),
+    numFmtId: z.number().int().min(1).max(MAX_NUM_FMT_ID).optional()
   }),
   z.object({
     op: z.literal("add_sheet"),
@@ -415,9 +419,7 @@ function applyOp(
               }
             );
           }
-          if (op.numFmt !== undefined) {
-            Cell.setNumFmt(ws, { row, col: column }, op.numFmt);
-          }
+          setNumberFormat(ws, { row, col: column }, op);
         }
       }
       return `restyled ${op.range}`;

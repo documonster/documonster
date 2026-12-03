@@ -24,7 +24,8 @@
  */
 
 import { expandTwoDigitYear } from "@excel/utils/cell-format-parse";
-import { builtinNumberFormat } from "@excel/xlsx/defaultnumformats";
+import type { TextFormat } from "@excel/xls/text/number-formats";
+import { SHORT_DATE_NUM_FMT_ID, SHORT_DATE_TIME_NUM_FMT_ID } from "@excel/xlsx/defaultnumformats";
 
 /** How a page writes the decimal separator and the separators that group thousands. */
 export interface DecimalConvention {
@@ -184,7 +185,8 @@ export function pageConventions(
 /** A value read from text, with the number format Excel gives a cell it reads that way. */
 export interface TypedText {
   readonly value: number | Date;
-  readonly numFmt?: string;
+  /** A code, or the short date's built-in id — see `TextFormat`. */
+  readonly numFmt?: TextFormat;
 }
 
 const CURRENCY_SYMBOLS = "$€£¥₹₩₽₺₪₫";
@@ -493,7 +495,7 @@ export function dayMonthValue(
 
 /** A date, formatted as Excel formats a date it reads from text: short date, or short date and time. */
 function dateValue(date: Date, hasTime: boolean): TypedText {
-  return { value: date, numFmt: builtinNumberFormat(hasTime ? 22 : 14)! };
+  return { value: date, numFmt: hasTime ? SHORT_DATE_TIME_NUM_FMT_ID : SHORT_DATE_NUM_FMT_ID };
 }
 
 function fourDigitYear(text: string): number {

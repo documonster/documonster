@@ -36,6 +36,7 @@ import type {
   Style
 } from "@excel/types";
 import { numFmtCode } from "@excel/utils/num-fmt-code";
+import { refuseDifferentialNumFmtId } from "@excel/utils/num-fmt-id";
 import { borderStyleName, borderStyleValue } from "@excel/xlsb/border";
 import { fillPatternName, fillPatternValue } from "@excel/xlsb/fill";
 import { SCHEME, UNDERLINE, VERTICAL_ALIGN, nameOf, underlineValue } from "@excel/xlsb/font";
@@ -227,6 +228,7 @@ export interface DxfDecoding {
  *   in the same styles part (or be built in), so the caller that owns that table decides the number.
  */
 export function encodeDxf(style: Partial<Style>, formatId: (code: string) => number): DxfEncoding {
+  refuseDifferentialNumFmtId(style);
   const props: { type: number; bytes: Uint8Array }[] = [];
   const dropped: string[] = [];
   const add = (type: number, blob: Uint8Array): void => {
@@ -270,8 +272,8 @@ export function encodeDxf(style: Partial<Style>, formatId: (code: string) => num
     dropped.push("extLst");
   }
 
-  // Anything at the top level beyond the six facets a differential format has. `numFmtId` is the XLSX
-  // writer's own bookkeeping and `styleName` names a cell style, which a differential format cannot apply.
+  // Anything at the top level beyond the six facets a differential format has. `styleName` names a cell style, which
+  // a differential format cannot apply.
   for (const key of Object.keys(style)) {
     if (!TOP_LEVEL_KEYS.includes(key) && (style as Record<string, unknown>)[key] !== undefined) {
       dropped.push(key);
@@ -299,7 +301,7 @@ export function encodeDxf(style: Partial<Style>, formatId: (code: string) => num
   };
 }
 
-const TOP_LEVEL_KEYS = ["font", "fill", "border", "alignment", "protection", "numFmt", "numFmtId"];
+const TOP_LEVEL_KEYS = ["font", "fill", "border", "alignment", "protection", "numFmt"];
 const FONT_KEYS = [
   "color",
   "name",

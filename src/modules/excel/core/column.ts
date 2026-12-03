@@ -1,7 +1,7 @@
 import type { Worksheet } from "@excel/core/worksheet";
 import type { Style, Font, Alignment, CellValue, ColBreak } from "@excel/types";
 import { colCache } from "@excel/utils/col-cache";
-import { keptNumFmtId } from "@excel/utils/kept-num-fmt";
+import { numFmtIdOf } from "@excel/utils/num-fmt-id";
 import { deepEqual } from "@utils/object";
 import type { DeepReadonly } from "@utils/types";
 
@@ -183,7 +183,7 @@ export function columnIsDefault(c: ColumnData): boolean {
     s &&
     (s.font ||
       s.numFmt ||
-      keptNumFmtId(s) !== undefined ||
+      numFmtIdOf(s) !== undefined ||
       s.alignment ||
       s.border ||
       s.fill ||

@@ -1,6 +1,6 @@
 import type { PivotChartOptions } from "@excel/chart/model/types";
 import type { CellData } from "@excel/core/cell";
-import { cellGetValue, cellNumFmt } from "@excel/core/cell";
+import { cellGetStyle, cellGetValue, cellNumFmt } from "@excel/core/cell";
 import type { ColumnData } from "@excel/core/column";
 import type {
   CacheField,
@@ -30,7 +30,9 @@ import type { WorksheetData } from "@excel/core/worksheet-core";
 import { columnValues, findCell, getSheetName } from "@excel/core/worksheet-core";
 import { ExcelPivotTableError } from "@excel/errors";
 import { colCache } from "@excel/utils/col-cache";
+import { shownCodeOfNumFmtId } from "@excel/utils/display-locale";
 import { numFmtCode } from "@excel/utils/num-fmt-code";
+import { numFmtIdOf } from "@excel/utils/num-fmt-id";
 import { isDateFmt, range } from "@utils/utils";
 
 // Re-export the pure OOXML data types/constants that were relocated to
@@ -88,9 +90,20 @@ export interface PivotTableSource {
   ref?: string;
 }
 
-/** A cell's number format as a code, whichever of its two shapes it is stored in. */
+/**
+ * A cell's number format as a code, whichever of its two shapes it is stored in — or, for a built-in named by its id
+ * (the short date 14, a currency), the code it is shown with (`num-fmt-id.ts`).
+ */
 function formatCodeOf(cell: CellData | undefined): string | undefined {
-  return numFmtCode(cell === undefined ? undefined : cellNumFmt(cell));
+  if (cell === undefined) {
+    return undefined;
+  }
+  const code = numFmtCode(cellNumFmt(cell));
+  if (code !== undefined) {
+    return code;
+  }
+  const builtInId = numFmtIdOf(cellGetStyle(cell));
+  return builtInId === undefined ? undefined : shownCodeOfNumFmtId(builtInId);
 }
 
 /** Extract the values array from a getRow result (RowData or `{ values }`). */
@@ -975,7 +988,7 @@ function makeCacheFields(
       // Anything else in the column means it is not a date field.
       return undefined;
     }
-    // `14` is `mm-dd-yy`, the built-in Excel writes here.
+    // `14` is the short date, the built-in Excel writes here.
     return sawDate ? "14" : undefined;
   };
 

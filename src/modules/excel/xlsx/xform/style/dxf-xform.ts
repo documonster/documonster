@@ -27,7 +27,8 @@ interface DxfModel {
    * {@link DxfXform.render} reduces to its code — the id is the written table's to allocate.
    */
   numFmt?: string | NumFmt;
-  numFmtId?: number;
+  /** The id this write's `<numFmts>` gives {@link DxfModel.numFmt} — the written table's, never the style's. */
+  formatId?: number;
   protection?: Partial<Protection>;
 }
 
@@ -72,9 +73,9 @@ class DxfXform extends BaseXform {
       this.map.font.render(xmlStream, model.font);
     }
     // `!== undefined`, not truthiness: `General` is built-in id 0, and a truthiness test dropped it.
-    if (model.numFmt && model.numFmtId !== undefined) {
+    if (model.numFmt && model.formatId !== undefined) {
       this.map.numFmt.render(xmlStream, {
-        id: model.numFmtId,
+        id: model.formatId,
         formatCode: numFmtCode(model.numFmt)
       });
     }

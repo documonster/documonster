@@ -64,8 +64,8 @@ import type { Font, Style } from "@excel/types";
 import { decodeRange, encodeCell } from "@excel/utils/address";
 import { type ContainerReadOptions, containerReadLimits } from "@excel/utils/container-errors";
 import { statePlainFacets } from "@excel/utils/inherited-format";
-import { keepNumFmtId, showsDate } from "@excel/utils/kept-num-fmt";
 import { formatLegacyPasswordHash } from "@excel/utils/legacy-password";
+import { assignNumFmtId, showsDate } from "@excel/utils/num-fmt-id";
 import { setAsideInvalidSheetSettings } from "@excel/utils/sheet-settings-checks";
 import { markStoredOrdinaryFormula } from "@excel/utils/stored-formulas";
 import { slideValidation, validationAnchor } from "@excel/utils/validation-anchor";
@@ -284,14 +284,15 @@ function readInto(
     xfExtensions: globals.xfExtensions
   });
   for (const named of styles.namedStyles) {
-    const { name, keptFormatId, ...facets } = named;
+    const { name, numberFormatId, ...facets } = named;
     if (isNormalCellStyleName(name) || findCellStyleEntry(workbook, name) !== undefined) {
       continue;
     }
-    addCellStyle(workbook, name, facets as never);
-    if (keptFormatId !== undefined) {
-      keepNumFmtId(findCellStyleEntry(workbook, name)!, keptFormatId);
+    const style: Partial<Style> = { ...(facets as Partial<Style>) };
+    if (numberFormatId !== undefined) {
+      assignNumFmtId(style, numberFormatId);
     }
+    addCellStyle(workbook, name, style as never);
   }
   // Reported, but not dropped: the format id is kept and written back.
   for (const entry of styles.danglingFormats) {
@@ -598,13 +599,9 @@ class SheetApplier {
       if (row.xf === undefined) {
         continue;
       }
-      const style = formats.styleAt(row.xf);
-      if (style !== undefined) {
+      const style = formats.styleWithNumberFormatId(row.xf);
+      if (Object.keys(style).length > 0) {
         setRowStyle(worksheet, row.row + 1, style);
-      }
-      const keptId = formats.keptIdAt(row.xf);
-      if (keptId !== undefined) {
-        keepOwnNumFmtId(worksheetRow(worksheet, row.row + 1).style, keptId);
       }
     }
   }
@@ -617,13 +614,9 @@ function applyColumn(
 ): void {
   for (let index = column.first + 1; index <= column.last + 1; index++) {
     setColumnWidth(worksheet, index, column.width);
-    const style = formats.styleAt(column.xf);
-    if (style !== undefined) {
+    const style = formats.styleWithNumberFormatId(column.xf);
+    if (Object.keys(style).length > 0) {
       setColumnStyle(worksheet, index, style);
-    }
-    const keptId = formats.keptIdAt(column.xf);
-    if (keptId !== undefined) {
-      keepOwnNumFmtId(worksheetColumn(worksheet, index).style, keptId);
     }
     const target = worksheetColumn(worksheet, index) as unknown as Record<string, unknown>;
     if (!column.customWidth) {
@@ -681,7 +674,7 @@ function applySheet(
         lastRow: range.lastRow,
         firstColumn: range.firstColumn,
         lastColumn: range.lastColumn,
-        style: formats.styleWithKeptFormat(range.styleIndex)
+        style: formats.styleWithNumberFormatId(range.styleIndex)
       }))
     );
   }
@@ -929,22 +922,22 @@ class XlsFormats {
   constructor(private readonly styles: StyleTable) {}
 
   /** The kept built-in number-format id of a format, when it has no code. */
-  keptIdAt(xf: number): number | undefined {
-    return xf === DEFAULT_CELL_XF ? undefined : this.styles.keptFormatIds[xf];
+  numberFormatIdAt(xf: number): number | undefined {
+    return xf === DEFAULT_CELL_XF ? undefined : this.styles.numberFormatIds[xf];
   }
 
   showsDate(xf: number): boolean {
-    return showsDate(this.styles.numberFormats[xf], this.styles.keptFormatIds[xf]);
+    return showsDate(this.styles.numberFormats[xf], this.styles.numberFormatIds[xf]);
   }
 
   /** The default cell format as what it sets beyond a cell with no format. */
   defaultFormat(): Partial<Style> | undefined {
     if (this.defaultCache === undefined) {
       const own = this.facets(DEFAULT_CELL_XF);
-      const kept = this.styles.keptFormatIds[DEFAULT_CELL_XF];
+      const kept = this.styles.numberFormatIds[DEFAULT_CELL_XF];
       const value = kept === undefined ? own : { ...own };
       if (kept !== undefined && value !== undefined) {
-        keepNumFmtId(value, kept);
+        assignNumFmtId(value, kept);
       }
       this.defaultCache = { value };
     }
@@ -969,19 +962,19 @@ class XlsFormats {
           fill: { type: "pattern", pattern: "none" },
           border: {}
         },
-        this.styles.keptFormatIds[xf]
+        this.styles.numberFormatIds[xf]
       );
       this.cache.set(xf, Object.keys(style).length === 0 ? undefined : style);
     }
     return this.cache.get(xf);
   }
 
-  /** A styled blank range's style: {@link styleAt}, with the kept number-format id beside it. */
-  styleWithKeptFormat(xf: number): Partial<Style> {
+  /** {@link styleAt}, with the built-in number-format id beside it: a row's, a column's or a styled blank range's. */
+  styleWithNumberFormatId(xf: number): Partial<Style> {
     const style: Partial<Style> = { ...this.styleAt(xf) };
-    const keptId = this.keptIdAt(xf);
-    if (keptId !== undefined) {
-      keepNumFmtId(style, keptId);
+    const builtInId = this.numberFormatIdAt(xf);
+    if (builtInId !== undefined) {
+      assignNumFmtId(style, builtInId);
     }
     return style;
   }
@@ -998,16 +991,16 @@ class XlsFormats {
     }
   }
 
-  /** {@link styleAt} with the kept number-format id a format without a code carries; one object per format. */
+  /** {@link styleAt} with the built-in number-format id a format without a code carries; one object per format. */
   private cellStyleAt(xf: number): Partial<Style> | undefined {
     if (!this.cellCache.has(xf)) {
       const style = this.styleAt(xf);
-      const keptId = this.keptIdAt(xf);
-      if (keptId === undefined || this.styles.numberFormats[xf] !== undefined) {
+      const builtInId = this.numberFormatIdAt(xf);
+      if (builtInId === undefined || this.styles.numberFormats[xf] !== undefined) {
         this.cellCache.set(xf, style);
       } else {
         const kept: Partial<Style> = { ...style };
-        keepNumFmtId(kept, keptId);
+        assignNumFmtId(kept, builtInId);
         this.cellCache.set(xf, kept);
       }
     }
@@ -1098,12 +1091,6 @@ function sheetProtection(
     model.selectUnlockedCells = false;
   }
   return model;
-}
-
-/** Make the kept `id` a row's or column's number format, in place of any code it had. */
-function keepOwnNumFmtId(style: Partial<Style>, id: number): void {
-  delete style.numFmt;
-  keepNumFmtId(style, id);
 }
 
 /** A sheet's column widths and row heights in pixels, as its records state them, for measuring a note's box. */

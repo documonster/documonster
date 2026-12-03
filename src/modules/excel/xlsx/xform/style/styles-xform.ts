@@ -3,13 +3,15 @@ import type { NamedStyleEntry } from "@excel/core/workbook-core";
 import { ExcelUnsupportedFeatureError } from "@excel/errors";
 import type { Alignment, Borders, Fill, Font, Protection, Style } from "@excel/types";
 import { statePlainFacets, withInheritedFacets } from "@excel/utils/inherited-format";
+import { numFmtCode } from "@excel/utils/num-fmt-code";
 import {
   FIRST_CUSTOM_NUM_FMT_ID,
   isBuiltInNumFmtId,
-  keepNumFmtId,
-  keptNumFmtId
-} from "@excel/utils/kept-num-fmt";
-import { numFmtCode } from "@excel/utils/num-fmt-code";
+  assignNumFmtId,
+  refuseDifferentialNumFmtId,
+  writtenNumFmtId
+} from "@excel/utils/num-fmt-id";
+import { SHORT_DATE_NUM_FMT_ID } from "@excel/xlsx/defaultnumformats";
 import { BaseXform } from "@excel/xlsx/xform/base-xform";
 import type { WriterNamespaces } from "@excel/xlsx/xform/fragment-namespaces";
 import { ListXform } from "@excel/xlsx/xform/list-xform";
@@ -87,8 +89,8 @@ interface StyleRef extends XfFlags {
  */
 type StyleModelEntry = Partial<Style> & XfFlags;
 
-/** A differential-formatting style: a cell style plus a registered numFmtId. */
-type DxfStyle = Partial<Style> & { numFmtId?: number };
+/** A differential-formatting style: a cell style plus the id this write registered its `numFmt` under. */
+type DxfStyle = Partial<Style> & { formatId?: number };
 
 interface StyleIndex {
   style?: { [key: string]: number };
@@ -135,13 +137,8 @@ function packXfFlags(model: Partial<Style>): number {
  * makes that a compile error rather than a silent wrong styleId.
  */
 type KeyedStyleFacet =
-  | "numFmt"
-  | "font"
-  | "border"
-  | "fill"
-  | "alignment"
-  | "protection"
-  | "styleName";
+  // `numFmtId` is keyed with `numFmt`, as the built-in id `writtenNumFmtId` answers for.
+  "numFmt" | "numFmtId" | "font" | "border" | "fill" | "alignment" | "protection" | "styleName";
 
 /**
  * Fails to compile — naming the offenders — when a `Style` facet is not keyed.
@@ -207,7 +204,7 @@ function withoutDefaultAlignment(
  * styleId, so the second can be answered from a memo instead of re-registering.
  *
  * `type` is part of the key because it selects the default number format when the
- * model carries none (`Date` → `mm-dd-yy`) and adds the checkbox extLst.
+ * model carries none (`Date` → the short date, 14) and adds the checkbox extLst.
  *
  * Returns `undefined` when the model cannot be keyed *soundly*, in which case the
  * caller registers it the long way and caches nothing. The invariant that matters
@@ -238,9 +235,15 @@ function styleModelKey(model: Partial<Style>, type: number): string | undefined 
   // Truthiness, not `!== undefined`, to mirror `addStyleModel`'s own
   // `if (model.numFmt)`: a falsy numFmt (a JS caller's `null`, an empty string)
   // means the cell type picks the format, and must not be dereferenced. A kept
-  // built-in id stands in for the code, marked so that it cannot equal one.
-  const keptId = numFmt ? undefined : keptNumFmtId(model);
-  const code = numFmt ? numFmtCode(numFmt) : keptId === undefined ? undefined : `\u0001${keptId}`;
+  // built-in id stands in for the code, marked so that it cannot equal one. Checked here, before the memo can answer,
+  // so a hit never spares a style the refusal its registration would raise.
+  const writtenId = writtenNumFmtId(model);
+  const builtInId = numFmt ? undefined : writtenId;
+  const code = numFmt
+    ? numFmtCode(numFmt)
+    : builtInId === undefined
+      ? undefined
+      : `\u0001${builtInId}`;
   const flags = packXfFlags(model);
   // Fast path for a style that is a number format and nothing else — the shape
   // `Column.setNumFmt`/`Cell.setNumFmt` produce, and the one case where the array
@@ -594,10 +597,11 @@ class StylesXform extends BaseXform {
    */
   private _buildStyleRef(model: Partial<Style>): StyleRef {
     const ref: StyleRef = {};
+    const builtInId = writtenNumFmtId(model);
     if (model.numFmt) {
       ref.numFmtId = this._addNumFmtStr(numFmtCode(model.numFmt));
-    } else if (keptNumFmtId(model) !== undefined) {
-      ref.numFmtId = keptNumFmtId(model);
+    } else if (builtInId !== undefined) {
+      ref.numFmtId = builtInId;
     }
     if (model.font) {
       ref.fontId = this._addFont(model.font);
@@ -857,18 +861,16 @@ class StylesXform extends BaseXform {
 
     const style: StyleRef = {};
 
+    // A built-in format named by its id is written by it — see `num-fmt-id.ts`.
+    const builtInId = writtenNumFmtId(model);
     if (model.numFmt) {
       style.numFmtId = this._addNumFmtStr(numFmtCode(model.numFmt));
-    } else {
-      // A built-in format the read could name only by its id is written back by it — see `kept-num-fmt.ts`.
-      const keptId = keptNumFmtId(model);
-      if (keptId !== undefined) {
-        style.numFmtId = keptId;
-      } else if (type === Enums.ValueType.Number) {
-        style.numFmtId = this._addNumFmtStr("General");
-      } else if (type === Enums.ValueType.Date) {
-        style.numFmtId = this._addNumFmtStr("mm-dd-yy");
-      }
+    } else if (builtInId !== undefined) {
+      style.numFmtId = builtInId;
+    } else if (type === Enums.ValueType.Number) {
+      style.numFmtId = this._addNumFmtStr("General");
+    } else if (type === Enums.ValueType.Date) {
+      style.numFmtId = SHORT_DATE_NUM_FMT_ID;
     }
 
     if (model.font) {
@@ -1023,7 +1025,7 @@ class StylesXform extends BaseXform {
 
   /**
    * Give `holder` the number format `id` names: its code — the part's own, else the built-in one — or, for a built-in
-   * with no code, the id itself, kept (`kept-num-fmt.ts`). A custom id the part does not define names nothing, and
+   * with no code, the id itself, kept (`num-fmt-id.ts`). A custom id the part does not define names nothing, and
    * sets nothing; {@link listDanglingNumFmts} reports it.
    */
   private setNumFmtById(holder: Partial<Style>, id: number): void {
@@ -1033,7 +1035,7 @@ class StylesXform extends BaseXform {
     if (code) {
       holder.numFmt = code;
     } else if (isBuiltInNumFmtId(id)) {
-      keepNumFmtId(holder, id);
+      assignNumFmtId(holder, id);
     }
   }
 
@@ -1237,7 +1239,8 @@ class StylesXform extends BaseXform {
   }
 
   private appendDxf(style: DxfStyle): number {
-    // **The written entry is a copy; the caller's style is never touched.** `numFmtId` is an allocation of
+    refuseDifferentialNumFmtId(style);
+    // **The written entry is a copy; the caller's style is never touched.** `formatId` is an allocation of
     // *this* write — it depends on which other formats the workbook registered first — so it belongs to the
     // table being written, not to the style. It used to be stamped onto the style itself, and a style object
     // is routinely shared: two workbooks written concurrently with one constant `{ numFmt: "0.0%" }` each
@@ -1246,7 +1249,7 @@ class StylesXform extends BaseXform {
     const entry: DxfStyle = style.numFmt
       ? {
           ...style,
-          numFmtId: this._addNumFmtStr(numFmtCode(style.numFmt))
+          formatId: this._addNumFmtStr(numFmtCode(style.numFmt))
         }
       : style;
 
@@ -1465,7 +1468,7 @@ class StylesXformMock extends StylesXform {
   get dateStyleId(): number {
     if (!this._dateStyleId) {
       const dateStyle = {
-        numFmtId: NumFmtXform.getDefaultFmtId("mm-dd-yy")
+        numFmtId: SHORT_DATE_NUM_FMT_ID
       };
       this._dateStyleId = this.model.styles!.length;
       this.model.styles!.push(dateStyle);

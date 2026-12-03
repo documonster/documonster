@@ -3,22 +3,29 @@
  *
  * Both name formats the way Excel 97–2003's "Format" function did — `"Short Date"`, `"Fixed"`, `"Percent"` — as
  * SpreadsheetML's `NumberFormat/@ss:Format` and HTML's `mso-number-format` do, and both otherwise carry an ordinary
- * format code. {@link resolveNamedFormat} turns a name into the code Excel gives it in the en-US locale, which is the
- * locale those names are defined against.
+ * format code. {@link resolveNamedFormat} turns a name into the format Excel gives it in the en-US locale, which is the
+ * locale those names are defined against — a code, or the id of a built-in that has none ({@link TextFormat}).
  */
 
 import { expandTwoDigitYear } from "@excel/utils/cell-format-parse";
-import { builtinNumberFormat } from "@excel/xlsx/defaultnumformats";
+import { shownCodeOfNumFmtId } from "@excel/utils/display-locale";
+import { SHORT_DATE_NUM_FMT_ID, SHORT_DATE_TIME_NUM_FMT_ID } from "@excel/xlsx/defaultnumformats";
 import { isDateFmt, numberFormatFacets, parseNumberFormat } from "@utils/number-format";
 
-const NAMED_FORMATS: ReadonlyMap<string, string> = new Map([
+/**
+ * A number format as the text readers carry it: a code, or the id of a built-in format with none — the short date
+ * (14) and the short date with the time (22), which `"Short Date"` and `"General Date"` name. A cell given an id keeps
+ * it, as an XLSX read does (`Style.numFmtId`); its text is read in the form the id takes in en-US ({@link formatCode}).
+ */
+export type TextFormat = string | number;
+
+const NAMED_FORMATS: ReadonlyMap<string, TextFormat> = new Map<string, TextFormat>([
   ["general", "General"],
   ["general number", "General"],
-  // The two that are built-in formats (22 and 14) take the code this library gives those, as an XLSX read does.
-  ["general date", builtinNumberFormat(22)!],
+  ["general date", SHORT_DATE_TIME_NUM_FMT_ID],
   ["long date", "dddd, mmmm d, yyyy"],
   ["medium date", "d-mmm-yy"],
-  ["short date", builtinNumberFormat(14)!],
+  ["short date", SHORT_DATE_NUM_FMT_ID],
   ["long time", "h:mm:ss AM/PM"],
   ["medium time", "h:mm AM/PM"],
   ["short time", "h:mm"],
@@ -33,26 +40,31 @@ const NAMED_FORMATS: ReadonlyMap<string, string> = new Map([
   ["on/off", '"On";"On";"Off"']
 ]);
 
-/** The format code for a format named or written in a text workbook; `undefined` for General. */
-export function resolveNamedFormat(format: string): string | undefined {
+/** The format for a format named or written in a text workbook; `undefined` for General. */
+export function resolveNamedFormat(format: string): TextFormat | undefined {
   const named = NAMED_FORMATS.get(format.trim().toLowerCase());
-  const code = named ?? format;
-  return code === "" || code === "General" ? undefined : code;
+  const resolved = named ?? format;
+  return resolved === "" || resolved === "General" ? undefined : resolved;
 }
 
-/** Whether a format code is a text format (`@`, or a first section that shows the cell's text). */
-export function isTextFormat(code: string | undefined): boolean {
-  return code !== undefined && numberFormatFacets(code).text;
+/** The code a format is read in: its own, or for a built-in id the form the id takes in en-US. */
+export function formatCode(format: TextFormat): string {
+  return typeof format === "number" ? shownCodeOfNumFmtId(format, "en-US")! : format;
 }
 
-/** Whether a format code shows a date or a time. */
-export function isDateTimeFormat(code: string | undefined): boolean {
-  return code !== undefined && isDateFmt(code);
+/** Whether a format is a text format (`@`, or a first section that shows the cell's text). */
+export function isTextFormat(format: TextFormat | undefined): boolean {
+  return format !== undefined && numberFormatFacets(formatCode(format)).text;
 }
 
-/** Whether a format code shows a calendar date (a year, a month or a day), not only a time of day. */
-export function hasDatePart(code: string): boolean {
-  return numberFormatFacets(code).date;
+/** Whether a format shows a date or a time. */
+export function isDateTimeFormat(format: TextFormat | undefined): boolean {
+  return format !== undefined && isDateFmt(formatCode(format));
+}
+
+/** Whether a format shows a calendar date (a year, a month or a day), not only a time of day. */
+export function hasDatePart(format: TextFormat): boolean {
+  return numberFormatFacets(formatCode(format)).date;
 }
 
 /**
@@ -60,7 +72,7 @@ export function hasDatePart(code: string): boolean {
  * 3 April). ISO `yyyy-mm-dd` with an optional `Thh:mm[:ss]` is read whatever the format. A two-digit year is
  * 1930–2029, as Excel reads one. A time with no date is returned as the fraction of a day.
  */
-export function parseFormattedDate(text: string, code: string): Date | number | undefined {
+export function parseFormattedDate(text: string, format: TextFormat): Date | number | undefined {
   const trimmed = text.trim();
   const iso = /^(\d{4})-(\d{1,2})-(\d{1,2})(?:[T ](.+))?$/.exec(trimmed);
   if (iso) {
@@ -74,7 +86,7 @@ export function parseFormattedDate(text: string, code: string): Date | number | 
       return undefined;
     }
     const [a, b, c] = [+parts[1]!, +parts[2]!, parts[3]!];
-    const order = dateOrder(code);
+    const order = dateOrder(formatCode(format));
     let year: number;
     let month: number;
     let day: number;

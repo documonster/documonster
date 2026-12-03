@@ -26,8 +26,9 @@ describe("the XML Spreadsheet 2003 Microsoft Excel saved", () => {
     }
     expect(Cell.getValue(ws, "B2")).toMatchObject({ formula: "B1*2", result: 84 });
     expect(Cell.getValue(ws, "E2")).toMatchObject({ formula: "Other!A1+1", result: 2 });
-    // `Short Date` is built-in format 14, read as the XLSX reader reads that.
-    expect(Cell.getStyle(ws, "F1").numFmt).toBe("mm-dd-yy");
+    // `Short Date` is built-in format 14, read as the XLSX reader reads that: kept by its id, which has no code.
+    expect(Cell.getStyle(ws, "F1").numFmt).toBeUndefined();
+    expect(Cell.getStyle(ws, "F1").numFmtId).toBe(14);
     expect(Cell.getFont(ws, "A12")).toMatchObject({ bold: true, italic: true, underline: true });
     expect(Cell.getAlignment(ws, "B12")).toEqual({
       horizontal: "left",
