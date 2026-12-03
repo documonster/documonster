@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.30.0](https://github.com/documonster/documonster/compare/v0.29.2...v0.30.0) (2026-12-03)
+
+
+### ⚠ BREAKING CHANGES
+
+* **excel:** built-in formats 14 and 22 read as `numFmtId` with `numFmt` absent, instead of `"mm-dd-yy"` / `"m/d/yy h:mm"`, and display in the locale's short date (`9/21/26` in en-US). Setting `"mm-dd-yy"` or `"m/d/yy h:mm"` writes a custom format instead of 14 / 22. Built-in ids with no code (5–8, 14, 22, 23–36, 41–44, 50–81) are no longer reported in `unrecognizedValues` nor dropped by `discardUnrecognizedValues`; read them from `Style.numFmtId`. A differential format's style refuses `numFmtId`.
+
+### Features
+
+* **excel:** Hold code-less built-in number formats as Style.numFmtId — closes [#278](https://github.com/documonster/documonster/issues/278) ([191d3bc](https://github.com/documonster/documonster/commit/191d3bc76a9e3c74a51ba3b52ef8fa1fbc86efe6))
+
 ## [0.29.2](https://github.com/documonster/documonster/compare/v0.29.1...v0.29.2) (2026-12-02)
 
 
