@@ -293,6 +293,20 @@ them:
 Column.setStyle(worksheet, "revenue", { numFmt: "$#,##0.00", alignment: { horizontal: "right" } });
 ```
 
+A colour reads back as the file stores it: an RGB (`{ argb }`), a palette index (`{ indexed }`) or a theme
+slot with a tint (`{ theme, tint }`). `Workbook.resolveColor` gives the `RRGGBB` Excel shows for any of
+them, from the workbook's own theme and palette, with the tint applied as Excel applies it (checked
+against Excel for Mac on every theme slot, at thousands of tints across `-1..1`):
+
+```typescript
+import { Cell, Workbook } from "documonster/excel";
+
+const fill = Cell.getFill(worksheet, "A1");
+if (fill?.type === "pattern") {
+  Workbook.resolveColor(workbook, fill.fgColor); // "8ED973" for { theme: 9, tint: 0.4 } in the 2023 Office theme
+}
+```
+
 ### Number Formats
 
 ```typescript
@@ -1772,6 +1786,10 @@ exists to prevent, found in this library's own output.
 settings, a VBA project. Losing the theme is not cosmetic: a `{ theme: 1 }` colour resolves through
 it.
 
+**The workbook's palette** (`COLORPALETTE`: 64 `BrtIndexedColor` and up to ten `BrtMRUColor`), as
+Excel's own `.xlsb` save writes it. A palette replaces what every `{ indexed }` colour shows, so
+without it a cell in a custom palette entry changed colour on the next save.
+
 **Fonts** — name, size, bold, italic, underline, strikethrough, colour, family, charset and theme
 scheme — and **pattern fills**, including solid fills with a real colour. A `BrtFont` has no
 optional fields, so a cell that asks only for bold reads back as Calibri 11 bold; that is what
@@ -2867,6 +2885,24 @@ error in both readers. Four differences come from reading forward:
   worksheet kept and read after the loop has moved past it throws rather than returning nothing.
 - **A shared-formula cell that precedes its group's master is an error.** Its formula is only known once the master
   is read, and by then the cell has been emitted. `Workbook.read` handles such a file.
+
+With `styles: "cache"` each cell carries its format, and the reader reads the styles and the workbook's theme
+before it hands out a worksheet — Excel writes both after the sheets. A cell's colours then resolve as they do
+in a loaded workbook:
+
+```typescript
+import { Stream, Workbook } from "documonster/excel";
+
+const reader = new Stream.WorkbookReader("colours.xlsx", { styles: "cache" });
+for await (const worksheet of reader) {
+  for await (const row of worksheet) {
+    const { fill } = Stream.getCellView(Stream.getRowCell(row, 1));
+    if (fill?.type === "pattern") {
+      console.log(Workbook.resolveColor(reader, fill.fgColor)); // "RRGGBB", as Excel shows it
+    }
+  }
+}
+```
 
 ```typescript
 import { Stream } from "documonster/excel";

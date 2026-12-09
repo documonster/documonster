@@ -173,6 +173,7 @@ export function loadWorkbookModel(
   wb._cellStyles = value.cellStyles ? namedStyleMap(value.cellStyles) : undefined;
   wb._dxfs = value.dxfs;
   wb._tableStylesXml = value.tableStylesXml;
+  wb._colors = value.colors;
   // Restore chart entries
   wb._chartEntries = value.chartEntries || {};
   wb._chartRels = value.chartRels || {};

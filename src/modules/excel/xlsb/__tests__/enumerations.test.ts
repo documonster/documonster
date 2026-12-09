@@ -1,3 +1,4 @@
+import { DEFAULT_COLOR_RESOLVER } from "@excel/utils/workbook-colors";
 /**
  * The published enumerations, transcribed from `[MS-XLSB]` and compared against what this module writes.
  *
@@ -11,7 +12,6 @@
  * as inferred from Excel's output when all three are published. This file is what stops that from being
  * re-derived a third time.
  */
-
 import { encodeAlignmentAndProtection } from "@excel/xlsb/alignment";
 import { encodeBorder } from "@excel/xlsb/border";
 import { encodeFill } from "@excel/xlsb/fill";
@@ -77,7 +77,7 @@ describe("FillPattern — MS-XLSB 2.5.51", () => {
   it("writes each pattern at the value the specification gives it", () => {
     // `fls` is the first field of `BrtFill`, so the encoded pattern is readable directly.
     FILL_PATTERN.forEach((pattern, value) => {
-      const bytes = encodeFill({ type: "pattern", pattern } as never);
+      const bytes = encodeFill({ type: "pattern", pattern } as never, DEFAULT_COLOR_RESOLVER);
       expect(new DataView(bytes.buffer, bytes.byteOffset).getUint32(0, true)).toBe(value);
     });
   });
@@ -96,7 +96,7 @@ describe("BorderStyle — MS-XLSB 2.5.8", () => {
       if (style === undefined) {
         return;
       }
-      const bytes = encodeBorder({ top: { style } } as never);
+      const bytes = encodeBorder({ top: { style } } as never, DEFAULT_COLOR_RESOLVER);
       // A `BrtBorder` is a flag byte then five `Blxf`, each a style byte, a reserved byte and a colour. The
       // top edge is the first.
       expect(bytes[1]).toBe(value);
@@ -107,7 +107,7 @@ describe("BorderStyle — MS-XLSB 2.5.8", () => {
     // `dg` of 0 is the record's own "no line". The colour beside it is not all zeros: Excel sets `fValidRGB`
     // and leaves index and channels clear — verified in three corpus workbooks and eight files Excel wrote.
     // It is also not the automatic palette index `encodeColor(undefined)` produces, which is a font's answer.
-    const bytes = encodeBorder({ top: undefined } as never);
+    const bytes = encodeBorder({ top: undefined } as never, DEFAULT_COLOR_RESOLVER);
     expect([...bytes.subarray(1, 11)]).toEqual([0, 0, 0x01, 0, 0, 0, 0, 0, 0, 0]);
   });
 });

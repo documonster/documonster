@@ -1,3 +1,4 @@
+import { DEFAULT_COLOR_RESOLVER } from "@excel/utils/workbook-colors";
 import { encodeColor, readColor } from "@excel/xlsb/color";
 import { BinaryReader } from "@utils/binary";
 import { describe, expect, it } from "vitest";
@@ -25,7 +26,7 @@ function tintOf(bytes: Uint8Array): number | undefined {
 
 describe("BrtColor tint scale", () => {
   it("round-trips Excel's darker-50% tint to the exact raw value", async () => {
-    const bytes = encodeColor({ theme: 9, tint: DARKER_50 });
+    const bytes = encodeColor({ theme: 9, tint: DARKER_50 }, DEFAULT_COLOR_RESOLVER);
     // Offset 2 is `nTintAndShade`, signed.
     expect(new DataView(bytes.buffer, bytes.byteOffset, bytes.length).getInt16(2, true)).toBe(
       -16383
@@ -33,7 +34,7 @@ describe("BrtColor tint scale", () => {
   });
 
   it("round-trips Excel's lighter-40% tint to the exact raw value", async () => {
-    const bytes = encodeColor({ theme: 3, tint: LIGHTER_40 });
+    const bytes = encodeColor({ theme: 3, tint: LIGHTER_40 }, DEFAULT_COLOR_RESOLVER);
     expect(new DataView(bytes.buffer, bytes.byteOffset, bytes.length).getInt16(2, true)).toBe(
       13106
     );
@@ -53,7 +54,7 @@ describe("BrtColor tint scale", () => {
   it("does not use 32768", async () => {
     // The competing reading, and the one that would be invisible without a real tint to check against: it differs from
     // the correct value only in the fifth decimal place.
-    const bytes = encodeColor({ theme: 9, tint: DARKER_50 });
+    const bytes = encodeColor({ theme: 9, tint: DARKER_50 }, DEFAULT_COLOR_RESOLVER);
     const raw = new DataView(bytes.buffer, bytes.byteOffset, bytes.length).getInt16(2, true);
     expect(raw / 32768).not.toBeCloseTo(DARKER_50, 6);
     expect(raw / 32767).toBeCloseTo(DARKER_50, 15);
@@ -62,7 +63,7 @@ describe("BrtColor tint scale", () => {
   it("clamps rather than overflowing the field", async () => {
     // A caller can hand in any number; the field is 16 bits and a wrap would flip the shade to its opposite.
     for (const tint of [1, -1, 2, -2]) {
-      const bytes = encodeColor({ theme: 1, tint });
+      const bytes = encodeColor({ theme: 1, tint }, DEFAULT_COLOR_RESOLVER);
       const raw = new DataView(bytes.buffer, bytes.byteOffset, bytes.length).getInt16(2, true);
       expect(Math.abs(raw)).toBeLessThanOrEqual(32767);
       expect(Math.sign(raw)).toBe(Math.sign(tint));

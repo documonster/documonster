@@ -11,12 +11,14 @@
 
 import { toSvg } from "@draw/svg";
 import type { DrawList, DrawNode } from "@draw/types";
+import type { Color } from "@excel/types";
 import { opaqueArgb } from "@excel/utils/argb";
+import type { ColorResolver } from "@excel/utils/workbook-colors";
+import { DEFAULT_COLOR_RESOLVER } from "@excel/utils/workbook-colors";
 import { parseXsdBoolean } from "@excel/xlsx/xform/xsd-values";
 import { quoteSheetName } from "@utils/sheet-name";
 import { parseCssColor } from "@utils/svg-lex";
 import type { Rgba01 } from "@utils/svg-lex";
-import { CHART_THEME_PALETTE } from "@utils/theme-colors";
 import { xmlEncode } from "@xml/encode";
 
 /**
@@ -95,12 +97,14 @@ export interface SparklineItem {
  * Sparkline color — theme reference or sRGB.
  */
 export interface SparklineColor {
-  /** Theme index (0-11) */
+  /** Theme index (0-11), numbered as a cell colour's is: `lt1`, `dk1`, `lt2`, `dk2`, then the accents */
   theme?: number;
   /** sRGB hex */
   rgb?: string;
   /** Tint (-1 to 1) */
   tint?: number;
+  /** Index into the workbook's palette, as a cell colour's `indexed` */
+  indexed?: number;
   /** Auto color */
   auto?: boolean;
 }
@@ -443,6 +447,9 @@ function sparklineColorAttrs(c: SparklineColor): string {
   if (c.tint !== undefined) {
     parts.push(`tint="${c.tint}"`);
   }
+  if (c.indexed !== undefined) {
+    parts.push(`indexed="${c.indexed}"`);
+  }
   if (c.auto) {
     parts.push('auto="1"');
   }
@@ -610,6 +617,9 @@ function parseColorAttrs(attrXml: string): SparklineColor {
       case "tint":
         c.tint = parseFloat(val);
         break;
+      case "indexed":
+        c.indexed = parseInt(val, 10);
+        break;
       case "auto":
         c.auto = parseXsdBoolean(val) ?? false;
         break;
@@ -675,6 +685,11 @@ export interface SparklineGeometryOptions {
    */
   groupMin?: number;
   groupMax?: number;
+  /**
+   * What a stated colour shows: the sheet's workbook resolver (`workbookColorResolver`), so a theme or palette colour
+   * is the one Excel shows for that workbook. Without it, the default Office theme and palette.
+   */
+  resolveColor?: ColorResolver;
 }
 
 /**
@@ -692,14 +707,21 @@ export function computeSparklineGeometry(
   const out: SparklinePrimitive[] = [];
   const { width, height, padding } = options;
 
-  const lineColor = resolveSparklineColor(group.colorSeries) ?? "#376091";
-  const negativeColor = resolveSparklineColor(group.colorNegative) ?? "#D00000";
-  const axisColor = resolveSparklineColor(group.colorAxis) ?? "#000000";
-  const markerColor = resolveSparklineColor(group.colorMarkers) ?? lineColor;
-  const highColor = resolveSparklineColor(group.colorHigh) ?? markerColor;
-  const lowColor = resolveSparklineColor(group.colorLow) ?? markerColor;
-  const firstColor = resolveSparklineColor(group.colorFirst) ?? markerColor;
-  const lastColor = resolveSparklineColor(group.colorLast) ?? markerColor;
+  // An unstated colour is drawn as the writers write it (`DEFAULT_SPARKLINE_COLORS`), so the preview shows what Excel
+  // shows of the file this library writes.
+  const resolve = options.resolveColor ?? DEFAULT_COLOR_RESOLVER;
+  const colorOf = (field: keyof typeof DEFAULT_SPARKLINE_COLORS): string => {
+    const stated = group[field];
+    return `#${(stated && resolve(sparklineCellColor(stated))) ?? resolve(sparklineCellColor(DEFAULT_SPARKLINE_COLORS[field]))}`;
+  };
+  const lineColor = colorOf("colorSeries");
+  const negativeColor = colorOf("colorNegative");
+  const axisColor = colorOf("colorAxis");
+  const highColor = colorOf("colorHigh");
+  const lowColor = colorOf("colorLow");
+  const firstColor = colorOf("colorFirst");
+  const lastColor = colorOf("colorLast");
+  const markerColor = colorOf("colorMarkers");
 
   const data = values;
   if (data.length === 0) {
@@ -1127,23 +1149,18 @@ function maxOrNaN(rows: number[][]): number {
   return Number.isFinite(r) ? r : NaN;
 }
 
-function resolveSparklineColor(color: SparklineColor | undefined): string | undefined {
-  if (!color) {
-    return undefined;
+/**
+ * A sparkline colour in a cell colour's shape: the two are one `CT_Color` in the file, spelt `rgb` here and `argb`
+ * there. An automatic colour is the empty one, as a cell's is.
+ */
+export function sparklineCellColor(color: SparklineColor): Partial<Color> {
+  if (color.auto) {
+    return {};
   }
-  if (color.rgb) {
-    // Excel sparkline RGB hex is ARGB (8 chars) or RGB (6 chars); we
-    // normalise to a 6-char hex for SVG consumption, discarding alpha.
-    const hex = color.rgb.length === 8 ? color.rgb.slice(2) : color.rgb;
-    return `#${hex}`;
-  }
-  // Theme colours require the workbook theme to resolve precisely; for
-  // preview purposes fall back to a stable palette that roughly tracks
-  // Office defaults. Callers who need pixel-perfect theme resolution
-  // can supply a structured `rgb` instead.
-  if (color.theme !== undefined) {
-    const hex = CHART_THEME_PALETTE[color.theme];
-    return hex ? `#${hex}` : "#000000";
-  }
-  return undefined;
+  return {
+    ...(color.rgb === undefined ? {} : { argb: color.rgb }),
+    ...(color.theme === undefined ? {} : { theme: color.theme }),
+    ...(color.tint === undefined ? {} : { tint: color.tint }),
+    ...(color.indexed === undefined ? {} : { indexed: color.indexed })
+  };
 }

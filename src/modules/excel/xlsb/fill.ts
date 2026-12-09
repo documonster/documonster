@@ -19,6 +19,8 @@
  * gradient fills degrade to their first stop rather than being invented here.
  */
 import type { Color, Fill, FillPatterns } from "@excel/types";
+import type { ColorResolver } from "@excel/utils/workbook-colors";
+import { DEFAULT_COLOR_RESOLVER } from "@excel/utils/workbook-colors";
 import { XlsbReader } from "@excel/xlsb/binary";
 import { COLOR_SIZE, encodeColor, readColor } from "@excel/xlsb/color";
 import { BinaryWriter, concatUint8Arrays } from "@utils/binary";
@@ -87,17 +89,17 @@ export function readFill(payload: Uint8Array, part: string): Fill | undefined {
  * the alternative is either inventing the gradient field layout, which the corpus does not
  * establish, or dropping the fill entirely and losing the colour as well as the gradient.
  */
-export function encodeFill(fill: Fill | undefined): Uint8Array {
+export function encodeFill(fill: Fill | undefined, resolveColor: ColorResolver): Uint8Array {
   if (fill === undefined) {
-    return patternFill(0);
+    return patternFill(resolveColor, 0);
   }
   if (fill.type === "gradient") {
     const first = fill.stops[0]?.color;
-    return patternFill(PATTERNS.indexOf("solid"), first, undefined);
+    return patternFill(resolveColor, PATTERNS.indexOf("solid"), first, undefined);
   }
   // A cell fill has no "leave the pattern alone" to express, so an absent pattern is `none` — the
   // same default ECMA-376 gives an absent `patternType` on a cell fill.
-  return patternFill(fillPatternValue(fill.pattern) ?? 0, fill.fgColor, fill.bgColor);
+  return patternFill(resolveColor, fillPatternValue(fill.pattern) ?? 0, fill.fgColor, fill.bgColor);
 }
 
 /** The `FillPattern` (MS-XLSB 2.5.51) value of a pattern name, or `undefined` for one it does not define. */
@@ -112,36 +114,23 @@ export function fillPatternName(value: number): FillPatterns | undefined {
 }
 
 /**
- * A `BrtFill` for one of the two mandatory entries, exactly as Excel spells them.
- *
- * The two colours are written verbatim rather than through `encodeColor`, and the difference is
- * not cosmetic: Excel writes them as **indexed** colours (kind 1, `03 40 …` and `03 41 …`) with
- * their resolved RGB alongside — black for palette slot 64, white for 65. Composing them from the
- * model side produces `01 40 …`, an *automatic* colour with no RGB, because this library declines
- * to resolve a palette it does not carry. That is the right policy for a colour a caller chose and
- * the wrong one for these two, whose values are known because Excel writes the same bytes into
- * every workbook it produces.
+ * A `BrtFill` for one of the two mandatory entries, as Excel writes them into every workbook: system colours 64 and 65
+ * (the window's text and background colours), which have no colour the workbook could change.
  */
 export function mandatoryFill(pattern: number): Uint8Array {
-  return concatUint8Arrays([
-    new BinaryWriter().writeUint32(pattern).toUint8Array(),
-    // Palette slot 64 — the system foreground, black.
-    new Uint8Array([0x03, 0x40, 0x00, 0x00, 0x00, 0x00, 0x00, 0xff]),
-    // Palette slot 65 — the system background, white.
-    new Uint8Array([0x03, 0x41, 0x00, 0x00, 0xff, 0xff, 0xff, 0xff]),
-    new BinaryWriter().writeZeros(FILL_SIZE - 4 - COLOR_SIZE * 2).toUint8Array()
-  ]);
+  return patternFill(DEFAULT_COLOR_RESOLVER, pattern, { indexed: 64 }, { indexed: 65 });
 }
 
 function patternFill(
+  resolveColor: ColorResolver,
   pattern: number,
   fgColor?: Partial<Color>,
   bgColor?: Partial<Color>
 ): Uint8Array {
   return concatUint8Arrays([
     new BinaryWriter().writeUint32(pattern).toUint8Array(),
-    encodeColor(fgColor),
-    encodeColor(bgColor),
+    encodeColor(fgColor, resolveColor),
+    encodeColor(bgColor, resolveColor),
     new BinaryWriter().writeZeros(FILL_SIZE - 4 - COLOR_SIZE * 2).toUint8Array()
   ]);
 }

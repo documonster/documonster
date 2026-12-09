@@ -56,6 +56,7 @@ export {
   getDefaultFont,
   setDefaultFont,
   getDefaultStyle,
+  resolveColor,
   registerFunction,
   unregisterFunction,
   getModel,

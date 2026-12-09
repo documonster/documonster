@@ -52,6 +52,7 @@ import type {
 import { argumentChecks } from "@excel/utils/arguments";
 import { copyPlain } from "@excel/utils/copy-plain";
 import { checkStyle } from "@excel/utils/style-checks";
+import type { StyleSheetColors } from "@excel/utils/workbook-colors";
 import { RelType } from "@excel/xlsx/rel-type";
 import type { RelationshipModel } from "@excel/xlsx/xform/core/relationship-xform";
 import type { ChartsheetModel } from "@excel/xlsx/xform/sheet/chartsheet-xform";
@@ -187,6 +188,12 @@ export interface WorkbookData {
    * @internal
    */
   _tableStylesXml?: string;
+  /**
+   * The `<colors>` the workbook was read with: its palette, which says what every `indexed` colour in it shows, and the
+   * colours Excel's pickers offer as recently used. Written back as read; see `workbookColorResolver`.
+   * @internal
+   */
+  _colors?: StyleSheetColors;
   /** @deprecated Internal state, not part of the API. Removed from the published type in 1.0. */
   _writerExternalLinkCache: Map<string, ExternalLinkModel>;
   /** @deprecated Internal state, not part of the API. Removed from the published type in 1.0. */

@@ -25,6 +25,7 @@
  */
 import type { Font } from "@excel/types";
 import { inferFontCharset } from "@excel/utils/font-charset";
+import type { ColorResolver } from "@excel/utils/workbook-colors";
 import { encodeWideString, readWideString, XlsbReader } from "@excel/xlsb/binary";
 import { encodeColor, readColor } from "@excel/xlsb/color";
 import { INFERRED_VALUES } from "@excel/xlsb/spec/records";
@@ -191,7 +192,7 @@ export function readFont(payload: Uint8Array, part: string): Partial<Font> | und
 }
 
 /** Serialise a `BrtFont`. */
-export function encodeFont(font: Partial<Font>): Uint8Array {
+export function encodeFont(font: Partial<Font>, resolveColor: ColorResolver): Uint8Array {
   let grbit = 0;
   if (font.italic === true) {
     grbit |= INFERRED_FONT_VALUES.italic;
@@ -223,7 +224,7 @@ export function encodeFont(font: Partial<Font>): Uint8Array {
       .writeUint8(fontCharsetWritten(font))
       .writeUint8(0)
       .toUint8Array(),
-    encodeColor(font.color),
+    encodeColor(font.color, resolveColor),
     new BinaryWriter().writeUint8(SCHEME[font.scheme ?? "none"]).toUint8Array(),
     encodeWideString(font.name ?? "Calibri")
   ]);
@@ -248,8 +249,11 @@ export function encodeFont(font: Partial<Font>): Uint8Array {
  * these are one fact about one workbook and a second copy is how the two came to disagree in the first place.
  * Theme slot 1 is `lt1`/text-1 — near-black — which is what "no colour specified" has always rendered as.
  */
-export function defaultFont(override?: Partial<Font>): Uint8Array {
-  return encodeFont({ ...DEFAULT_FONT, ...override });
+export function defaultFont(
+  override: Partial<Font> | undefined,
+  resolveColor: ColorResolver
+): Uint8Array {
+  return encodeFont({ ...DEFAULT_FONT, ...override }, resolveColor);
 }
 
 /**

@@ -29,7 +29,7 @@
  */
 import type { Margins } from "@excel/types";
 import { encodeBiffRecords, encodeNullableWideString, XlsbReader } from "@excel/xlsb/binary";
-import { encodeColor } from "@excel/xlsb/color";
+import { AUTOMATIC_INDEX, automaticColor } from "@excel/xlsb/color";
 import { encodeDrawing, readDrawing } from "@excel/xlsb/drawing";
 import { encodeMargins } from "@excel/xlsb/page-setup";
 import { record, type Emitted } from "@excel/xlsb/write/emit";
@@ -89,9 +89,9 @@ function encodeChartsheetProperties(chartsheet: SheetChartsheet): Uint8Array {
   return concatUint8Arrays([
     // `fPublish` at bit 0. The remaining fifteen bits are `unused` and MUST be ignored, so they stay 0.
     new BinaryWriter().writeUint16(0).toUint8Array(),
-    // No tab colour. `encodeColor(undefined)` writes the *automatic* colour, which is right here — unlike
-    // a border, where "no line" means the whole `Blxf` is zeros.
-    encodeColor(undefined),
+    // No tab colour: the *automatic* colour, as a font with none has it — unlike a border, where "no line" means
+    // the whole `Blxf` is zeros.
+    automaticColor(AUTOMATIC_INDEX, true),
     // **An empty string, not NULL, when the sheet has no code name.** Excel's re-save of this library's own
     // `financial-report.xlsb` writes `00 00 00 00` here where this wrote `ff ff ff ff`. That is the same
     // distinction `BrtBeginList`'s `stComment` turned on earlier in this module: a `XLNullableWideString` has

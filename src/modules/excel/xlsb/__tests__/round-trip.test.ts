@@ -1,3 +1,4 @@
+import { extractAll } from "@archive/unzip/extract";
 /**
  * XLSB round-trip: model → binary parts → model.
  *
@@ -16,12 +17,11 @@
  * Passing all three is not the same as reading Excel's own files, and the last block
  * pins the gap rather than leaving it to be discovered.
  */
-
-import { extractAll } from "@archive/unzip/extract";
 import { ZipArchive } from "@archive/zip";
 import { Cell, Row, Workbook, Worksheet } from "@excel";
 import { expectValidXlsb, expectValidXlsbPart } from "@excel/__tests__/helpers/expect-valid-xlsb";
 import { encodeCol } from "@excel/utils/address";
+import { DEFAULT_COLOR_RESOLVER } from "@excel/utils/workbook-colors";
 import { iterateBiffRecords } from "@excel/xlsb/binary";
 import { readXlsbPackage } from "@excel/xlsb/read/package";
 import { readSharedStrings, readWorkbookPart, readWorksheetPart } from "@excel/xlsb/read/parts";
@@ -232,6 +232,7 @@ describe("record choice is deliberate", () => {
       // Passed explicitly because a style index is only meaningful against the table that issued it,
       // and the caller is the one that serialises `styles.bin`.
       formats: new CellFormatTable(),
+      resolveColor: DEFAULT_COLOR_RESOLVER,
       rows: [
         {
           row: 7,

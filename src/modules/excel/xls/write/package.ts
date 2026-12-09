@@ -1,4 +1,5 @@
 import { writeCfb } from "@archive/cfb/cfb";
+import { workbookThemeXml } from "@excel/chart/render/workbook-theme";
 import { keptAttributesOf } from "@excel/core/kept-attributes";
 import { readLossItems } from "@excel/core/unsupported";
 import type { WorkbookModel } from "@excel/core/workbook-model";
@@ -7,6 +8,7 @@ import { definedNameListKey } from "@excel/utils/function-names";
 import { isLambdaParameter, toFileFormula } from "@excel/utils/future-functions";
 import { parseLegacyPasswordHash } from "@excel/utils/legacy-password";
 import { checkSheetSettings } from "@excel/utils/sheet-settings-checks";
+import { colorResolver } from "@excel/utils/workbook-colors";
 import {
   afterThemeRecords,
   bookExtRecord,
@@ -271,7 +273,10 @@ export async function writeXlsPackage(
     normal,
     namedStyles.map(named => ({ name: named.name, ...styleFacets(named as never) }))
   );
-  const palette = new Palette(themeXml(model));
+  // The workbook's theme, wherever its reader kept it — an `.xlsb` read preserves the part rather than parsing it.
+  // What its theme colours resolve against, and what the `Theme` record carries.
+  const themeXml = workbookThemeXml(model.themes, model.opaqueParts);
+  const palette = new Palette(colorResolver(themeXml, model.colors));
   const drawings = new DrawingGroup();
   const pictures = await preparePictures(model, drawings);
   // The headers' and footers' pictures are a drawing group of their own, with a BLIP store of their own.
@@ -480,7 +485,7 @@ export async function writeXlsPackage(
   if (bookExt !== undefined) {
     globals.append(BiffId.BookExt, bookExt);
   }
-  for (const [id, payload] of themeRecords(themeXml(model) ?? theme1Xml)) {
+  for (const [id, payload] of themeRecords(themeXml ?? theme1Xml)) {
     globals.append(id, payload);
   }
   for (const [id, payload] of afterThemeRecords(workbookPr)) {
@@ -589,17 +594,6 @@ function writeAccess(user: string): Uint8Array {
   const bytes = new Uint8Array(112).fill(0x20);
   bytes.set(name.subarray(0, Math.min(name.length, 112)));
   return bytes;
-}
-
-/** The workbook's theme part, when a read kept one. */
-function themeXml(model: WorkbookModel): string | undefined {
-  const themes = model.themes;
-  if (themes === null || typeof themes !== "object") {
-    return undefined;
-  }
-  const record = themes as Record<string, unknown>;
-  const xml = record.theme1 ?? Object.values(record)[0];
-  return typeof xml === "string" ? xml : undefined;
 }
 
 function u16(value: number): Uint8Array {

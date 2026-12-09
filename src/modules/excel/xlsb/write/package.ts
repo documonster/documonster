@@ -84,6 +84,7 @@ import {
   createVmlShapeIdSpace,
   reserveVmlShapeIds
 } from "@excel/utils/vml-shape-ids";
+import { modelColorResolver } from "@excel/utils/workbook-colors";
 import { encodeBiffRecords } from "@excel/xlsb/binary";
 import { encodeChartsheetPart } from "@excel/xlsb/chartsheet";
 import { encodeCommentsPart } from "@excel/xlsb/comments";
@@ -306,6 +307,8 @@ export async function writeXlsbPackage(
   // than returned because the tables are filled in as rows arrive, long before this function is called.
   const strings = options?.streamed?.strings ?? new SharedStringTable();
   const formats = options?.streamed?.formats ?? new CellFormatTable();
+  // What a theme or palette colour shows in this workbook, which every `BrtColor` caches beside its index.
+  const resolveColor = modelColorResolver(model);
   // Named cell styles: an *array*, each entry already carrying its own `name` — not a record keyed by name. Reading it
   // as a record produced styles called "0" and "1", and those names round-tripped. One per name as Excel compares
   // them, without regard to case: the first is kept, as Excel keeps it.
@@ -776,6 +779,7 @@ export async function writeXlsbPackage(
             options?.registeredFunctions
           ),
           features,
+          resolveColor,
           // A pivot table occupies the grid without writing a cell there, so its anchor has to reach `BrtWsDim` or the
           // sheet is declared empty — which is what happened to all three pivot sheets in the oracle's `05-pivots`.
           occupiedRegions: pivotAnchorsFromModel(worksheet),
@@ -890,7 +894,14 @@ export async function writeXlsbPackage(
   if (normal !== undefined) {
     internStyle(formats, normal);
   }
-  const styles = writeStyles(formats, model.defaultFont, namedStyles, dxfIndex.styles, normal);
+  const styles = writeStyles(formats, {
+    resolveColor,
+    defaultFont: model.defaultFont,
+    namedStyles,
+    dxfs: dxfIndex.styles,
+    normal,
+    colors: model.colors
+  });
   // Properties a differential format carries that `BrtDXF` cannot express. Everything the model can hold is
   // written; this is the guard for what it cannot, and for a model field added without a branch.
   unsupported.push(...dxfIndex.lost.map(entry => `xl/styles.bin: ${entry}`));

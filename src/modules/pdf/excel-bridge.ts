@@ -109,6 +109,8 @@ import type {
 import { formatCellValueLayout } from "@excel/utils/cell-format";
 import { DISPLAY_LOCALES } from "@excel/utils/display-locale";
 import type { ExcelDisplayLocale } from "@excel/utils/display-locale";
+import type { ColorResolver } from "@excel/utils/workbook-colors";
+import { workbookColorResolver } from "@excel/utils/workbook-colors";
 import { PdfDocumentBuilder } from "@pdf/builder/document-builder";
 import { at } from "@pdf/core/arguments";
 import { PdfArgumentError } from "@pdf/errors";
@@ -578,6 +580,7 @@ async function convertSheet(
   // cell the sheet does not hold, as it does in Excel, so then every cell inside the bounds is drawn.
   const rows = new Map<number, PdfRowData>();
   if (hasContent) {
+    const resolveColor = workbookColorResolver(workbook);
     const defaultShows = showsWhenEmpty(shownStyleOf({}, workbook));
     for (let r = bounds.top; r <= bounds.bottom; r++) {
       const row = findRow(ws, r);
@@ -592,12 +595,12 @@ async function convertSheet(
         if (cell) {
           const hasValue = cellType(cell) !== ValueType.Null && cellType(cell) !== ValueType.Merge;
           if (hasValue || hasRenderableCellStyle(cell.style) || defaultShows) {
-            cells.set(c, convertCell(cell, options?.locale));
+            cells.set(c, convertCell(cell, options?.locale, resolveColor));
           }
         } else {
           const own = inheritedCellStyle(ws, row, c);
           if (hasRenderableCellStyle(own) || (defaultShows && c >= bounds.left)) {
-            cells.set(c, convertEmptyCell(c, shownStyleOf(own, workbook)));
+            cells.set(c, convertEmptyCell(c, shownStyleOf(own, workbook), resolveColor));
           }
         }
       }
@@ -1153,14 +1156,18 @@ function dirname(path: string): string {
 // Cell Conversion
 // =============================================================================
 
-function convertCell(cell: CellData, locale: ExcelDisplayLocale | undefined): PdfCellData {
+function convertCell(
+  cell: CellData,
+  locale: ExcelDisplayLocale | undefined,
+  resolveColor: ColorResolver
+): PdfCellData {
   const type = mapValueType(cellType(cell));
   const { text, fill } = cellDisplayLayoutOf(cell, locale);
-  const style = convertCellStyle(cellShownStyle(cell, locale));
+  const style = convertCellStyle(cellShownStyle(cell, locale), resolveColor);
 
   return {
     type,
-    value: convertCellValue(cell),
+    value: convertCellValue(cell, resolveColor),
     text,
     ...(fill === undefined ? {} : { fill }),
     style,
@@ -1195,12 +1202,16 @@ function hasRenderableCellStyle(style: Partial<Style>): boolean {
 }
 
 /** PDF counterpart of an unmaterialised, styled Excel cell. */
-function convertEmptyCell(col: number, style: Partial<Style>): PdfCellData {
+function convertEmptyCell(
+  col: number,
+  style: Partial<Style>,
+  resolveColor: ColorResolver
+): PdfCellData {
   return {
     type: PdfCellType.Empty,
     value: null,
     text: "",
-    style: convertCellStyle(style),
+    style: convertCellStyle(style, resolveColor),
     col
   };
 }
@@ -1317,7 +1328,7 @@ function formatCellValueSafe(
   return { text: String(value) };
 }
 
-function convertCellValue(cell: CellData): unknown {
+function convertCellValue(cell: CellData, resolveColor: ColorResolver): unknown {
   if (cellType(cell) === ValueType.RichText) {
     // Preserve richText structure for the PDF engine
     const rtValue = cellGetValue(cell) as CellRichTextValue | undefined;
@@ -1327,7 +1338,7 @@ function convertCellValue(cell: CellData): unknown {
           // Normalised per run, like the plain path. The rewrite preserves length,
           // so the run boundaries the renderer measures against are unchanged.
           text: normalizeLoneCarriageReturns(run.text),
-          font: run.font ? convertFontStyle(run.font) : undefined
+          font: run.font ? convertFontStyle(run.font, resolveColor) : undefined
         }))
       };
     }
@@ -1339,21 +1350,24 @@ function convertCellValue(cell: CellData): unknown {
 // Style Conversion
 // =============================================================================
 
-function convertCellStyle(style: Partial<Style>): Partial<PdfCellStyle> | undefined {
+function convertCellStyle(
+  style: Partial<Style>,
+  resolveColor: ColorResolver
+): Partial<PdfCellStyle> | undefined {
   if (!style) {
     return undefined;
   }
 
   return {
-    font: style.font ? convertFontStyle(style.font) : undefined,
+    font: style.font ? convertFontStyle(style.font, resolveColor) : undefined,
     numFmt: style.numFmt,
-    fill: style.fill ? convertFill(style.fill) : undefined,
-    border: style.border ? convertBorders(style.border) : undefined,
+    fill: style.fill ? convertFill(style.fill, resolveColor) : undefined,
+    border: style.border ? convertBorders(style.border, resolveColor) : undefined,
     alignment: style.alignment ? convertAlignment(style.alignment) : undefined
   };
 }
 
-function convertFontStyle(font: Partial<Font>): Partial<PdfFontStyle> {
+function convertFontStyle(font: Partial<Font>, resolveColor: ColorResolver): Partial<PdfFontStyle> {
   return {
     name: font.name,
     size: font.size,
@@ -1361,49 +1375,58 @@ function convertFontStyle(font: Partial<Font>): Partial<PdfFontStyle> {
     italic: font.italic,
     strike: font.strike,
     underline: font.underline,
-    color: font.color ? convertColor(font.color) : undefined
+    color: font.color ? convertColor(font.color, resolveColor) : undefined
   };
 }
 
-function convertColor(color: Partial<Color>): PdfColorData {
-  return {
-    argb: color.argb,
-    theme: color.theme,
-    tint: color.tint,
-    indexed: color.indexed
-  };
+/**
+ * A colour as the PDF renderer takes it. A palette index or a theme slot means what this workbook's palette and theme
+ * say, which only the workbook knows, so it is resolved here; an RGB is passed on with its alpha.
+ */
+function convertColor(color: Partial<Color>, resolveColor: ColorResolver): PdfColorData {
+  if (typeof color.argb === "string") {
+    return { argb: color.argb };
+  }
+  const rgb = resolveColor(color);
+  return rgb === undefined ? {} : { argb: `FF${rgb}` };
 }
 
-function convertFill(fill: Fill): PdfFillData {
+function convertFill(fill: Fill, resolveColor: ColorResolver): PdfFillData {
   if (fill.type === "gradient") {
     return {
       type: "gradient",
       stops: fill.stops.map(s => ({
         position: s.position,
-        color: convertColor(s.color)
+        color: convertColor(s.color, resolveColor)
       }))
     };
   }
   return {
     type: "pattern",
     pattern: fill.pattern,
-    fgColor: fill.fgColor ? convertColor(fill.fgColor) : undefined
+    fgColor: fill.fgColor ? convertColor(fill.fgColor, resolveColor) : undefined
   };
 }
 
-function convertBorderSide(border: Partial<Border>): Partial<PdfBorderSideData> {
+function convertBorderSide(
+  border: Partial<Border>,
+  resolveColor: ColorResolver
+): Partial<PdfBorderSideData> {
   return {
     style: border.style,
-    color: border.color ? convertColor(border.color) : undefined
+    color: border.color ? convertColor(border.color, resolveColor) : undefined
   };
 }
 
-function convertBorders(borders: Partial<Borders>): Partial<PdfBordersData> {
+function convertBorders(
+  borders: Partial<Borders>,
+  resolveColor: ColorResolver
+): Partial<PdfBordersData> {
   return {
-    top: borders.top ? convertBorderSide(borders.top) : undefined,
-    right: borders.right ? convertBorderSide(borders.right) : undefined,
-    bottom: borders.bottom ? convertBorderSide(borders.bottom) : undefined,
-    left: borders.left ? convertBorderSide(borders.left) : undefined
+    top: borders.top ? convertBorderSide(borders.top, resolveColor) : undefined,
+    right: borders.right ? convertBorderSide(borders.right, resolveColor) : undefined,
+    bottom: borders.bottom ? convertBorderSide(borders.bottom, resolveColor) : undefined,
+    left: borders.left ? convertBorderSide(borders.left, resolveColor) : undefined
   };
 }
 
@@ -1629,6 +1652,8 @@ function collectSparklineCharts(ws: Worksheet): PdfSheetChart[] | undefined {
   }
 
   const charts: PdfSheetChart[] = [];
+  // A sparkline's theme and palette colours mean what its workbook's theme and palette say, as a cell's do.
+  const resolveColor = workbookColorResolver(ws._workbook);
   for (const group of groups) {
     for (const sparkline of group.sparklines) {
       const { dataRef, cellRef } = sparkline;
@@ -1656,7 +1681,7 @@ function collectSparklineCharts(ws: Worksheet): PdfSheetChart[] | undefined {
       };
 
       const drawVector: PdfSheetChart["drawVector"] = (surface, rect) => {
-        drawSparklinePdf(surface, group, values, rect);
+        drawSparklinePdf(surface, group, values, rect, resolveColor);
       };
       charts.push({ range, drawVector });
     }
@@ -1773,7 +1798,8 @@ function drawSparklinePdf(
   },
   group: SparklineGroup,
   values: number[],
-  rect: { x: number; y: number; width: number; height: number }
+  rect: { x: number; y: number; width: number; height: number },
+  resolveColor: ColorResolver
 ): void {
   const { x, y, width, height } = rect;
   if (width <= 0 || height <= 0 || values.length === 0) {
@@ -1783,7 +1809,8 @@ function drawSparklinePdf(
   const primitives = computeSparklineGeometry(group, values, {
     width,
     height,
-    padding: 2
+    padding: 2,
+    resolveColor
   });
 
   // Geometry is box-local and y-down; the PDF page is y-up with `rect.y` at

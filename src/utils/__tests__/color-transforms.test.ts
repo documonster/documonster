@@ -13,7 +13,6 @@ import {
   applyColorTransforms,
   applyShade,
   applyTint,
-  applyTintRgb01,
   rgb01ToHex,
   spreadsheetTintTransforms,
   wordThemeShadeTransforms,
@@ -120,9 +119,10 @@ describe("Office's other tints, through the same engine", () => {
     ]);
     expect(spreadsheetTintTransforms(-0.25)).toEqual([{ kind: "lumMod", val: 75000 }]);
     expect(spreadsheetTintTransforms(0)).toEqual([]);
-    // Excel's "Blue, Accent 1, Lighter 40%" and "Darker 25%".
-    near(rgb01ToHex(applyTintRgb01(hex("4472C4"), 0.3999755851924192)), "8FAADC");
-    near(rgb01ToHex(applyTintRgb01(hex("4472C4"), -0.249977111117893)), "2F5597");
+    // Excel's "Blue, Accent 1, Lighter 40%" and "Darker 25%": the rule in floating point lands within a unit or two
+    // of them; `tintSpreadsheetColor`, which works it in Excel's integer arithmetic, gives them exactly.
+    near(apply("4472C4", spreadsheetTintTransforms(0.3999755851924192)), "8EA9DB");
+    near(apply("4472C4", spreadsheetTintTransforms(-0.249977111117893)), "305496");
   });
 
   it("Word themeTint / themeShade are HSL luminance: Lighter 40 %, Darker 25 %", () => {

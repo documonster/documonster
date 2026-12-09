@@ -8,6 +8,7 @@
  */
 import { extractAll } from "@archive/unzip/extract";
 import { Cell, Workbook } from "@excel";
+import { DEFAULT_COLOR_RESOLVER } from "@excel/utils/workbook-colors";
 import {
   HEADER_SIZE,
   encodeSheetProperties,
@@ -54,9 +55,14 @@ describe("BrtWsProp against Excel's own bytes", () => {
 
   it("reproduces all three byte for byte", () => {
     for (const payload of [NO_CODE_NAME, CYRILLIC, SHEET1]) {
-      expect(toHex(encodeSheetProperties(readSheetProperties(hexBytes(payload), "sheet")))).toBe(
-        payload.replace(/\s+/g, " ")
-      );
+      expect(
+        toHex(
+          encodeSheetProperties(
+            readSheetProperties(hexBytes(payload), "sheet"),
+            DEFAULT_COLOR_RESOLVER
+          )
+        )
+      ).toBe(payload.replace(/\s+/g, " "));
     }
   });
 
@@ -64,7 +70,9 @@ describe("BrtWsProp against Excel's own bytes", () => {
     // A `BrtFont`'s automatic colour has `fValidRGB` set (`01 40 …`); a `BrtWsProp`'s tab colour has
     // it clear (`00 40 …`). Both hold across the whole corpus, so this is a per-record convention
     // rather than a field misread — and only a byte-for-byte comparison surfaces it.
-    expect(toHex(encodeSheetProperties(undefined)).startsWith("c9 04 02 00 40")).toBe(true);
+    expect(
+      toHex(encodeSheetProperties(undefined, DEFAULT_COLOR_RESOLVER)).startsWith("c9 04 02 00 40")
+    ).toBe(true);
   });
 });
 

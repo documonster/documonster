@@ -839,8 +839,9 @@ export function readWorksheet(
           const type = cursor.u32();
           const value = cursor.bytes(4);
           const tint = cursor.f64();
+          // The tint as stored: rounded to six places it named another tint than the colour shows.
           const tinted = (base: Partial<Color>): Partial<Color> =>
-            tint === 0 ? base : { ...base, tint: Math.round(tint * 1e6) / 1e6 };
+            tint === 0 ? base : { ...base, tint };
           if (type === 1) {
             const indexed = paletteColor(value[0] | (value[1] << 8), options.palette);
             color = indexed === undefined ? undefined : tinted(indexed);

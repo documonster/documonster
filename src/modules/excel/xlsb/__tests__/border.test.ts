@@ -7,6 +7,7 @@
  * disappeared. MS-XLSB 2.4.314 and 2.5.5 supply the fields, and the assertions below are against them.
  */
 import { Cell, Workbook } from "@excel";
+import { DEFAULT_COLOR_RESOLVER } from "@excel/utils/workbook-colors";
 import { BORDER_SIZE, encodeBorder, readBorder } from "@excel/xlsb/border";
 import { describe, expect, it } from "vitest";
 
@@ -15,8 +16,8 @@ describe("BrtBorder", () => {
     // `1 + 5 × 10`, matching the corpus record exactly — which is what makes the field layout and the
     // observed size agree rather than merely coexist.
     expect(BORDER_SIZE).toBe(51);
-    expect(encodeBorder(undefined)).toHaveLength(51);
-    expect(encodeBorder({ top: { style: "thin" } })).toHaveLength(51);
+    expect(encodeBorder(undefined, DEFAULT_COLOR_RESOLVER)).toHaveLength(51);
+    expect(encodeBorder({ top: { style: "thin" } }, DEFAULT_COLOR_RESOLVER)).toHaveLength(51);
   });
 
   it("writes the default as Excel does: fValidRGB on each edge, everything else zero", () => {
@@ -24,7 +25,7 @@ describe("BrtBorder", () => {
     // `cal-date.xlsb` and `cal-date_1904.xlsb` all carry `0x01` in each edge's colour flags byte, and so does
     // every file Excel produced for the oracle. One flag in an otherwise empty record, and the claim about the
     // corpus was never checked against it.
-    const bytes = encodeBorder(undefined);
+    const bytes = encodeBorder(undefined, DEFAULT_COLOR_RESOLVER);
     expect(bytes).toHaveLength(51);
     const nonZero = [...bytes].flatMap((byte, index) => (byte === 0 ? [] : [index]));
     expect(nonZero).toEqual([3, 13, 23, 33, 43]);
@@ -37,12 +38,15 @@ describe("BrtBorder", () => {
   it("orders the edges top, bottom, left, right — not the CSS order", () => {
     // Writing left where bottom belongs puts a table's rules on the wrong sides, and a round trip
     // through this library would not notice because it would read them back the same way.
-    const payload = encodeBorder({
-      top: { style: "thin" }, // dg 1
-      bottom: { style: "medium" }, // dg 2
-      left: { style: "dashed" }, // dg 3
-      right: { style: "dotted" } // dg 4
-    });
+    const payload = encodeBorder(
+      {
+        top: { style: "thin" }, // dg 1
+        bottom: { style: "medium" }, // dg 2
+        left: { style: "dashed" }, // dg 3
+        right: { style: "dotted" } // dg 4
+      },
+      DEFAULT_COLOR_RESOLVER
+    );
     // One flag byte, then each edge's `dg` at the start of its ten-byte block.
     expect(payload[1]).toBe(1);
     expect(payload[11]).toBe(2);
@@ -67,7 +71,7 @@ describe("BrtBorder", () => {
       "slantDashDot"
     ] as const;
     for (const style of styles) {
-      const back = readBorder(encodeBorder({ top: { style } }), "test");
+      const back = readBorder(encodeBorder({ top: { style } }, DEFAULT_COLOR_RESOLVER), "test");
       expect(back?.top?.style, style).toBe(style);
     }
   });
@@ -77,18 +81,21 @@ describe("BrtBorder", () => {
     // with a style but no direction draws nothing, and a direction with no style is invalid by the
     // specification's own MUST.
     const both = readBorder(
-      encodeBorder({ diagonal: { style: "thin", up: true, down: true } }),
+      encodeBorder({ diagonal: { style: "thin", up: true, down: true } }, DEFAULT_COLOR_RESOLVER),
       "test"
     );
     expect(both?.diagonal).toMatchObject({ style: "thin", up: true, down: true });
-    const downOnly = readBorder(encodeBorder({ diagonal: { style: "thin", down: true } }), "test");
+    const downOnly = readBorder(
+      encodeBorder({ diagonal: { style: "thin", down: true } }, DEFAULT_COLOR_RESOLVER),
+      "test"
+    );
     expect(downOnly?.diagonal).toMatchObject({ style: "thin", down: true });
     expect(downOnly?.diagonal).not.toHaveProperty("up");
   });
 
   it("round-trips an edge colour", () => {
     const back = readBorder(
-      encodeBorder({ top: { style: "thin", color: { argb: "FFFF0000" } } }),
+      encodeBorder({ top: { style: "thin", color: { argb: "FFFF0000" } } }, DEFAULT_COLOR_RESOLVER),
       "test"
     );
     expect(back?.top).toMatchObject({ style: "thin", color: { argb: "FFFF0000" } });

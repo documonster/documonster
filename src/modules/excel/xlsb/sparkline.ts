@@ -28,11 +28,13 @@
 import {
   DEFAULT_SPARKLINE_COLORS,
   DEFAULT_SPARKLINE_EMPTY_CELLS,
+  sparklineCellColor,
   sparklineDataFormula,
   type SparklineColor
 } from "@excel/core/sparkline";
 import type { Color } from "@excel/types";
 import { decodeCell, encodeCell } from "@excel/utils/address";
+import type { ColorResolver } from "@excel/utils/workbook-colors";
 import {
   encodeRange,
   readSheetRange,
@@ -137,7 +139,9 @@ export interface SheetSparklineGroup {
 export function sparklineRecords(
   groups: readonly SheetSparklineGroup[],
   context: PtgContext,
-  sheetName: string
+  sheetName: string,
+  /** What a theme or palette colour shows, cached beside it. */
+  resolveColor: ColorResolver
 ): readonly Emitted[] {
   const usable = groups.filter(group => group.sparklines.length > 0);
   if (usable.length === 0) {
@@ -172,7 +176,7 @@ export function sparklineRecords(
   ];
   for (const { group, members } of writable) {
     records.push(
-      record("BrtBeginSparklineGroup", encodeSparklineGroup(group)),
+      record("BrtBeginSparklineGroup", encodeSparklineGroup(group, resolveColor)),
       record("BrtBeginSparklines")
     );
     for (const payload of members) {
@@ -305,7 +309,7 @@ function encodeSparkline(
 }
 
 /** `BrtBeginSparklineGroup` — MS-XLSB 2.4.228. */
-function encodeSparklineGroup(group: SheetSparklineGroup): Uint8Array {
+function encodeSparklineGroup(group: SheetSparklineGroup, resolveColor: ColorResolver): Uint8Array {
   let flags = 0;
   // Bit 0 is `fDateAxis`, which needs a date range in the header — not modelled, so it stays 0.
   // Bits 1–2 are `fShowEmptyCellAsZero`, a two-bit *enumeration* rather than a flag: 0 zero, 1 gap,
@@ -348,14 +352,14 @@ function encodeSparklineGroup(group: SheetSparklineGroup): Uint8Array {
     // Each falls back to what Excel writes rather than to "automatic": an automatic colour satisfies the
     // record's `xColorType != 0` rule and still paints nothing, which is the same defect the XML had as an
     // absent element. Same policy, one definition — see `DEFAULT_SPARKLINE_COLORS`.
-    sparklineColor(group.colorSeries, "colorSeries"),
-    sparklineColor(group.colorNegative, "colorNegative"),
-    sparklineColor(group.colorAxis, "colorAxis"),
-    sparklineColor(group.colorMarkers, "colorMarkers"),
-    sparklineColor(group.colorFirst, "colorFirst"),
-    sparklineColor(group.colorLast, "colorLast"),
-    sparklineColor(group.colorHigh, "colorHigh"),
-    sparklineColor(group.colorLow, "colorLow"),
+    sparklineColor(group.colorSeries, "colorSeries", resolveColor),
+    sparklineColor(group.colorNegative, "colorNegative", resolveColor),
+    sparklineColor(group.colorAxis, "colorAxis", resolveColor),
+    sparklineColor(group.colorMarkers, "colorMarkers", resolveColor),
+    sparklineColor(group.colorFirst, "colorFirst", resolveColor),
+    sparklineColor(group.colorLast, "colorLast", resolveColor),
+    sparklineColor(group.colorHigh, "colorHigh", resolveColor),
+    sparklineColor(group.colorLow, "colorLow", resolveColor),
     new BinaryWriter()
       // Both MUST be 0 unless the matching axis is `"custom"`, which is the only case in which neither
       // automatic flag is set — so the flags and these two cannot contradict each other.
@@ -407,23 +411,10 @@ function axisFlag(
  */
 function sparklineColor(
   color: SparklineColor | undefined,
-  field: keyof typeof DEFAULT_SPARKLINE_COLORS
+  field: keyof typeof DEFAULT_SPARKLINE_COLORS,
+  resolveColor: ColorResolver
 ): Uint8Array {
-  return encodeColor(toWorkbookColor(color ?? DEFAULT_SPARKLINE_COLORS[field]));
-}
-
-/**
- * A sparkline colour in the shape `encodeColor` reads.
- *
- * The one place the two spellings meet. `rgb` → `argb` was previously done for the default only, which is why
- * a stated colour reached the encoder unrecognised and came out automatic.
- */
-function toWorkbookColor(color: SparklineColor): Partial<Color> {
-  return {
-    ...(color.rgb === undefined ? {} : { argb: color.rgb }),
-    ...(color.theme === undefined ? {} : { theme: color.theme }),
-    ...(color.tint === undefined ? {} : { tint: color.tint })
-  };
+  return encodeColor(sparklineCellColor(color ?? DEFAULT_SPARKLINE_COLORS[field]), resolveColor);
 }
 
 /** The legacy palette's "automatic" slot, which `xColorType` 1 may point at where type 0 is forbidden. */
@@ -532,12 +523,13 @@ const COLOR_FIELDS = [
   [7, "colorLow"]
 ] as const satisfies readonly (readonly [number, keyof SheetSparklineGroup])[];
 
-/** The inverse of `toWorkbookColor`: a decoded colour in the shape the model holds. */
+/** The inverse of `sparklineCellColor`: a decoded colour in the shape the model holds. */
 function fromWorkbookColor(color: Partial<Color>): SparklineColor {
   return {
     ...(color.argb === undefined ? {} : { rgb: color.argb }),
     ...(color.theme === undefined ? {} : { theme: color.theme }),
-    ...(color.tint === undefined ? {} : { tint: color.tint })
+    ...(color.tint === undefined ? {} : { tint: color.tint }),
+    ...(color.indexed === undefined ? {} : { indexed: color.indexed })
   };
 }
 

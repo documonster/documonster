@@ -31,7 +31,7 @@
  * arrived in.
  */
 
-import type { Alignment, Borders, Fill, Font, Protection, Style } from "@excel/types";
+import type { Alignment, Borders, Color, Fill, Font, Protection, Style } from "@excel/types";
 import { INHERITED_FACETS, inheritedNumberFormat } from "@excel/utils/inherited-format";
 import { numFmtCode } from "@excel/utils/num-fmt-code";
 import {
@@ -40,6 +40,7 @@ import {
   assignNumFmtId,
   writtenNumFmtId
 } from "@excel/utils/num-fmt-id";
+import type { ColorResolver, StyleSheetColors } from "@excel/utils/workbook-colors";
 import {
   ATTRIBUTE_MASK,
   encodeAlignmentAndProtection,
@@ -56,6 +57,7 @@ import {
   XlsbReader
 } from "@excel/xlsb/binary";
 import { encodeBorder, readBorder } from "@excel/xlsb/border";
+import { COLOR_SIZE, encodeColor, readColor } from "@excel/xlsb/color";
 import { encodeDxf, readDxf } from "@excel/xlsb/dxf";
 import { MANDATORY_FILL_PATTERNS, encodeFill, mandatoryFill, readFill } from "@excel/xlsb/fill";
 import { defaultFont, encodeFont, readFont, unmodelledFlagsOf } from "@excel/xlsb/font";
@@ -68,6 +70,7 @@ import {
 } from "@excel/xlsx/defaultnumformats";
 import { BinaryWriter, concatUint8Arrays } from "@utils/binary";
 import { excelNameKey } from "@utils/name-key";
+import { defaultIndexedColor, rgbOfHex } from "@utils/theme-colors";
 
 /**
  * First format id available for a custom format.
@@ -170,6 +173,10 @@ export interface StyleTable {
    * could be parsed and then not resolved to anything.
    */
   readonly fontTable: readonly (Partial<Font> | undefined)[];
+  /** The `COLORPALETTE`: the workbook's palette and recently used colours, as the XLSX `<colors>` holds them. */
+  readonly colors?: StyleSheetColors;
+  /** Palette and recently used colour records too short to hold a colour, one line each. */
+  readonly colorsUnread: readonly string[];
 }
 
 /**
@@ -283,6 +290,10 @@ export function createStylesReader(part: string): {
     }
   };
   let inCellXfs = false;
+  let indexedColors: string[] | undefined;
+  let mruColors: Partial<Color>[] | undefined;
+  const colorsUnread: string[] = [];
+  let mruRecords = 0;
 
   function add(record: Pick<BiffRecord, "id" | "payload">): void {
     const name = recordSpec(record.id)?.name;
@@ -333,6 +344,41 @@ export function createStylesReader(part: string): {
         }
         break;
       }
+      case "BrtBeginIndexedColors":
+        indexedColors = [];
+        break;
+      case "BrtIndexedColor":
+        // An entry's position is the index colours name it by, so one that cannot be read still takes its place —
+        // as the default palette's entry there — or every entry after it would move to the index before.
+        if (indexedColors !== undefined) {
+          const index = indexedColors.length;
+          if (record.payload.length >= 3) {
+            const [red, green, blue] = record.payload;
+            indexedColors.push(`FF${[red!, green!, blue!].map(byteHex).join("")}`);
+          } else {
+            indexedColors.push(`FF${defaultIndexedColor(index) ?? "000000"}`);
+            colorsUnread.push(
+              `palette entry ${index}, a record too short to hold a colour: read as the default palette's`
+            );
+          }
+        }
+        break;
+      case "BrtBeginMRUColors":
+        mruColors = [];
+        break;
+      case "BrtMRUColor":
+        if (mruColors === undefined) {
+          break;
+        }
+        mruRecords++;
+        if (record.payload.length >= COLOR_SIZE) {
+          mruColors.push(readColor(new XlsbReader(record.payload, 0, part)));
+        } else {
+          colorsUnread.push(
+            `recently used colour ${mruRecords - 1}, a record too short to hold a colour`
+          );
+        }
+        break;
       case "BrtBeginCellXFs":
         inCellXfs = true;
         break;
@@ -447,7 +493,16 @@ export function createStylesReader(part: string): {
       dxfUnread,
       danglingFormats,
       fontTable,
-      ...(fontTable[0] === undefined ? {} : { defaultFont: fontTable[0] })
+      ...(fontTable[0] === undefined ? {} : { defaultFont: fontTable[0] }),
+      colorsUnread,
+      ...(indexedColors?.length || mruColors?.length
+        ? {
+            colors: {
+              ...(indexedColors?.length ? { indexed: indexedColors } : {}),
+              ...(mruColors?.length ? { mru: mruColors } : {})
+            }
+          }
+        : {})
     };
   }
 
@@ -831,14 +886,28 @@ export class CellFormatTable {
  * The counts on the `Begin` records are what the validator checks against the entries that
  * follow.
  */
-export function writeStyles(
-  table: CellFormatTable,
-  bookDefaultFont?: Partial<Font>,
-  namedStyles: readonly NamedStyleLike[] = [],
-  dxfs: readonly Partial<Style>[] = [],
+export interface WriteStylesOptions {
+  /** What a theme or palette colour shows, cached beside it in every `BrtColor` — see `xlsb/color.ts`. */
+  readonly resolveColor: ColorResolver;
+  /** The workbook's default font, written as font 0. */
+  readonly defaultFont?: Partial<Font>;
+  readonly namedStyles?: readonly NamedStyleLike[];
+  readonly dxfs?: readonly Partial<Style>[];
   /** The Normal style's format, when it is not the plain one; its facets must already be in `table`. */
-  normal?: InternedFormat
-): Uint8Array {
+  readonly normal?: InternedFormat;
+  /** The workbook's palette and recently used colours, as read. */
+  readonly colors?: StyleSheetColors;
+}
+
+export function writeStyles(table: CellFormatTable, options: WriteStylesOptions): Uint8Array {
+  const {
+    resolveColor,
+    defaultFont: bookDefaultFont,
+    namedStyles = [],
+    dxfs = [],
+    normal,
+    colors
+  } = options;
   const records: { id: number; payload?: Uint8Array }[] = [];
   const record = (name: string, payload?: Uint8Array): void => {
     records.push({ id: requireRecordSpec(name).id, payload });
@@ -925,9 +994,9 @@ export function writeStyles(
   // and a reader that indexes into an absent table has nothing to index into.
   const fonts = table.fontEntries;
   record("BrtBeginFonts", count(fonts.length));
-  record("BrtFont", defaultFont(bookDefaultFont));
+  record("BrtFont", defaultFont(bookDefaultFont, resolveColor));
   for (const font of fonts.slice(1)) {
-    record("BrtFont", encodeFont(font ?? {}));
+    record("BrtFont", encodeFont(font ?? {}, resolveColor));
   }
   record("BrtEndFonts");
 
@@ -937,7 +1006,7 @@ export function writeStyles(
     record("BrtFill", mandatoryFill(pattern));
   }
   for (const fill of fills.slice(1)) {
-    record("BrtFill", encodeFill(fill));
+    record("BrtFill", encodeFill(fill, resolveColor));
   }
   record("BrtEndFills");
 
@@ -946,7 +1015,7 @@ export function writeStyles(
   const borders = table.borderEntries;
   record("BrtBeginBorders", count(borders.length));
   for (const border of borders) {
-    record("BrtBorder", encodeBorder(border));
+    record("BrtBorder", encodeBorder(border, resolveColor));
   }
   record("BrtEndBorders");
 
@@ -1065,9 +1134,60 @@ export function writeStyles(
   record("BrtBeginTableStyles", tableStyles());
   record("BrtEndTableStyles");
 
+  writeColorPalette(record, colors, resolveColor);
+
   record("BrtEndStyleSheet");
   return encodeBiffRecords(records);
 }
+
+function byteHex(value: number): string {
+  return value.toString(16).padStart(2, "0").toUpperCase();
+}
+
+/** Most recently used colours `MRUCOLORS` holds ([MS-XLSB] 2.1.7.50: `1*10BrtMRUColor`). */
+const MAX_MRU_COLORS = 10;
+
+/**
+ * The `COLORPALETTE` of {@link writeStyles}, as Excel writes it: a palette of exactly 64 `BrtIndexedColor` — the
+ * grammar allows no other count, so one read with fewer is completed from the default palette, which is what the
+ * missing entries meant — then up to ten recently used colours. Nothing for a workbook with neither.
+ */
+function writeColorPalette(
+  record: (name: string, payload?: Uint8Array) => void,
+  colors: StyleSheetColors | undefined,
+  resolveColor: ColorResolver
+): void {
+  const indexed = colors?.indexed ?? [];
+  const mru = (colors?.mru ?? []).slice(0, MAX_MRU_COLORS);
+  if (indexed.length === 0 && mru.length === 0) {
+    return;
+  }
+  record("BrtBeginColorPalette");
+  if (indexed.length > 0) {
+    record("BrtBeginIndexedColors");
+    for (let index = 0; index < PALETTE_SIZE; index++) {
+      const read = indexed[index];
+      const rgb = (read === undefined ? undefined : rgbOfHex(read)) ?? defaultIndexedColor(index)!;
+      const value = Number.parseInt(rgb, 16);
+      record(
+        "BrtIndexedColor",
+        new Uint8Array([(value >>> 16) & 0xff, (value >>> 8) & 0xff, value & 0xff, 0xff])
+      );
+    }
+    record("BrtEndIndexedColors");
+  }
+  if (mru.length > 0) {
+    record("BrtBeginMRUColors");
+    for (const color of mru) {
+      record("BrtMRUColor", encodeColor(color, resolveColor));
+    }
+    record("BrtEndMRUColors");
+  }
+  record("BrtEndColorPalette");
+}
+
+/** The entries of `BrtBeginIndexedColors`: indexes 0–63. */
+const PALETTE_SIZE = 64;
 
 /**
  * A `BrtXF`: sixteen bytes.

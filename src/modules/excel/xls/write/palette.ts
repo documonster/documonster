@@ -11,18 +11,13 @@
  * 3. once all 56 slots are spoken for, a colour takes the nearest entry, and the writer reports how many did.
  *
  * Theme colours are resolved against the workbook's theme (the default Office theme when it carries none) with
- * their tint applied, because BIFF8 has no themes; the cell then shows the colour it showed in the source.
+ * their tint applied, because BIFF8 has no themes, and palette indexes against the workbook's own palette; the cell
+ * then shows the colour it showed in the source.
  */
-import { themeXmlColors } from "@excel/chart/render/workbook-theme";
 import type { Color } from "@excel/types";
+import type { ColorResolver } from "@excel/utils/workbook-colors";
 import { FIRST_PALETTE_INDEX as FIRST_INDEX } from "@excel/xls/biff/palette";
-import {
-  applyTintRgb01,
-  CELL_THEME_PALETTE,
-  hexToRgb01,
-  LEGACY_INDEXED_PALETTE as DEFAULT_PALETTE,
-  rgb01ToHex
-} from "@utils/theme-colors";
+import { LEGACY_INDEXED_PALETTE as DEFAULT_PALETTE } from "@utils/theme-colors";
 
 /** The palette being assigned. */
 export class Palette {
@@ -30,62 +25,18 @@ export class Palette {
   /** Slots holding a colour some cell asked for, so they may not be overridden. */
   private readonly claimed = new Set<number>();
   private readonly indexByColor = new Map<string, number>();
-  private readonly theme: readonly string[];
+  private readonly resolver: ColorResolver;
   /** Colours that could not be given a slot of their own. */
   approximated = 0;
 
-  constructor(themeXml?: string) {
-    const parsed = themeXml === undefined ? undefined : themeXmlColors(themeXml);
-    // A cell's `theme` index runs lt1, dk1, lt2, dk2, then the accents and the two link colours.
-    const order = [
-      "lt1",
-      "dk1",
-      "lt2",
-      "dk2",
-      "accent1",
-      "accent2",
-      "accent3",
-      "accent4",
-      "accent5",
-      "accent6",
-      "hlink",
-      "folHlink"
-    ] as const;
-    this.theme =
-      parsed === undefined
-        ? CELL_THEME_PALETTE
-        : order.map((slot, index) =>
-            (parsed[slot] ?? CELL_THEME_PALETTE[index]!).replace(/^#/, "").toUpperCase()
-          );
+  /** `resolver` answers what a model colour shows, against the workbook's theme and palette. */
+  constructor(resolver: ColorResolver) {
+    this.resolver = resolver;
   }
 
-  /** The RGB (`RRGGBB`) a model colour means, or `undefined` for none or "automatic". */
+  /** The RGB (`RRGGBB`) a model colour means, or `undefined` for none, "automatic" or a system colour. */
   resolve(color: Partial<Color> | undefined): string | undefined {
-    if (color === undefined) {
-      return undefined;
-    }
-    if (typeof color.argb === "string" && /^[0-9a-f]{6,8}$/i.test(color.argb)) {
-      return color.argb.slice(-6).toUpperCase();
-    }
-    if (typeof color.theme === "number") {
-      const base = this.theme[color.theme];
-      if (base === undefined) {
-        return undefined;
-      }
-      return typeof color.tint === "number" && color.tint !== 0
-        ? rgb01ToHex(applyTintRgb01(hexToRgb01(base)!, color.tint))
-            .replace(/^#/, "")
-            .toUpperCase()
-        : base;
-    }
-    if (typeof color.indexed === "number") {
-      const index = color.indexed;
-      if (index < FIRST_INDEX) {
-        return DEFAULT_PALETTE[index];
-      }
-      return DEFAULT_PALETTE[index - FIRST_INDEX];
-    }
-    return undefined;
+    return this.resolver(color);
   }
 
   /**

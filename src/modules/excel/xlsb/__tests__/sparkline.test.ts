@@ -12,6 +12,7 @@ import { extractAll } from "@archive/unzip/extract";
  * specification requires to be 1, with `rwFirst == rwLast` because a sparkline occupies one cell.
  */
 import { Sparkline, Workbook, Worksheet } from "@excel";
+import { DEFAULT_COLOR_RESOLVER } from "@excel/utils/workbook-colors";
 import { iterateInterpretableRecords } from "@excel/xlsb/binary";
 import { sparklineRecords } from "@excel/xlsb/sparkline";
 import { recordSpec } from "@excel/xlsb/spec/records";
@@ -19,7 +20,7 @@ import { describe, expect, it } from "vitest";
 
 /** The records a group encodes to, by name. */
 function namesOf(group: Parameters<typeof sparklineRecords>[0]): (string | undefined)[] {
-  return sparklineRecords(group, { sheetNames: ["S"] }, "S").map(
+  return sparklineRecords(group, { sheetNames: ["S"] }, "S", DEFAULT_COLOR_RESOLVER).map(
     entry => recordSpec(entry.id)?.name
   );
 }
@@ -29,7 +30,7 @@ function payloadOf(
   group: Parameters<typeof sparklineRecords>[0],
   name: string
 ): Uint8Array | undefined {
-  const found = sparklineRecords(group, { sheetNames: ["S"] }, "S").find(
+  const found = sparklineRecords(group, { sheetNames: ["S"] }, "S", DEFAULT_COLOR_RESOLVER).find(
     entry => recordSpec(entry.id)?.name === name
   );
   return found?.payload;

@@ -255,6 +255,19 @@ Row.setNumFmt(worksheet, 2, "0.00%");
 Column.setStyle(worksheet, "revenue", { numFmt: "$#,##0.00", alignment: { horizontal: "right" } });
 ```
 
+颜色按文件的存法读回：RGB（`{ argb }`）、调色板索引（`{ indexed }`）或带色调的主题色（`{ theme, tint }`）。
+`Workbook.resolveColor` 按工作簿自己的主题和调色板给出 Excel 实际显示的 `RRGGBB`，色调的算法与 Excel 一致（已在
+Excel for Mac 上对每个主题色、`-1..1` 之间数千个色调逐一核对）：
+
+```typescript
+import { Cell, Workbook } from "documonster/excel";
+
+const fill = Cell.getFill(worksheet, "A1");
+if (fill?.type === "pattern") {
+  Workbook.resolveColor(workbook, fill.fgColor); // 2023 Office 主题下 { theme: 9, tint: 0.4 } 为 "8ED973"
+}
+```
+
 ### 数字格式
 
 ```typescript
@@ -1663,6 +1676,10 @@ token 映射，文本一侧由 `documonster/formula` 负责：`Formula.tokenize`
 **本 reader 不解释的每一个部件** —— 主题、图片、绘图、图表、打印机设置、VBA 工程。丢掉主题不是外观
 问题:`{ theme: 1 }` 这类颜色要靠它解析。
 
+**工作簿的调色板**(`COLORPALETTE`:64 个 `BrtIndexedColor` 与至多十个 `BrtMRUColor`),写法与 Excel
+自己另存的 `.xlsb` 一致。调色板决定每个 `{ indexed }` 颜色显示成什么,丢掉它,自定义调色板项里的单元格
+下次保存就会变色。
+
 **字体** —— 名称、字号、粗体、斜体、下划线、删除线、颜色、family、charset 与主题 scheme —— 以及
 **图案填充**，含带真实颜色的实心填充。`BrtFont` 没有可选字段，因此只要求加粗的单元格会读回
 "Calibri 11 加粗"；Excel 对这样的单元格也是如此处理。
@@ -2568,6 +2585,23 @@ for await (const worksheet of reader) {
   越过它之后再读，会直接报错，而不是返回空结果。
 - **共享公式中排在主单元格之前的单元格会报错。** 它的公式要读到主单元格才知道，那时该单元格已经发出去了。
   这种文件请用 `Workbook.read` 读取。
+
+使用 `styles: "cache"` 时，每个单元格都带着自己的格式，并且读取器会先读完样式和工作簿主题再交出工作表（Excel
+把这两者写在工作表之后）。这样单元格的颜色解析结果与整表读取一致：
+
+```typescript
+import { Stream, Workbook } from "documonster/excel";
+
+const reader = new Stream.WorkbookReader("colours.xlsx", { styles: "cache" });
+for await (const worksheet of reader) {
+  for await (const row of worksheet) {
+    const { fill } = Stream.getCellView(Stream.getRowCell(row, 1));
+    if (fill?.type === "pattern") {
+      console.log(Workbook.resolveColor(reader, fill.fgColor)); // Excel 显示的 "RRGGBB"
+    }
+  }
+}
+```
 
 ```typescript
 import { Stream } from "documonster/excel";

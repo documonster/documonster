@@ -10,6 +10,7 @@
 import type { HeaderFooter, IgnoredError, Margins } from "@excel/types";
 import { encodeCol } from "@excel/utils/address";
 import { slideFormula } from "@excel/utils/shared-formula";
+import type { ColorResolver } from "@excel/utils/workbook-colors";
 import {
   COLUMN_WIDTH_UNITS,
   encodeBiffRecords,
@@ -194,6 +195,8 @@ export interface WriteWorksheetPartOptions {
    * one to every sheet and writes `sharedStrings.bin` from it at the end.
    */
   readonly strings: SharedStringTable;
+  /** What a theme or palette colour shows in the workbook, cached beside it in every `BrtColor`. */
+  readonly resolveColor: ColorResolver;
   /** What a formula's sheet and name references resolve against. */
   readonly formulaContext?: PtgContext;
   /**
@@ -382,13 +385,14 @@ export function worksheetPrologueRecords(options: WriteWorksheetPartOptions): re
     pane,
     viewSettings = [],
     omitDimension = false,
-    occupiedRegions = []
+    occupiedRegions = [],
+    resolveColor
   } = options;
   const records: Emitted[] = [record("BrtBeginSheet")];
   // First in every reference workbook, before the dimension — and it carries the VBA code name,
   // which a preserved `vbaProject.bin` needs in order to resolve its own sheets. Emitted
   // unconditionally because Excel does: a sheet with no tab colour still has properties.
-  records.push(record("BrtWsProp", encodeSheetProperties(sheetProperties)));
+  records.push(record("BrtWsProp", encodeSheetProperties(sheetProperties, resolveColor)));
   if (!omitDimension) {
     records.push(record("BrtWsDim", encodeRange(usedRange(rows, occupiedRegions))));
   }
@@ -518,6 +522,7 @@ export function worksheetEpilogueRecords(
     nextCfPriority,
     sparklineGroups = [],
     sheetName = "Sheet1",
+    resolveColor,
     ignoredErrors = [],
     sheetProtectionSettings,
     validations = [],
@@ -607,7 +612,8 @@ export function worksheetEpilogueRecords(
       conditionalFormattings,
       dxfIndex,
       formulaContext,
-      nextCfPriority
+      nextCfPriority,
+      resolveColor
     );
     records.push(...formatting.records);
     unsupported.push(...formatting.lost);
@@ -772,7 +778,7 @@ export function worksheetEpilogueRecords(
   // grammar (MS-XLSB §2.1.7.62) collects every future-record collection in `FRTWORKSHEET`, which follows
   // `[LISTPARTS]` and precedes only `BrtEndSheet`. They used to sit ahead of `BrtDrawing`, placed by inference
   // from a reference workbook that had no drawing to be ahead of.
-  records.push(...sparklineRecords(sparklineGroups, formulaContext, sheetName));
+  records.push(...sparklineRecords(sparklineGroups, formulaContext, sheetName, resolveColor));
   records.push(record("BrtEndSheet"));
   return records;
 }

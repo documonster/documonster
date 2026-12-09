@@ -13,6 +13,9 @@
  * cell record holds an index into each rather than a value — `BrtCellIsst` is a number. The workbook reader already
  * handles that for XLSX by spooling a sheet that arrives before `sharedStrings`, and the same mechanism covers this.
  *
+ * With `styles: "cache"` each cell carries its whole format — font, fill, border, alignment, protection — built from the
+ * style table as the buffered reader builds it (`xlsb/cell-styles.ts`), and shared by the cells that name one format.
+ *
  * ## What a streamed read does not surface
  *
  * Measured against the buffered reader on this library's own examples, not assumed — `conditional-formatting` streams
@@ -36,6 +39,7 @@ import { rowCreate } from "@excel/core/row";
 import type { WorksheetData } from "@excel/core/worksheet";
 import { rowSetModel } from "@excel/core/worksheet-core";
 import { streamBiffRecordBatches } from "@excel/stream/xlsb-record-stream";
+import type { Style } from "@excel/types";
 import { encodeCol } from "@excel/utils/address";
 import { showsDate } from "@excel/utils/num-fmt-id";
 import { XlsbReader } from "@excel/xlsb/binary";
@@ -56,6 +60,11 @@ export interface XlsbRowContext {
   readonly numberFormatIds?: readonly (number | undefined)[];
   /** `date1904`, which shifts every serial by four years and a day. */
   readonly date1904?: boolean;
+  /**
+   * The style a cell format gives a cell, with `styles: "cache"` — as the buffered reader gives it (`cellStyleAt`) and
+   * the XML streaming reader gives an XLSX cell its own.
+   */
+  readonly cellStyle?: (styleIndex: number) => Partial<Style> | undefined;
   /** The sheet a row belongs to; the core row factory stores it as a back-pointer. */
   readonly worksheet: WorksheetData;
 }
@@ -288,12 +297,16 @@ function buildRow(
     number: number + 1,
     min: cells[0]!.column + 1,
     max: cells[cells.length - 1]!.column + 1,
-    cells: cells.map(cell => ({
-      address: `${encodeCol(cell.column)}${number + 1}`,
-      type: typeOf(cell.value),
-      ...(cell.value === null ? {} : { value: cell.value }),
-      ...(cell.styleIndex === 0 ? {} : { styleId: cell.styleIndex })
-    }))
+    cells: cells.map(cell => {
+      const style = cell.styleIndex === 0 ? undefined : context.cellStyle?.(cell.styleIndex);
+      return {
+        address: `${encodeCol(cell.column)}${number + 1}`,
+        type: typeOf(cell.value),
+        ...(cell.value === null ? {} : { value: cell.value }),
+        ...(cell.styleIndex === 0 ? {} : { styleId: cell.styleIndex }),
+        ...(style === undefined ? {} : { style })
+      };
+    })
   } as never);
   return row;
 }

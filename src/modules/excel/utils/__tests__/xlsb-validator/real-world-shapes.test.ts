@@ -1,3 +1,4 @@
+import { ZipArchive } from "@archive/zip";
 /**
  * Regressions found by running the validator against Excel-authored workbooks.
  *
@@ -11,9 +12,8 @@
  * The shapes were read off `issues.xlsb` and `any_sheets.xlsb`. An optional test at the
  * bottom runs the real thing when a corpus directory is provided.
  */
-
-import { ZipArchive } from "@archive/zip";
 import { Cell, Workbook } from "@excel";
+import { DEFAULT_COLOR_RESOLVER } from "@excel/utils/workbook-colors";
 import { validateXlsbBuffer } from "@excel/utils/xlsb-validator";
 import { guessPartRoleFromPath, isRecordStream, partRole } from "@excel/utils/xlsb-validator/roles";
 import {
@@ -56,7 +56,7 @@ const WORKBOOK = biff([
 /** Shaped the way Excel shapes a worksheet part — see `WORKBOOK` for why. */
 const WORKSHEET = biff([
   ["BrtBeginSheet"],
-  ["BrtWsProp", encodeSheetProperties(undefined)],
+  ["BrtWsProp", encodeSheetProperties(undefined, DEFAULT_COLOR_RESOLVER)],
   ["BrtWsDim", { ref: { firstRow: 0, lastRow: 0, firstColumn: 0, lastColumn: 0 } }],
   ["BrtBeginWsViews"],
   ["BrtBeginWsView", worksheetView()],

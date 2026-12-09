@@ -15,6 +15,7 @@ import {
   refuseDifferentialNumFmtId,
   writtenNumFmtId
 } from "@excel/utils/num-fmt-id";
+import type { StyleSheetColors } from "@excel/utils/workbook-colors";
 import { SHORT_DATE_NUM_FMT_ID } from "@excel/xlsx/defaultnumformats";
 import { BaseXform } from "@excel/xlsx/xform/base-xform";
 import type { WriterNamespaces } from "@excel/xlsx/xform/fragment-namespaces";
@@ -24,6 +25,7 @@ import { StaticXform } from "@excel/xlsx/xform/static-xform";
 import { BorderXform } from "@excel/xlsx/xform/style/border-xform";
 import type { CellStyleModel } from "@excel/xlsx/xform/style/cell-style-xform";
 import { CellStyleXform } from "@excel/xlsx/xform/style/cell-style-xform";
+import { ColorsXform } from "@excel/xlsx/xform/style/colors-xform";
 import { DxfEntryXform } from "@excel/xlsx/xform/style/dxf-xform";
 import { FillXform } from "@excel/xlsx/xform/style/fill-xform";
 import { FontXform } from "@excel/xlsx/xform/style/font-xform";
@@ -58,6 +60,8 @@ interface StylesModel {
    * which a write keeps (`seedDxfs`), so the XML is written back as it came.
    */
   tableStylesXml?: string;
+  /** The `<colors>` as read: the workbook's palette and recently used colours. */
+  colors?: StyleSheetColors;
   /**
    * Named-style base xf pool (OOXML `cellStyleXfs`). Index 0 is always the
    * built-in "Normal" style. Dual-mode like `styles`: rendered XML strings in
@@ -302,6 +306,8 @@ class StylesXform extends BaseXform {
   declare private index?: StyleIndex;
   /** The `<tableStyles>` to write, from {@link setTableStyles}. */
   declare private tableStylesXml?: string;
+  /** The `<colors>` to write, from {@link setColors}. */
+  declare private colors?: StyleSheetColors;
   /**
    * `addStyleModel` memo, keyed by style *content* — see {@link styleModelKey}.
    *
@@ -403,6 +409,7 @@ class StylesXform extends BaseXform {
         childXform: new CellStyleXform()
       }),
       tableStyles: new PreservedSubtreeXform(),
+      colors: new ColorsXform(),
       extLst: StylesXform.STATIC_XFORMS.extLst
     };
 
@@ -749,6 +756,7 @@ class StylesXform extends BaseXform {
     } else {
       StylesXform.STATIC_XFORMS.tableStyles.render(xmlStream);
     }
+    this.map.colors.render(xmlStream, this.colors ?? renderModel.colors);
     StylesXform.STATIC_XFORMS.extLst.render(xmlStream);
 
     xmlStream.closeNode();
@@ -807,6 +815,11 @@ class StylesXform extends BaseXform {
           this.model.tableStylesXml = tableStyles;
         }
         this.map.tableStyles.reset();
+        const colors = this.map.colors.model as StyleSheetColors | undefined;
+        if (colors !== undefined) {
+          this.model.colors = colors;
+        }
+        this.map.colors.reset();
 
         // preserve the default (first) font from the original file
         const fontsModel = this.map.fonts.model as Partial<Font>[] | undefined;
@@ -1274,6 +1287,11 @@ class StylesXform extends BaseXform {
   /** Write `xml` — the `<tableStyles>` a workbook was read with — in place of the default one. */
   setTableStyles(xml: string | undefined): void {
     this.tableStylesXml = xml;
+  }
+
+  /** Write `colors` — the palette and recently used colours a workbook was read with — as its `<colors>`. */
+  setColors(colors: StyleSheetColors | undefined): void {
+    this.colors = colors;
   }
 
   seedDxfs(dxfs: readonly (DxfStyle | undefined)[]): void {

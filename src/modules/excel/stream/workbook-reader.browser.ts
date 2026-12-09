@@ -21,6 +21,8 @@ import { streamBiffRecordBatches } from "@excel/stream/xlsb-record-stream";
 import type { StreamedRecord } from "@excel/stream/xlsb-record-stream";
 import { XlsbWorksheetReader } from "@excel/stream/xlsb-worksheet-stream-reader";
 import type {
+  Color,
+  Style,
   WorksheetState,
   Font,
   WorkbookProperties,
@@ -42,9 +44,12 @@ import {
   getWorksheetNoFromWorksheetRelsPath,
   normalizeZipPath,
   OOXML_PATHS,
+  resolveRelTarget,
   worksheetRelTarget
 } from "@excel/utils/ooxml-paths";
 import { createPartDecoder } from "@excel/utils/part-decoder";
+import type { ColorResolver, StyleSheetColors } from "@excel/utils/workbook-colors";
+import { colorResolver } from "@excel/utils/workbook-colors";
 import { createInterpretableRecordFilter } from "@excel/xlsb/binary";
 import { s } from "@utils/schema";
 import type { SchemaMatches } from "@utils/schema";
@@ -85,6 +90,7 @@ function getXlsbWorksheetNo(path: string): number | undefined {
   return match === null ? undefined : parseInt(match[1]!, 10);
 }
 import type { SharedStringValue } from "@excel/utils/shared-strings";
+import { RelType } from "@excel/xlsx/rel-type";
 import { WorkbookXform } from "@excel/xlsx/xform/book/workbook-xform";
 import { MetadataXform } from "@excel/xlsx/xform/core/metadata-xform";
 import { RelationshipsXform } from "@excel/xlsx/xform/core/relationships-xform";
@@ -108,7 +114,9 @@ export interface InternalWorksheetOptions {
   hyperlinks?: "cache" | "emit" | "ignore";
   /**
    * `"cache"` reads the style table, which is what tells a date from a number: with `"ignore"` (the default) a date
-   * cell reads as its serial number (`43845`), and cells carry no number format.
+   * cell reads as its serial number (`43845`), and cells carry no number format. With `"cache"` each cell carries its
+   * whole format, a worksheet is handed out only once the styles part and the theme it names have been read (Excel
+   * writes both after the sheets), and `Workbook.resolveColor` resolves the reader's colours.
    */
   styles?: "cache" | "ignore";
   /** `"emit"` raises an `entry` event for each part of the package as it is reached; `"ignore"` (the default) does not. */
@@ -202,7 +210,9 @@ export interface WorkbookReaderOptions {
   hyperlinks?: "cache" | "emit" | "ignore";
   /**
    * `"cache"` reads the style table, which is what tells a date from a number: with `"ignore"` (the default) a date
-   * cell reads as its serial number (`43845`), and cells carry no number format.
+   * cell reads as its serial number (`43845`), and cells carry no number format. With `"cache"` each cell carries its
+   * whole format, a worksheet is handed out only once the styles part and the theme it names have been read (Excel
+   * writes both after the sheets), and `Workbook.resolveColor` resolves the reader's colours.
    */
   styles?: "cache" | "ignore";
   /** `"emit"` raises an `entry` event for each part of the package as it is reached; `"ignore"` (the default) does not. */
@@ -491,6 +501,21 @@ export abstract class WorkbookReaderBase<
   /** Beside {@link _xlsbNumberFormats}: the built-in ids of the formats with no code, which a date may be. */
   protected _xlsbKeptFormatIds?: readonly (number | undefined)[];
   protected _sheetByRelId?: Record<string, SheetMetadata>;
+  /**
+   * The theme parts read, by lower-case path — with `styles: "cache"` only. The one the workbook relates to as its
+   * theme is what its theme colours resolve against; see {@link _resolveColor}.
+   */
+  protected _themeParts = new Map<string, string>();
+  /** Whether the styles part — XML or binary — has been read. */
+  protected _stylesRead = false;
+  /** `styles.bin`'s palette and recently used colours. */
+  protected _xlsbColors?: StyleSheetColors;
+  /** The style each cell format of `styles.bin` gives a cell, with `styles: "cache"`; by format index. */
+  protected _xlsbCellStyle?: (styleIndex: number) => Partial<Style> | undefined;
+  /** Whether every part of the package has been reached. */
+  protected _entriesRead = false;
+  /** {@link _resolveColor}'s resolver, once the parts it reads are in. */
+  private _colors?: ColorResolver;
   /** The read's yield point, shared by every part so the budget counts the work of the whole read. */
   private _yieldPoint = createYieldBudget();
 
@@ -1001,7 +1026,79 @@ export abstract class WorkbookReaderBase<
     if (this.options.styles === "cache") {
       this.styles = new StylesXform();
       await parseXformStream(this.styles, this._readPart(this._iterate(entry)));
+      this._stylesRead = true;
     }
+  }
+
+  /** A theme part, kept as text: what the workbook's theme colours resolve against. */
+  private async _parseTheme(
+    path: string,
+    entry: IterableStreamLike<Uint8Array | string>
+  ): Promise<void> {
+    const decoder = createPartDecoder();
+    let text = "";
+    for await (const chunk of this._readPart(this._iterate(entry))) {
+      text += typeof chunk === "string" ? chunk : decoder.decode(chunk, { stream: true });
+    }
+    this._themeParts.set(path.toLowerCase(), text + decoder.decode());
+  }
+
+  /** The path of the part the workbook relates to as `type`, or `undefined` when it relates to none. */
+  private _workbookPart(type: string): string | undefined {
+    const relationship = this.workbookRels?.find(
+      rel => rel.Type === type && (rel as { TargetMode?: string }).TargetMode !== "External"
+    );
+    return relationship === undefined
+      ? undefined
+      : resolveRelTarget("xl/", relationship.Target).toLowerCase();
+  }
+
+  /**
+   * Whether the workbook's formatting — its styles part and the theme it relates to — has been read, as a worksheet
+   * needs it before its cells can be handed out with `styles: "cache"`. A package that has neither part is read once
+   * its relationships say so; one whose relationships name a part it does not contain, once every part is reached.
+   */
+  protected _formattingRead(): boolean {
+    if (this.options.styles !== "cache" || this._entriesRead) {
+      return true;
+    }
+    if (this.workbookRels === undefined) {
+      return false;
+    }
+    const theme = this._workbookPart(RelType.Theme);
+    return (
+      (this._stylesRead || this._workbookPart(RelType.Styles) === undefined) &&
+      (theme === undefined || this._themeParts.has(theme))
+    );
+  }
+
+  /**
+   * `Workbook.resolveColor` on this reader: a colour against the workbook's own theme and palette, once the reader has
+   * read them — which, with `styles: "cache"`, is before it hands out a worksheet.
+   * @internal
+   */
+  _resolveColor(color: Partial<Color> | undefined): string | undefined {
+    if (this.options.styles !== "cache") {
+      throw new ExcelStreamStateError(
+        "Workbook.resolveColor",
+        'a streaming workbook reader reads the theme and palette with { styles: "cache" } only'
+      );
+    }
+    if (!this._formattingRead()) {
+      throw new ExcelStreamStateError(
+        "Workbook.resolveColor",
+        "the reader has not read the workbook's theme and styles yet; they are read before the first worksheet is " +
+          "handed out"
+      );
+    }
+    if (this._colors === undefined) {
+      const theme = this._workbookPart(RelType.Theme);
+      this._colors = colorResolver(
+        theme === undefined ? undefined : this._themeParts.get(theme),
+        this._xlsbColors ?? this.styles.model?.colors
+      );
+    }
+    return this._colors(color);
   }
 
   private async _parseMetadata(entry: IterableStreamLike<Uint8Array | string>): Promise<void> {
@@ -1058,6 +1155,21 @@ export abstract class WorkbookReaderBase<
     const table = reader.finish();
     this._xlsbNumberFormats = table.numberFormats;
     this._xlsbKeptFormatIds = table.numberFormatIds;
+    this._xlsbColors = table.colors;
+    this._stylesRead = true;
+    if (this.options.styles === "cache") {
+      // A cell's whole format, as the XML streaming reader gives an XLSX cell its own — once per format, shared by the
+      // cells that name it, as the buffered reader shares it.
+      const { styleWithNumberFormatId } = await import("@excel/xlsb/cell-styles");
+      const byIndex = new Map<number, Partial<Style> | undefined>();
+      this._xlsbCellStyle = index => {
+        if (!byIndex.has(index)) {
+          const style = styleWithNumberFormatId(table, index);
+          byIndex.set(index, Object.keys(style).length === 0 ? undefined : style);
+        }
+        return byIndex.get(index);
+      };
+    }
   }
 
   /**
@@ -1111,6 +1223,7 @@ export abstract class WorkbookReaderBase<
       ...(this._xlsbWorkbook?.date1904 === undefined
         ? {}
         : { date1904: this._xlsbWorkbook.date1904 }),
+      ...(this._xlsbCellStyle === undefined ? {} : { cellStyle: this._xlsbCellStyle }),
       part: `xl/worksheets/sheet${sheetNo}.bin`
     };
     (reader as { sheetNo?: number }).sheetNo = sheetNoNumber;
@@ -1282,6 +1395,14 @@ export abstract class WorkbookReaderBase<
               continue;
             }
 
+            if (
+              this.options.styles === "cache" &&
+              /^xl\/theme\/[^/]+\.xml$/i.test(normalizedPath)
+            ) {
+              await this._parseTheme(normalizedPath, boundedPart(entry, this._maxEntrySize));
+              continue;
+            }
+
             switch (xlsbPartKind(normalizedPath)) {
               case "workbook":
                 await this._parseXlsbWorkbook(boundedPart(entry, this._maxEntrySize));
@@ -1303,7 +1424,11 @@ export abstract class WorkbookReaderBase<
               // The same prerequisite test the XML branch makes, for the same reason: a cell record holds an index into
               // the shared-string table rather than a string, so a sheet that arrives first has to be spooled and come
               // back later. `_storeWaitingWorksheet` is shared.
-              if (this._xlsbSharedStrings !== undefined && !!this._xlsbWorkbook) {
+              if (
+                this._xlsbSharedStrings !== undefined &&
+                !!this._xlsbWorkbook &&
+                this._formattingRead()
+              ) {
                 const part = handOut(this._readPart(this._iterate(entry)), `worksheet ${sheetNo}`);
                 yield* this._parseXlsbWorksheet(part.chunks, sheetNo);
                 await releasePart(entry, part, false);
@@ -1320,10 +1445,13 @@ export abstract class WorkbookReaderBase<
               // Performance: only wait for sharedStrings when they are actually needed.
               // Also require workbook.xml to be parsed so worksheet name, id, and state
               // can be resolved from workbook metadata before the worksheet event fires.
+              // With `styles: "cache"` the formatting too: Excel writes the styles part after the sheets, and a sheet
+              // read first handed out every cell with no style — dates as serial numbers.
               const hasPrerequisites =
                 !!this.workbookRels &&
                 !!this.model &&
-                (this.options.sharedStrings !== "cache" || !!this.sharedStrings);
+                (this.options.sharedStrings !== "cache" || !!this.sharedStrings) &&
+                this._formattingRead();
               if (hasPrerequisites) {
                 const part = handOut(this._readPart(this._iterate(entry)), `worksheet ${sheetNo}`);
                 yield* this._parseWorksheet(part.chunks, sheetNo);
@@ -1354,6 +1482,7 @@ export abstract class WorkbookReaderBase<
         entry.autodrain();
       }
       completed = true;
+      this._entriesRead = true;
       // Sheets are spooled until the workbook part names them, so none has been handed out yet: a package that never
       // delivered one is not a workbook, as `Workbook.read` reports it, rather than a read that ends with nothing.
       if (!this.model && !this._xlsbWorkbook) {

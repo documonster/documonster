@@ -59,8 +59,13 @@ import {
 import type { Worksheet } from "@excel/core/worksheet";
 import { ExcelStreamStateError } from "@excel/errors";
 import { checkAutoFilter } from "@excel/surface/argument-checks";
-import type { StreamWorkbook, StreamWorksheet } from "@excel/surface/stream-targets";
+import type {
+  StreamWorkbook,
+  StreamWorkbookReader,
+  StreamWorksheet
+} from "@excel/surface/stream-targets";
 import {
+  asStreamReader,
   asStreamWorkbook,
   refuseStreamWorkbook,
   workbookOnly
@@ -69,6 +74,7 @@ import { setModel as surfaceSetModel } from "@excel/surface/workbook-model";
 import type {
   AddWorksheetOptions,
   AutoFilter,
+  Color,
   Font,
   HeaderFooter,
   NamedStyle,
@@ -84,7 +90,8 @@ import { copyPlain } from "@excel/utils/copy-plain";
 import { copyStyle, copyStyleFacet } from "@excel/utils/copy-style";
 import { splitPasswordOptions } from "@excel/utils/sheet-protection";
 import { checkSheetSettings } from "@excel/utils/sheet-settings-checks";
-import { checkStyleFacet } from "@excel/utils/style-checks";
+import { checkColor, checkStyleFacet } from "@excel/utils/style-checks";
+import { workbookColorResolver } from "@excel/utils/workbook-colors";
 import { isRecordArgument } from "@utils/object";
 import { s } from "@utils/schema";
 import type { SchemaMatches } from "@utils/schema";
@@ -270,6 +277,48 @@ export function getDefaultStyle(wb: WorkbookData | StreamWorkbook): Partial<Styl
   checkWorkbook(wb);
   const style = (wb as WorkbookData)._defaultStyle;
   return style === undefined ? undefined : (copyStyle(style) as Partial<Style>);
+}
+
+/**
+ * The colour Excel shows for `color` — a font, fill or border colour as the workbook stores it — as `RRGGBB`.
+ *
+ * An `argb` is that colour without its alpha. An `indexed` colour is the workbook's palette entry (its
+ * `<indexedColors>`, the default palette where it replaces none). A `theme` colour is that slot of the workbook's
+ * theme — the part the workbook relates to as its theme, or the default Office theme for a workbook that has none, as a
+ * streaming writer's does — with its `tint` applied as Excel applies it, to the 16-bit tint Excel stores (checked
+ * against Excel for Mac on every theme slot, at 4,800 tints across `-1..1`).
+ *
+ * A streaming reader (`Stream.WorkbookReader`) answers for the workbook it is reading, with `styles: "cache"`: it reads
+ * the theme and the palette before it hands out the first worksheet, so a colour of any cell it hands out resolves.
+ *
+ * @throws {ExcelStreamStateError} On a streaming reader without `styles: "cache"`, or before it has read them.
+ *
+ * `undefined` for no colour or an automatic one (`{}`), and for one with no colour of its own: a system colour
+ * (`indexed` 64 and up — Excel shows a font in 64 black but a fill in it white) or a theme index past the scheme's
+ * twelve.
+ *
+ * @example
+ * ```ts
+ * import { Cell, Workbook } from "documonster/excel";
+ *
+ * const fill = Cell.getFill(ws, "A1");
+ * const rgb = fill?.type === "pattern" ? Workbook.resolveColor(wb, fill.fgColor) : undefined; // "8ED973"
+ * ```
+ */
+export function resolveColor(
+  wb: WorkbookData | StreamWorkbook | StreamWorkbookReader,
+  color: Partial<Color> | undefined
+): string | undefined {
+  const reader = asStreamReader(wb);
+  const writer = reader ? undefined : asStreamWorkbook(wb);
+  if (!reader && !writer) {
+    checkWorkbook(wb);
+  }
+  checkColor("Workbook.resolveColor", "color", color);
+  if (reader) {
+    return reader._resolveColor(color);
+  }
+  return workbookColorResolver(writer ? undefined : (wb as WorkbookData))(color);
 }
 
 /**

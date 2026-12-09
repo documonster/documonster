@@ -21,9 +21,9 @@ import type {
 } from "@pdf/types";
 import {
   CELL_THEME_PALETTE,
-  LEGACY_INDEXED_PALETTE,
+  defaultIndexedColor,
   hexToRgb01,
-  applyTintRgb01
+  tintSpreadsheetColor
 } from "@utils/theme-colors";
 
 // =============================================================================
@@ -44,7 +44,8 @@ export function argbToPdfColor(argb: string | undefined): PdfColor | null {
 
 /**
  * Convert a color data object to PDF color.
- * Handles ARGB, theme-based, and indexed colors.
+ * Handles ARGB, theme-based, and indexed colors — the last two against the default Office theme and palette, since
+ * the PDF input model carries no workbook; a workbook's own are resolved before they get here (`excel-bridge.ts`).
  */
 export function excelColorToPdf(color: Partial<PdfColorData> | undefined): PdfColor | null {
   if (!color) {
@@ -56,17 +57,13 @@ export function excelColorToPdf(color: Partial<PdfColorData> | undefined): PdfCo
     return argbToPdfColor(color.argb);
   }
 
-  // Theme colors with optional tint
+  // Theme colors with optional tint, applied as Excel applies it
   if (color.theme !== undefined) {
-    const base = themeColorToPdf(color.theme);
-    if (!base) {
+    const base = CELL_THEME_PALETTE[color.theme];
+    if (base === undefined) {
       return null;
     }
-    const tint = color.tint;
-    if (tint !== undefined && tint !== 0) {
-      return applyTint(base, tint);
-    }
-    return base;
+    return hexToRgb01(tintSpreadsheetColor(base, color.tint ?? 0));
   }
 
   // Indexed colors (legacy Excel color palette)
@@ -74,17 +71,6 @@ export function excelColorToPdf(color: Partial<PdfColorData> | undefined): PdfCo
     return indexedColorToPdf(color.indexed);
   }
 
-  return null;
-}
-
-/**
- * Map a cell-colour theme index to a PDF colour using the default Office
- * palette in SpreadsheetML cell order (0=lt1, 1=dk1, 2=lt2, 3=dk2, …).
- */
-function themeColorToPdf(themeIndex: number): PdfColor | null {
-  if (themeIndex >= 0 && themeIndex < CELL_THEME_PALETTE.length) {
-    return hexToRgb01(CELL_THEME_PALETTE[themeIndex]);
-  }
   return null;
 }
 
@@ -99,23 +85,7 @@ function indexedColorToPdf(index: number): PdfColor | null {
   if (index === 65) {
     return { r: 1, g: 1, b: 1 }; // System background (white)
   }
-  // 0–7 repeat 8–15 of the legacy palette (ECMA-376 §18.8.27 indexedColors).
-  const paletteIndex = index < 8 ? index : index - 8;
-  if (index >= 0 && paletteIndex < LEGACY_INDEXED_PALETTE.length) {
-    return argbToPdfColor(LEGACY_INDEXED_PALETTE[paletteIndex]) ?? null;
-  }
-  return null;
-}
-
-/**
- * Apply a tint value to a color.
- * Tint range: -1.0 (fully dark) to +1.0 (fully light).
- * Negative tint darkens, positive tint lightens.
- *
- * @see OOXML §18.8.19 - tint formula
- */
-export function applyTint(color: PdfColor, tint: number): PdfColor {
-  return applyTintRgb01(color, tint);
+  return argbToPdfColor(defaultIndexedColor(index));
 }
 
 /**

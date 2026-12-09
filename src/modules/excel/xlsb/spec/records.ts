@@ -187,6 +187,11 @@ const SCOPE_PAIRS: readonly (readonly [number, number, string, string])[] = [
   [0x0269, 0x026a, "BrtBeginCellXFs", "BrtEndCellXFs"],
   [0x0272, 0x0273, "BrtBeginCellStyleXFs", "BrtEndCellStyleXFs"],
   [0x026b, 0x026c, "BrtBeginStyles", "BrtEndStyles"],
+  // The workbook's palette and recently used colours (`COLORPALETTE`), after the table styles: Excel's save of a
+  // workbook with a custom `<indexedColors>` writes all three pairs, the begin records with no payload.
+  [0x01d9, 0x01da, "BrtBeginColorPalette", "BrtEndColorPalette"],
+  [0x0235, 0x0236, "BrtBeginIndexedColors", "BrtEndIndexedColors"],
+  [0x0239, 0x023a, "BrtBeginMRUColors", "BrtEndMRUColors"],
 
   // Table part.
   [0x0157, 0x0158, "BrtBeginList", "BrtEndList"],
@@ -640,6 +645,20 @@ const UNSCOPED_RECORDS: readonly BiffRecordSpec[] = [
   { id: 0x0413, name: "BrtSparkline" },
   // A differential format, which a `BrtBeginCFRule.dxfId` indexes.
   { id: 0x01fb, name: "BrtDXF" },
+  // One palette entry ([MS-XLSB] 2.4.697): `bRed`, `bGreen`, `bBlue` and a byte that is ignored, which Excel writes as
+  // 0xFF. The entry's position in `BrtBeginIndexedColors` is the index a colour names.
+  {
+    id: 0x01db,
+    name: "BrtIndexedColor",
+    fields: [
+      { name: "bRed", type: "u8" },
+      { name: "bGreen", type: "u8" },
+      { name: "bBlue", type: "u8" },
+      { name: "reserved", type: "u8" }
+    ]
+  },
+  // One recently used colour: a `BrtColor`, as Excel writes the theme ones with their resolved RGB.
+  { id: 0x023c, name: "BrtMRUColor" },
   { id: 0x0289, name: "BrtCellIgnoreEC" },
   { id: 0x01aa, name: "BrtArrFmla" },
   // The cell-metadata index (one-based, into the metadata part's `BrtMdb` list) of the cell record that follows.
@@ -887,6 +906,9 @@ export const OBSERVED_PAYLOAD_SIZES: ReadonlyMap<string, number> = new Map([
   ["BrtEndWsView", 0],
   ["BrtEndWsViews", 0],
   ["BrtFill", 68],
+  // Fixed by [MS-XLSB] 2.4.697 (four bytes) and by the `BrtColor` it holds (eight).
+  ["BrtIndexedColor", 4],
+  ["BrtMRUColor", 8],
   ["BrtMargins", 48],
   ["BrtPrintOptions", 2],
   ["BrtRowHdr", 25],

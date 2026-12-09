@@ -1,4 +1,5 @@
 import type { Font } from "@excel/types";
+import { DEFAULT_COLOR_RESOLVER, workbookColorResolver } from "@excel/utils/workbook-colors";
 import { encodeColor, readColor } from "@excel/xlsb/color";
 /**
  * `BrtFont`, `BrtFill` and `BrtColor` against Excel's own bytes.
@@ -111,7 +112,7 @@ describe("BrtFont read against Excel's own bytes", () => {
   it("reproduces every byte Excel wrote, except a colour it cannot resolve", () => {
     for (const { file, payload } of REAL_FONTS) {
       const raw = hexBytes(payload);
-      const reEncoded = encodeFont(readFont(raw, "styles")!);
+      const reEncoded = encodeFont(readFont(raw, "styles")!, DEFAULT_COLOR_RESOLVER);
       expect(reEncoded.length, file).toBe(raw.length);
 
       // Which positions may differ depends on the font, and naming them exactly is stronger than
@@ -168,7 +169,7 @@ describe("BrtFont read against Excel's own bytes", () => {
       { color: { indexed: 8 } },
       { charset: 134, family: 2, scheme: "minor" as const, name: "等线" }
     ]) {
-      const read = readFont(encodeFont(font), "styles");
+      const read = readFont(encodeFont(font, DEFAULT_COLOR_RESOLVER), "styles");
       expect(read, JSON.stringify(font)).toMatchObject(font);
     }
   });
@@ -198,45 +199,79 @@ describe("BrtColor against Excel's own bytes", () => {
 
   it("writes an RGB colour byte-identically to Excel", () => {
     // Including the 0xff index byte, which is what Excel puts there for an RGB colour.
-    expect(toHex(encodeColor({ argb: "FFFFFFFF" }))).toBe("05 ff 00 00 ff ff ff ff");
+    expect(toHex(encodeColor({ argb: "FFFFFFFF" }, DEFAULT_COLOR_RESOLVER))).toBe(
+      "05 ff 00 00 ff ff ff ff"
+    );
   });
 
   it("puts the bytes in R G B A order, not A R G B", () => {
     // Opaque pure red. Getting this backwards yields a plausible-looking wrong colour rather
     // than an error, which is why it is asserted rather than assumed.
-    expect(toHex(encodeColor({ argb: "FFFF0000" }))).toBe("05 ff 00 00 ff 00 00 ff");
+    expect(toHex(encodeColor({ argb: "FFFF0000" }, DEFAULT_COLOR_RESOLVER))).toBe(
+      "05 ff 00 00 ff 00 00 ff"
+    );
     expect(readColor(new BinaryReader(hexBytes("05 ff 00 00 ff 00 00 ff")))).toEqual({
       argb: "FFFF0000"
     });
   });
 
   it("treats six hex digits as an opaque colour", () => {
-    expect(readColor(new BinaryReader(encodeColor({ argb: "00FF00" })))).toEqual({
+    expect(
+      readColor(new BinaryReader(encodeColor({ argb: "00FF00" }, DEFAULT_COLOR_RESOLVER)))
+    ).toEqual({
       argb: "FF00FF00"
     });
   });
 
-  it("writes a theme colour the way Excel does, and leaves an indexed one alone", () => {
-    // **This asserted `06 04 …` with the alpha clear, and said so on the reasoning that a theme slot is resolved by the
-    // consumer — "the one bit pattern here the corpus does not contain".** The corpus contains it now: all fifteen
-    // `BrtFont` records across the oracle's reference workbooks write `07 01 00 00 00 00 00 ff`, so `fValidRGB` is set
-    // and the alpha is opaque. Read as `BGRA`, an alpha of zero would mean fully transparent, which is what made the old
-    // reading wrong rather than merely different.
-    //
-    // The indexed form is unchanged, because no reference file exercises it — the same standard, applied to a case that
-    // still has no evidence.
-    expect(toHex(encodeColor({ theme: 4 }))).toBe("07 04 00 00 00 00 00 ff");
-    expect(toHex(encodeColor({ indexed: 8 }))).toBe("02 08 00 00 00 00 00 00");
+  it("caches the colour a theme slot or palette entry shows, as Excel does", () => {
+    // Excel for Mac 16.115.3's own `.xlsb` save of `palette-theme.excel.xlsb` (issue #285), fill by fill: the
+    // theme colour carries its tinted RGB, the palette colour the workbook's own entry — both with `fValidRGB` set.
+    // This wrote zeros with the bit set, which states that every theme colour is black.
+    const resolve = workbookColorResolver({
+      _colors: {
+        indexed: Array.from({ length: 64 }, (_, index) => (index === 44 ? "FF00B050" : "FF000000"))
+      },
+      _themes: {
+        theme1: `<a:theme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:themeElements><a:clrScheme name="x"><a:accent6><a:srgbClr val="4EA72E"/></a:accent6></a:clrScheme></a:themeElements></a:theme>`
+      }
+    });
+    expect(toHex(encodeColor({ theme: 9, tint: 0.3999755851924192 }, resolve))).toBe(
+      "07 09 32 33 8e d9 73 ff"
+    );
+    expect(toHex(encodeColor({ indexed: 44 }, resolve))).toBe("03 2c 00 00 00 b0 50 ff");
+    // The two system colours, as Excel caches them in every fill it writes.
+    expect(toHex(encodeColor({ indexed: 64 }, resolve))).toBe("03 40 00 00 00 00 00 ff");
+    expect(toHex(encodeColor({ indexed: 65 }, resolve))).toBe("03 41 00 00 ff ff ff ff");
+    // Theme 1 is the dark text colour, black — the fifteen `BrtFont` records of the oracle's reference workbooks.
+    expect(toHex(encodeColor({ theme: 1 }, DEFAULT_COLOR_RESOLVER))).toBe(
+      "07 01 00 00 00 00 00 ff"
+    );
+  });
+
+  it("states no colour for an index that has none of its own", () => {
+    // `fValidRGB` clear: the specification's "the four bytes MUST be ignored". Set, it would claim a colour.
+    expect(toHex(encodeColor({ theme: 12 }, DEFAULT_COLOR_RESOLVER))).toBe(
+      "06 0c 00 00 00 00 00 00"
+    );
+    expect(toHex(encodeColor({ indexed: 81 }, DEFAULT_COLOR_RESOLVER))).toBe(
+      "02 51 00 00 00 00 00 00"
+    );
   });
 
   it("prefers an explicit RGB over a theme slot over a palette index", () => {
     // A model colour may carry all three; only one fits.
     expect(
-      readColor(new BinaryReader(encodeColor({ argb: "FF102030", theme: 4, indexed: 8 })))
+      readColor(
+        new BinaryReader(
+          encodeColor({ argb: "FF102030", theme: 4, indexed: 8 }, DEFAULT_COLOR_RESOLVER)
+        )
+      )
     ).toEqual({
       argb: "FF102030"
     });
-    expect(readColor(new BinaryReader(encodeColor({ theme: 4, indexed: 8 })))).toEqual({
+    expect(
+      readColor(new BinaryReader(encodeColor({ theme: 4, indexed: 8 }, DEFAULT_COLOR_RESOLVER)))
+    ).toEqual({
       theme: 4
     });
   });
@@ -265,7 +300,7 @@ describe("BrtFill", () => {
       fgColor: { argb: "FF00FF00" },
       bgColor: { argb: "FFFFFFFF" }
     };
-    expect(readFill(encodeFill(fill), "styles")).toEqual(fill);
+    expect(readFill(encodeFill(fill, DEFAULT_COLOR_RESOLVER), "styles")).toEqual(fill);
   });
 
   it("writes the two mandatory entries byte-identically to Excel", () => {
@@ -284,9 +319,12 @@ describe("BrtFill", () => {
   });
 
   it("is 68 bytes, whatever it holds", () => {
-    expect(encodeFill(undefined)).toHaveLength(68);
+    expect(encodeFill(undefined, DEFAULT_COLOR_RESOLVER)).toHaveLength(68);
     expect(
-      encodeFill({ type: "pattern", pattern: "solid", fgColor: { argb: "FF0000FF" } })
+      encodeFill(
+        { type: "pattern", pattern: "solid", fgColor: { argb: "FF0000FF" } },
+        DEFAULT_COLOR_RESOLVER
+      )
     ).toHaveLength(68);
   });
 
@@ -295,15 +333,18 @@ describe("BrtFill", () => {
     // establish, or dropping the fill and losing the colour along with the gradient.
     expect(
       readFill(
-        encodeFill({
-          type: "gradient",
-          gradient: "angle",
-          degree: 90,
-          stops: [
-            { position: 0, color: { argb: "FFFF0000" } },
-            { position: 1, color: { argb: "FF0000FF" } }
-          ]
-        }),
+        encodeFill(
+          {
+            type: "gradient",
+            gradient: "angle",
+            degree: 90,
+            stops: [
+              { position: 0, color: { argb: "FFFF0000" } },
+              { position: 1, color: { argb: "FF0000FF" } }
+            ]
+          },
+          DEFAULT_COLOR_RESOLVER
+        ),
         "styles"
       )
     ).toEqual({ type: "pattern", pattern: "solid", fgColor: { argb: "FFFF0000" } });
@@ -326,7 +367,7 @@ describe("the default font", () => {
   const COLOUR_AT = 12;
 
   it("carries theme slot 1, the way Excel and the XLSX writer both do", () => {
-    const payload = defaultFont();
+    const payload = defaultFont(undefined, DEFAULT_COLOR_RESOLVER);
     // `fValidRGB` **set**, kind 3 (theme) in the upper seven bits, then the slot — `07 01`, which is what all fifteen of
     // the oracle's reference `BrtFont` records carry. This asserted `0x06` while the encoder cleared the bit.
     expect(payload[COLOUR_AT]).toBe(0x07);
@@ -338,12 +379,12 @@ describe("the default font", () => {
   it("is not the automatic colour", () => {
     // The exact bytes this used to write. Named rather than left implicit, because `01 40 …` is a legal
     // `BrtColor` — it is simply the wrong one, which is why nothing structural caught it.
-    const payload = defaultFont();
+    const payload = defaultFont(undefined, DEFAULT_COLOR_RESOLVER);
     expect([payload[COLOUR_AT], payload[COLOUR_AT + 1]]).not.toEqual([0x01, 0x40]);
   });
 
   it("still lets a workbook override it", () => {
-    const payload = defaultFont({ color: { argb: "FFFF0000" } });
+    const payload = defaultFont({ color: { argb: "FFFF0000" } }, DEFAULT_COLOR_RESOLVER);
     // Kind 2 (rgb) with `fValidRGB` set: an explicit colour must not be overridden by the baseline.
     expect(payload[COLOUR_AT]).toBe(0x05);
   });

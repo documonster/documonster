@@ -1765,6 +1765,9 @@ function prepareModel(workbook: Workbook, model: any, options: any): void {
   if (model.tableStylesXml !== undefined && model.dxfs && model.styles.setTableStyles) {
     model.styles.setTableStyles(model.tableStylesXml);
   }
+  if (model.colors !== undefined && model.styles.setColors) {
+    model.styles.setColors(model.colors);
+  }
 
   const workbookXform = new WorkbookXform();
   const worksheetXform = new WorkSheetXform();

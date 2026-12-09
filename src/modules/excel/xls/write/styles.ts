@@ -38,6 +38,7 @@ import { type CellFormatTable, type InternedFormat, type NamedStyleLike } from "
 import type { XfFlags } from "@excel/xlsb/write/types";
 import { builtinNumberFormatId } from "@excel/xlsx/defaultnumformats";
 import { BinaryWriter, concatUint8Arrays } from "@utils/binary";
+import { storedTint } from "@utils/theme-colors";
 
 /** The most `XF` records BIFF8 allows ([MS-XLS] 2.4.353: `ixfe` is 12 bits wide in a cell's parent field). */
 const MAX_XF_COUNT = 4050;
@@ -185,10 +186,13 @@ export function buildStyleRecords(options: {
     // The font as the model states it — font 0 is the workbook's default — not merged with the default font: a
     // colour or scheme the model leaves out is not stated, as Excel states none for such a font.
     const fontIndex = table.fontIndex(facets?.font);
-    xfExtensions.push(
-      encodeXfExtensions(fontIndex === 0 ? baseFont : (table.fontEntries[fontIndex] ?? {}), facets)
+    const extension = encodeXfExtensions(
+      fontIndex === 0 ? baseFont : (table.fontEntries[fontIndex] ?? {}),
+      facets
     );
+    xfExtensions.push(extension);
     return encodeXf({
+      hasExtension: extension !== undefined,
       font: fontIndexOf(table.fontIndex(facets?.font)),
       format: formatIdOf(facets),
       style,
@@ -391,6 +395,8 @@ function outlineStyleXf(): Uint8Array {
 
 /** An `XF` record — twenty bytes. */
 function encodeXf(options: {
+  /** Whether an `XFExt` follows for this XF — `fHasXFExt`, without which Excel shows the palette's colour. */
+  readonly hasExtension?: boolean;
   readonly font: number;
   readonly format: number;
   readonly style: boolean;
@@ -479,6 +485,9 @@ function encodeXf(options: {
           ((bottom.color & 0x7f) << 7) |
           ((diagonalColor & 0x7f) << 14) |
           ((diagonalStyle & 0x0f) << 21) |
+          // `fHasXFExt` ([MS-XLS] 2.4.353): Excel sets it on every XF it writes an `XFExt` for, and honours the
+          // `XFExt` by it — with the bit clear it showed the palette's entry, the nearest colour once the 56 ran out.
+          (options.hasExtension === true ? 1 << 25 : 0) |
           ((pattern & 0x3f) << 26)) >>>
           0
       )
@@ -535,7 +544,8 @@ function fullColor(
   if (color === undefined) {
     return undefined;
   }
-  const tint = Math.round(Math.max(-1, Math.min(1, color.tint ?? 0)) * 32767);
+  // Truncated, as Excel stores a tint: the colour it shows is the one that stored tint gives.
+  const tint = storedTint(color.tint ?? 0);
   const writer = new BinaryWriter();
   if (typeof color.theme === "number") {
     writer

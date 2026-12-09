@@ -1,3 +1,4 @@
+import { ZipArchive } from "@archive/zip";
 /**
  * BIFF12 validation at the package level.
  *
@@ -6,8 +7,7 @@
  * cross-part index counts, and the ordering discipline that stops a part which failed
  * framing from generating a cascade of invented problems in the checks after it.
  */
-
-import { ZipArchive } from "@archive/zip";
+import { DEFAULT_COLOR_RESOLVER } from "@excel/utils/workbook-colors";
 import { validateXlsbBuffer } from "@excel/utils/xlsb-validator";
 import {
   bookView,
@@ -50,7 +50,7 @@ const WORKBOOK = biff([
 function sheet(rows = 1): Uint8Array {
   return biff([
     ["BrtBeginSheet"],
-    ["BrtWsProp", encodeSheetProperties(undefined)],
+    ["BrtWsProp", encodeSheetProperties(undefined, DEFAULT_COLOR_RESOLVER)],
     ["BrtWsDim", { ref: { firstRow: 0, lastRow: rows - 1, firstColumn: 0, lastColumn: 0 } }],
     ["BrtBeginWsViews"],
     ["BrtBeginWsView", worksheetView()],

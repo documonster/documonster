@@ -18,6 +18,7 @@ import type { WorksheetWriter } from "@excel/stream/worksheet-writer";
 
 // The public names, for signatures: each platform's `Stream` entry names its own writers.
 export type {
+  WorkbookReader as StreamWorkbookReader,
   WorkbookWriter as StreamWorkbook,
   WorksheetWriter as StreamWorksheet
 } from "@excel/surface/stream";
@@ -35,6 +36,15 @@ export function asStreamWorkbook(wb: unknown): WorkbookWriterBase<WorksheetWrite
   return typeof (wb as { _workbookCommitted?: unknown } | null | undefined)?._workbookCommitted ===
     "boolean"
     ? (wb as WorkbookWriterBase<WorksheetWriterLike>)
+    : undefined;
+}
+
+/** `wb` as a streaming workbook reader — what `Workbook.resolveColor` can ask — or `undefined` when it is not one. */
+export function asStreamReader(
+  wb: unknown
+): { _resolveColor(color: unknown): string | undefined } | undefined {
+  return typeof (wb as { _resolveColor?: unknown } | null | undefined)?._resolveColor === "function"
+    ? (wb as { _resolveColor(color: unknown): string | undefined })
     : undefined;
 }
 

@@ -1,5 +1,7 @@
 import type { PackageSink, PartWriter } from "@excel/utils/package-sink";
 import { checkSheetSettings } from "@excel/utils/sheet-settings-checks";
+import type { ColorResolver } from "@excel/utils/workbook-colors";
+import { DEFAULT_COLOR_RESOLVER } from "@excel/utils/workbook-colors";
 /**
  * The XLSB half of `Stream.WorkbookWriter`.
  *
@@ -99,6 +101,11 @@ export interface StreamedXlsbTables {
   /** Package-level parts the streamed rows need, such as the metadata a dynamic array points into. */
   readonly features: WorksheetFeatures;
   /**
+   * What a theme or palette colour shows, cached beside it in every `BrtColor`: the default Office theme and palette,
+   * which are what a streamed workbook is written with.
+   */
+  readonly resolveColor: ColorResolver;
+  /**
    * The `BrtExternSheet` table every streamed `ixti` indexes, and the one the workbook part carries.
    *
    * Workbook-wide and handed to `writeXlsbPackage` for the reason the string table is. Each sheet used to resolve its
@@ -130,6 +137,7 @@ export function createStreamedXlsbTables(): StreamedXlsbTables {
     names: new FormulaNameCollector(),
     namePrefixes: new Set<string>(),
     features: { dynamicArrays: false },
+    resolveColor: DEFAULT_COLOR_RESOLVER,
     externSheets: [],
     dxfs: createWorkbookDxfTable(),
     cfPriorities: createCfPriorities()
@@ -343,6 +351,7 @@ export function xlsbSheetOptionsFromModel(
   return {
     strings: tables.strings,
     formats: tables.formats,
+    resolveColor: tables.resolveColor,
     merges: merges.ranges,
     columns: columnsFromModel(model as never),
     ...sheetOptionsFromModel(model as never),

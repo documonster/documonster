@@ -9,6 +9,7 @@
  */
 import { Cell, Workbook, Worksheet } from "@excel";
 import type { PartWriter } from "@excel/utils/package-sink";
+import { DEFAULT_COLOR_RESOLVER } from "@excel/utils/workbook-colors";
 import { iterateInterpretableRecords } from "@excel/xlsb/binary";
 import { recordSpec } from "@excel/xlsb/spec/records";
 import { CellFormatTable } from "@excel/xlsb/styles";
@@ -232,7 +233,8 @@ describe("a streamed sheet part", () => {
       writeWorksheetPart({
         rows,
         strings: new SharedStringTable(),
-        formats: new CellFormatTable()
+        formats: new CellFormatTable(),
+        resolveColor: DEFAULT_COLOR_RESOLVER
       }).bytes
     );
     const result = bothWays(rows);

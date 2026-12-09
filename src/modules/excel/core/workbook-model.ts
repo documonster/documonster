@@ -46,6 +46,7 @@ import type {
   WorkbookView
 } from "@excel/types";
 import type { DeferredList } from "@excel/utils/deferred-list";
+import type { StyleSheetColors } from "@excel/utils/workbook-colors";
 import type { RelationshipModel } from "@excel/xlsx/xform/core/relationship-xform";
 import type { ChartsheetModel } from "@excel/xlsx/xform/sheet/chartsheet-xform";
 
@@ -136,6 +137,11 @@ export interface WorkbookModel {
    * @internal
    */
   tableStylesXml?: string;
+  /**
+   * The `<colors>` an XLSX was read with — its palette and recently used colours; see `WorkbookCore._colors`.
+   * @internal
+   */
+  colors?: StyleSheetColors;
   /** Chart entries indexed by 1-based chart number */
   chartEntries?: Record<number, ChartEntry>;
   /** Chart rels indexed by chart number — preserved for round-trip */
@@ -423,6 +429,7 @@ function buildWorkbookModel(
     cellStyles: wb._cellStyles ? [...wb._cellStyles.values()] : undefined,
     dxfs: wb._dxfs,
     tableStylesXml: wb._tableStylesXml,
+    colors: wb._colors,
     externalLinks: wb.externalLinks,
     chartEntries: wb._chartEntries,
     chartRels: wb._chartRels,

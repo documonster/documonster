@@ -14,6 +14,7 @@ import { extractAll } from "@archive/unzip/extract";
  */
 import { ZipArchive } from "@archive/zip";
 import { Cell, ConditionalFormatting, Workbook } from "@excel";
+import { DEFAULT_COLOR_RESOLVER } from "@excel/utils/workbook-colors";
 import { validateXlsbBuffer, validateXlsbPart } from "@excel/utils/xlsb-validator";
 import type { XlsbProblemKind } from "@excel/utils/xlsb-validator/types";
 import { encodeBiffRecord, encodeRange, iterateBiffRecords } from "@excel/xlsb/binary";
@@ -54,7 +55,7 @@ const SHEET_PATH = "xl/worksheets/sheet1.bin";
 function validSheet(cells: readonly BiffRecordFixture[] = []): Uint8Array {
   return biff([
     ["BrtBeginSheet"],
-    ["BrtWsProp", encodeSheetProperties(undefined)],
+    ["BrtWsProp", encodeSheetProperties(undefined, DEFAULT_COLOR_RESOLVER)],
     ["BrtWsDim", { ref: { firstRow: 0, lastRow: 1, firstColumn: 0, lastColumn: 1 } }],
     ["BrtBeginWsViews"],
     ["BrtBeginWsView", worksheetView()],
@@ -684,7 +685,7 @@ describe("payload lengths Excel never varies", () => {
   it("reports a record that is too short", () => {
     const stream = biff([
       ["BrtBeginSheet"],
-      ["BrtWsProp", encodeSheetProperties(undefined)],
+      ["BrtWsProp", encodeSheetProperties(undefined, DEFAULT_COLOR_RESOLVER)],
       ["BrtWsDim", { ref: { firstRow: 0, lastRow: 0, firstColumn: 0, lastColumn: 0 } }],
       ["BrtBeginWsViews"],
       ["BrtBeginWsView", worksheetView()],

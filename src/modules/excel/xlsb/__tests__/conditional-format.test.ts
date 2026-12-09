@@ -9,6 +9,7 @@ import { extractAll } from "@archive/unzip/extract";
  * string — so every mapping below is asserted against the specification's own table.
  */
 import { ConditionalFormatting, Workbook, Worksheet } from "@excel";
+import { DEFAULT_COLOR_RESOLVER } from "@excel/utils/workbook-colors";
 import { iterateInterpretableRecords } from "@excel/xlsb/binary";
 import { borderStyleValue } from "@excel/xlsb/border";
 import { collectDxfs, conditionalFormattingRecords } from "@excel/xlsb/conditional-format";
@@ -22,7 +23,8 @@ function ruleOf(rule: Record<string, unknown>): DataView | undefined {
     [{ ref: "A1:A3", rules: [rule] } as never],
     collectDxfs([]),
     { sheetNames: ["S"] },
-    () => ++priority
+    () => ++priority,
+    DEFAULT_COLOR_RESOLVER
   );
   const found = built.records.find(entry => recordSpec(entry.id)?.name === "BrtBeginCFRule");
   return found?.payload === undefined
@@ -160,7 +162,8 @@ describe("what it refuses", () => {
         ],
         collectDxfs([]),
         { sheetNames: ["S"] },
-        () => 1
+        () => 1,
+        DEFAULT_COLOR_RESOLVER
       );
       expect(built.lost, type).toEqual([]);
       return built.records
@@ -199,7 +202,8 @@ describe("what it refuses", () => {
         [{ ref: "A1:A3", rules: [rule] } as never],
         collectDxfs([]),
         { sheetNames: ["S"] },
-        () => 1
+        () => 1,
+        DEFAULT_COLOR_RESOLVER
       );
       return built.records.find(entry => recordSpec(entry.id)?.name === name)!.payload!;
     };
@@ -248,7 +252,8 @@ describe("what it refuses", () => {
         [{ ref: "not a range", rules: [{ type: "expression", formulae: ["A1"] }] } as never],
         collectDxfs([]),
         { sheetNames: ["S"] },
-        () => 1
+        () => 1,
+        DEFAULT_COLOR_RESOLVER
       ).lost[0]
     ).toContain("not a range");
   });
@@ -363,7 +368,8 @@ describe("the dxf table", () => {
       ] as never,
       table,
       { sheetNames: ["S"] },
-      () => 1
+      () => 1,
+      DEFAULT_COLOR_RESOLVER
     );
     expect(result.lost).toEqual(["conditional formatting format on A1"]);
     const rule = result.records.find(entry => recordSpec(entry.id)?.name === "BrtBeginCFRule");
@@ -415,7 +421,8 @@ describe("through a workbook", () => {
       ],
       collectDxfs([]),
       { sheetNames: ["S"] },
-      () => 1
+      () => 1,
+      DEFAULT_COLOR_RESOLVER
     );
     const header = built.records.find(
       entry => recordSpec(entry.id)?.name === "BrtBeginConditionalFormatting"

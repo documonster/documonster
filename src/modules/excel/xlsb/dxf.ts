@@ -49,6 +49,7 @@ import { fillPatternName, fillPatternValue } from "@excel/xlsb/fill";
 import { SCHEME, UNDERLINE, VERTICAL_ALIGN, nameOf, underlineValue } from "@excel/xlsb/font";
 import { dxfExtensionsOf } from "@excel/xlsx/xform/style/dxf-extensions";
 import { BinaryWriter, concatUint8Arrays } from "@utils/binary";
+import { storedTint } from "@utils/theme-colors";
 
 /** `xfPropType` values — MS-XLSB 2.5.159. 0x27 and 0x28 are not defined. */
 const PROPERTY = {
@@ -611,7 +612,8 @@ function xfPropColor(
     writer.writeUint8(COLOR_TYPE.notSet << 1).writeUint8(0);
   }
   // `nTintShade` maps to -1.0…1.0 and MUST NOT be -32768; written unsigned, two's complement done here.
-  const tint = Math.max(-32767, Math.min(32767, Math.round((color?.tint ?? 0) * 32767)));
+  // Truncated, as Excel stores a tint: the colour it shows is the one that stored tint gives.
+  const tint = storedTint(color?.tint ?? 0);
   writer.writeUint16(tint < 0 ? tint + 0x10000 : tint);
   const argb = typeof color?.argb === "string" ? color.argb : "00000000";
   // `LongRGBA` is red, green, blue, alpha — *not* the ARGB order the string spells.

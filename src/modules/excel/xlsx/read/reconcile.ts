@@ -13,7 +13,13 @@ import type { DroppedWhenRead } from "@excel/core/unsupported";
 import type { ExternalLinkModel } from "@excel/core/workbook.browser";
 import { xlsxPartError } from "@excel/utils/file-content-errors";
 import { parseHeaderImageShapeName } from "@excel/utils/header-image-section";
-import { OOXML_PATHS, pivotTablePathFromName, worksheetPath } from "@excel/utils/ooxml-paths";
+import {
+  getThemeNameFromPath,
+  OOXML_PATHS,
+  pivotTablePathFromName,
+  resolveRelTarget,
+  worksheetPath
+} from "@excel/utils/ooxml-paths";
 import { collectOpaqueParts, groupOpaqueRelationshipsBySource } from "@excel/xlsx/opaque-parts";
 import { RelType } from "@excel/xlsx/rel-type";
 import type { XlsxOptions } from "@excel/xlsx/types";
@@ -312,6 +318,7 @@ export async function reconcile(model: any, options?: XlsxOptions): Promise<void
   //   3. model.externalLinksByIndex — parsed externalLinkN.xml parts
   //   4. model.externalLinkRelsByIndex — parsed externalLinkN.xml.rels parts
   reconcileExternalLinks(model);
+  reconcileWorkbookTheme(model);
 
   // Preserve parsed chart data through to the workbook model.
   // chartEntries, chartRels, chartStyles, chartColors are kept as-is.
@@ -371,6 +378,11 @@ export async function reconcile(model: any, options?: XlsxOptions): Promise<void
   const tableStylesXml = model.styles?.model?.tableStylesXml;
   if (tableStylesXml !== undefined) {
     model.tableStylesXml = tableStylesXml;
+  }
+  // The palette every `indexed` colour of the workbook means, and the pickers' recent colours.
+  const colors = model.styles?.model?.colors;
+  if (colors !== undefined) {
+    model.colors = colors;
   }
   delete model.styles;
   delete model.mediaIndex;
@@ -660,6 +672,38 @@ function buildCacheIdMap(model: any): Map<string, number> {
     }
   }
   return rIdToCacheId;
+}
+
+/**
+ * Keep the workbook's theme as `themes.theme1`, which is what the model means by it: both writers relate the workbook
+ * to `xl/theme/theme1.xml`, and its theme colours resolve against that entry.
+ *
+ * A package names its theme by the workbook's theme relationship, not by the part's name. One that relates the
+ * workbook to `theme2.xml` was read as two themes, and the one called `theme1` — or the default, without one — was
+ * what its colours resolved against and what a save related the workbook to. A theme part the workbook does not
+ * relate to is no theme Excel uses, and nothing else names one, so it is not kept as `theme1`.
+ */
+function reconcileWorkbookTheme(model: any): void {
+  const themes = model.themes as Record<string, string> | undefined;
+  if (themes === undefined || !Array.isArray(model.workbookRels)) {
+    return;
+  }
+  const relationship = (
+    model.workbookRels as { Type: string; Target: string; TargetMode?: string }[]
+  ).find(rel => rel.Type === RelType.Theme && rel.TargetMode !== "External");
+  const name =
+    relationship === undefined
+      ? undefined
+      : getThemeNameFromPath(resolveRelTarget("xl/", relationship.Target));
+  const xml = name === undefined ? undefined : themes[name];
+  if (xml === undefined) {
+    delete themes.theme1;
+    return;
+  }
+  if (name !== "theme1") {
+    delete themes[name!];
+    themes.theme1 = xml;
+  }
 }
 
 function buildDefinitionToCacheIdMap(model: any): Map<string, number> {

@@ -2165,6 +2165,10 @@ export interface CellView {
   readonly font: DeepReadonly<Partial<Font>> | undefined;
   /** The cell's alignment. Shared and frozen — see {@link CellView.font}. */
   readonly alignment: DeepReadonly<Partial<Alignment>> | undefined;
+  /** The cell's fill. Shared and frozen — see {@link CellView.font}. `Workbook.resolveColor` says what its colours show. */
+  readonly fill: DeepReadonly<Fill> | undefined;
+  /** The cell's borders. Shared and frozen — see {@link CellView.font}. */
+  readonly border: DeepReadonly<Partial<Borders>> | undefined;
 }
 
 export function cellView(c: CellData): CellView {
@@ -2189,6 +2193,12 @@ export function cellView(c: CellData): CellView {
     },
     get alignment() {
       return c.style.alignment;
+    },
+    get fill() {
+      return c.style.fill;
+    },
+    get border() {
+      return c.style.border;
     }
   };
 }

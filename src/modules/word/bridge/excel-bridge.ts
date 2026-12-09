@@ -87,16 +87,16 @@ import type {
   Fill as ExcelFill,
   Borders as ExcelBorders,
   Border as ExcelBorder,
-  Alignment as ExcelAlignment,
-  Color as ExcelColor
+  Alignment as ExcelAlignment
 } from "@excel/types";
 import { DEFAULT_DISPLAY_LOCALE, DISPLAY_LOCALES } from "@excel/utils/display-locale";
 import type { ExcelDisplayLocale } from "@excel/utils/display-locale";
+import type { ColorResolver } from "@excel/utils/workbook-colors";
+import { workbookColorResolver } from "@excel/utils/workbook-colors";
 import { sheetNameKey } from "@utils/name-key";
 import type { NumberFormatLayout } from "@utils/number-format-render";
 import { s } from "@utils/schema";
 import type { SchemaMatches } from "@utils/schema";
-import { CELL_THEME_PALETTE } from "@utils/theme-colors";
 import {
   CHART_TYPES,
   checkChartSeries as checkWordChartSeries,
@@ -291,13 +291,15 @@ export function excelToDocx(workbook: WorkbookData, options?: ExcelToDocxOptions
 
   // Determine which sheets to process
   const worksheets = selectSheets(workbook, opts.sheets);
+  // Theme and palette colours mean what this workbook's theme and palette say.
+  const resolveColor = workbookColorResolver(workbook);
 
   for (const ws of worksheets) {
     if (opts.includeSheetHeadings) {
       body.push(heading(getSheetName(ws), opts.sheetHeadingLevel));
     }
 
-    const table = sheetToTable(ws, opts);
+    const table = sheetToTable(ws, opts, resolveColor);
     if (table) {
       body.push(table);
       body.push(textParagraph(""));
@@ -313,7 +315,9 @@ export function excelToDocx(workbook: WorkbookData, options?: ExcelToDocxOptions
   // style" warnings on every heading inserted by the bridge.
   // Normal carries the workbook's default font (`Workbook.getDefaultFont`), which Excel shows a cell with no font of
   // its own in — as `Pdf.fromExcel` takes it for its default — rather than every run repeating it.
-  const defaultRun = opts.preserveFormatting ? fontToRun(getDefaultFont(workbook)) : undefined;
+  const defaultRun = opts.preserveFormatting
+    ? fontToRun(getDefaultFont(workbook), resolveColor)
+    : undefined;
   const styles: StyleDef[] = [
     {
       type: "paragraph",
@@ -400,7 +404,11 @@ function selectSheets(workbook: WorkbookData, filter: readonly (string | number)
 // Worksheet → Table
 // =============================================================================
 
-function sheetToTable(ws: Worksheet, opts: Required<ExcelToDocxOptions>): Table | null {
+function sheetToTable(
+  ws: Worksheet,
+  opts: Required<ExcelToDocxOptions>,
+  resolveColor: ColorResolver
+): Table | null {
   const rowCount = Math.min(getRowCount(ws), opts.maxRows);
   if (rowCount === 0) {
     return null;
@@ -451,7 +459,7 @@ function sheetToTable(ws: Worksheet, opts: Required<ExcelToDocxOptions>): Table 
     const cells: TableCell[] = [];
     for (let c = 1; c <= maxCol; c++) {
       const cell = rowGetCell(row, c);
-      cells.push(convertCell(cell, opts, columnWidths[c - 1]!));
+      cells.push(convertCell(cell, opts, columnWidths[c - 1]!, resolveColor));
     }
     rows.push({ cells });
   }
@@ -479,7 +487,8 @@ function sheetToTable(ws: Worksheet, opts: Required<ExcelToDocxOptions>): Table 
 function convertCell(
   cell: ExcelCell,
   opts: Required<ExcelToDocxOptions>,
-  widthTwips: number
+  widthTwips: number,
+  resolveColor: ColorResolver
 ): TableCell {
   const { text, fill } = renderCellLayout(cell, opts.locale);
   // How the cell shows in Excel: its own format, and its named style's or the workbook default's for the rest.
@@ -506,7 +515,9 @@ function convertCell(
       if (value?.richText) {
         // Preserve rich text segments
         for (const segment of value.richText) {
-          const runProps = opts.preserveFormatting ? fontToRun(segment.font) : undefined;
+          const runProps = opts.preserveFormatting
+            ? fontToRun(segment.font, resolveColor)
+            : undefined;
           children.push({
             properties: runProps,
             content: [{ type: "text", text: segment.text ?? "" }]
@@ -514,7 +525,7 @@ function convertCell(
         }
       }
     } else {
-      const runProps = opts.preserveFormatting ? fontToRun(shown.font) : undefined;
+      const runProps = opts.preserveFormatting ? fontToRun(shown.font, resolveColor) : undefined;
       children.push({
         properties: runProps,
         content:
@@ -541,14 +552,14 @@ function convertCell(
   const cellProps: Mutable<TableCellProperties> = {};
 
   if (opts.preserveFormatting && shown.fill) {
-    const shading = fillToShading(shown.fill);
+    const shading = fillToShading(shown.fill, resolveColor);
     if (shading) {
       cellProps.shading = shading;
     }
   }
 
   if (opts.includeBorders && shown.border) {
-    const borders = bordersToCellBorders(shown.border);
+    const borders = bordersToCellBorders(shown.border, resolveColor);
     if (borders) {
       cellProps.borders = borders;
     }
@@ -608,7 +619,10 @@ const DEFAULT_CELL_MARGIN_TWIPS = 108;
 // Style Conversion
 // =============================================================================
 
-function fontToRun(font: Partial<ExcelFont> | undefined): RunProperties | undefined {
+function fontToRun(
+  font: Partial<ExcelFont> | undefined,
+  resolveColor: ColorResolver
+): RunProperties | undefined {
   if (!font) {
     return undefined;
   }
@@ -644,7 +658,7 @@ function fontToRun(font: Partial<ExcelFont> | undefined): RunProperties | undefi
     has = true;
   }
   if (font.color) {
-    const hex = excelColorToHex(font.color);
+    const hex = resolveColor(font.color);
     if (hex) {
       props.color = hex;
       has = true;
@@ -685,11 +699,14 @@ function alignmentToParaProps(
   return undefined;
 }
 
-function fillToShading(fill: ExcelFill | undefined): Shading | undefined {
+function fillToShading(
+  fill: ExcelFill | undefined,
+  resolveColor: ColorResolver
+): Shading | undefined {
   if (!fill || fill.type !== "pattern" || !fill.fgColor) {
     return undefined;
   }
-  const hex = excelColorToHex(fill.fgColor);
+  const hex = resolveColor(fill.fgColor);
   if (hex) {
     return { fill: hex, pattern: "clear" };
   }
@@ -697,7 +714,8 @@ function fillToShading(fill: ExcelFill | undefined): Shading | undefined {
 }
 
 function bordersToCellBorders(
-  border: Partial<ExcelBorders> | undefined
+  border: Partial<ExcelBorders> | undefined,
+  resolveColor: ColorResolver
 ): Record<string, Border> | undefined {
   if (!border) {
     return undefined;
@@ -708,7 +726,7 @@ function bordersToCellBorders(
 
   for (const side of ["top", "bottom", "left", "right"] as const) {
     if (border[side]) {
-      const b = singleBorder(border[side]);
+      const b = singleBorder(border[side], resolveColor);
       if (b) {
         result[side] = b;
         has = true;
@@ -719,7 +737,10 @@ function bordersToCellBorders(
   return has ? result : undefined;
 }
 
-function singleBorder(border: Partial<ExcelBorder> | undefined): Border | undefined {
+function singleBorder(
+  border: Partial<ExcelBorder> | undefined,
+  resolveColor: ColorResolver
+): Border | undefined {
   if (!border || !border.style) {
     return undefined;
   }
@@ -741,7 +762,7 @@ function singleBorder(border: Partial<ExcelBorder> | undefined): Border | undefi
   };
 
   const docxStyle: Border["style"] = styleMap[border.style] ?? "single";
-  const color = border.color ? (excelColorToHex(border.color) ?? "auto") : "auto";
+  const color = resolveColor(border.color) ?? "auto";
   const size = border.style === "thick" || border.style === "medium" ? 12 : 4;
 
   return { style: docxStyle, size, space: 0, color };
@@ -750,20 +771,6 @@ function singleBorder(border: Partial<ExcelBorder> | undefined): Border | undefi
 // =============================================================================
 // Utilities
 // =============================================================================
-
-function excelColorToHex(color: Partial<ExcelColor> | undefined): string | undefined {
-  if (!color) {
-    return undefined;
-  }
-  if (color.argb) {
-    const argb = String(color.argb);
-    return argb.length === 8 ? argb.slice(2) : argb;
-  }
-  if (color.theme !== undefined) {
-    return CELL_THEME_PALETTE[color.theme] ?? "000000";
-  }
-  return undefined;
-}
 
 function heading(text: string, level: number): Paragraph {
   return {

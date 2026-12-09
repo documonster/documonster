@@ -16,6 +16,7 @@ import { WorksheetReader } from "@excel/stream/worksheet-reader";
  * buffered reader rather than assumed, and the reason `row` is the only event kind emitted here.
  */
 import { streamXlsbRows } from "@excel/stream/xlsb-worksheet-reader";
+import type { Style } from "@excel/types";
 import { xlsbPartError } from "@excel/utils/file-content-errors";
 
 /** What the workbook reader must supply for a binary sheet's cells to be resolvable. */
@@ -28,6 +29,8 @@ export interface XlsbWorksheetContext {
   readonly numberFormatIds?: readonly (number | undefined)[];
   /** `date1904`, from the workbook part. */
   readonly date1904?: boolean;
+  /** The style a cell format gives a cell, with `styles: "cache"`. */
+  readonly cellStyle?: (styleIndex: number) => Partial<Style> | undefined;
   /** The part path, for error messages that name where a malformed record was. */
   readonly part: string;
 }
@@ -72,6 +75,7 @@ class XlsbWorksheetReader extends WorksheetReader {
           ? {}
           : { numberFormatIds: context.numberFormatIds }),
         ...(context.date1904 === undefined ? {} : { date1904: context.date1904 }),
+        ...(context.cellStyle === undefined ? {} : { cellStyle: context.cellStyle }),
         worksheet: this as never
       }
     )) {

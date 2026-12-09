@@ -41,6 +41,7 @@ import {
   DATABAR_MIN_LENGTH,
   databarLengthFields
 } from "@excel/utils/databar-lengths";
+import type { ColorResolver } from "@excel/utils/workbook-colors";
 import {
   type BiffRange,
   boundingTopLeft,
@@ -395,7 +396,9 @@ export function conditionalFormattingRecords(
     readonly isLost: (style: unknown) => boolean;
   },
   context: PtgContext,
-  resolvePriority: (stated: number | undefined) => number
+  resolvePriority: (stated: number | undefined) => number,
+  /** What a theme or palette colour of a colour scale or data bar shows, cached beside it. */
+  resolveColor: ColorResolver
 ): { readonly records: readonly Emitted[]; readonly lost: readonly string[] } {
   const records: Emitted[] = [];
   const lost: string[] = [];
@@ -437,7 +440,7 @@ export function conditionalFormattingRecords(
         );
         return payload === undefined || !(payload instanceof Uint8Array)
           ? payload
-          : { payload, children: graphicalChildren(rule) };
+          : { payload, children: graphicalChildren(rule, resolveColor) };
       })
       .filter((entry): entry is EncodedRule | CfLoss => entry !== undefined);
     const usable = encoded.filter((entry): entry is EncodedRule => !("reason" in entry));
@@ -866,7 +869,10 @@ function encodeCfvo(threshold: Cfvo, forIconSet: boolean): Uint8Array {
 }
 
 /** The records that have to sit inside a graphical rule, or `undefined` when the rule is not graphical. */
-function graphicalChildren(rule: SheetCfRule): PivotChildRecords | undefined {
+function graphicalChildren(
+  rule: SheetCfRule,
+  resolveColor: ColorResolver
+): PivotChildRecords | undefined {
   const thresholds = (rule as { cfvo?: readonly Cfvo[] }).cfvo ?? [];
   const colors = colorList(rule);
   if (rule.type === "colorScale") {
@@ -875,7 +881,7 @@ function graphicalChildren(rule: SheetCfRule): PivotChildRecords | undefined {
       // Empty: the number of colours and thresholds is what the collection's contents say.
       body: [
         ...thresholds.map(threshold => ["BrtCFVO", encodeCfvo(threshold, false)] as const),
-        ...colors.map(color => ["BrtColor", encodeColor(color)] as const)
+        ...colors.map(color => ["BrtColor", encodeColor(color, resolveColor)] as const)
       ],
       close: "BrtEndColorScale"
     };
@@ -894,7 +900,7 @@ function graphicalChildren(rule: SheetCfRule): PivotChildRecords | undefined {
       body: [
         ...thresholds.map(threshold => ["BrtCFVO", encodeCfvo(threshold, false)] as const),
         // One colour, the bar's. A model carrying several keeps the first.
-        ["BrtColor", encodeColor(colors[0])] as const
+        ["BrtColor", encodeColor(colors[0], resolveColor)] as const
       ],
       close: "BrtEndDatabar"
     };

@@ -7,6 +7,10 @@
  * broken on the first re-emit and the only way forward would have been to
  * re-baseline it against the new output — checking the new code against itself.
  * Comparing extracted geometry instead makes the equivalence a real assertion.
+ *
+ * The colours are not the old emitter's: a colour the group does not state is drawn as the writers write it
+ * (`DEFAULT_SPARKLINE_COLORS` — `376092` for the series, `D00000` for every marker), which is what Excel shows of a
+ * file this library saved, rather than the series colour the old emitter reused.
  */
 
 import { rasterizeDrawList } from "@excel/chart/render/draw-raster-png";
@@ -31,12 +35,12 @@ describe("sparkline geometry is unchanged by the move to the shared engine", () 
     expect(describeSvgGeometry(svg)).toBe(
       [
         "rect 0,0,100,40 fill=#ffffff",
-        "polyline 2,38,26,17.43,50,32.86,74,2,98,27.71 stroke=#376091 sw=1",
-        "circle 2,38,1.5 fill=#376091",
-        "circle 26,17.43,1.5 fill=#376091",
-        "circle 50,32.86,1.5 fill=#376091",
-        "circle 74,2,1.5 fill=#376091",
-        "circle 98,27.71,1.5 fill=#376091"
+        "polyline 2,38,26,17.43,50,32.86,74,2,98,27.71 stroke=#376092 sw=1",
+        "circle 2,38,1.5 fill=#d00000",
+        "circle 26,17.43,1.5 fill=#d00000",
+        "circle 50,32.86,1.5 fill=#d00000",
+        "circle 74,2,1.5 fill=#d00000",
+        "circle 98,27.71,1.5 fill=#d00000"
       ].join("\n")
     );
   });
@@ -53,10 +57,10 @@ describe("sparkline geometry is unchanged by the move to the shared engine", () 
     expect(describeSvgGeometry(svg)).toBe(
       [
         "rect 0,0,100,40 fill=#ffffff",
-        "rect -5.68,21.38,15.36,2.77 fill=#376091",
+        "rect -5.68,21.38,15.36,2.77 fill=#376092",
         "rect 18.32,24.15,15.36,13.85 fill=#d00000",
-        "rect 42.32,18.62,15.36,5.54 fill=#376091",
-        "rect 66.32,2,15.36,22.15 fill=#376091",
+        "rect 42.32,18.62,15.36,5.54 fill=#376092",
+        "rect 66.32,2,15.36,22.15 fill=#376092",
         "rect 90.32,24.15,15.36,8.31 fill=#d00000"
       ].join("\n")
     );
@@ -68,9 +72,9 @@ describe("sparkline geometry is unchanged by the move to the shared engine", () 
     ).toBe(
       [
         "rect 0,0,100,40 fill=#ffffff",
-        "rect -10.8,2,25.6,18 fill=#376091",
-        "rect 37.2,20,25.6,18 fill=#376091",
-        "rect 85.2,2,25.6,18 fill=#376091"
+        "rect -10.8,2,25.6,18 fill=#376092",
+        "rect 37.2,20,25.6,18 fill=#376092",
+        "rect 85.2,2,25.6,18 fill=#376092"
       ].join("\n")
     );
   });
@@ -92,16 +96,16 @@ describe("sparkline geometry is unchanged by the move to the shared engine", () 
     expect(describeSvgGeometry(svg)).toBe(
       [
         "rect 0,0,100,40 fill=#ffffff",
-        "polyline 2,20,26,38,50,2,74,33.5,98,15.5 stroke=#376091 sw=1",
-        "circle 2,20,1.5 fill=#376091",
-        "circle 26,38,1.5 fill=#376091",
-        "circle 50,2,1.5 fill=#376091",
-        "circle 74,33.5,1.5 fill=#376091",
-        "circle 98,15.5,1.5 fill=#376091",
-        "circle 2,20,1.8 fill=#376091",
-        "circle 98,15.5,1.8 fill=#376091",
-        "circle 50,2,1.8 fill=#376091",
-        "circle 26,38,1.8 fill=#376091",
+        "polyline 2,20,26,38,50,2,74,33.5,98,15.5 stroke=#376092 sw=1",
+        "circle 2,20,1.5 fill=#d00000",
+        "circle 26,38,1.5 fill=#d00000",
+        "circle 50,2,1.5 fill=#d00000",
+        "circle 74,33.5,1.5 fill=#d00000",
+        "circle 98,15.5,1.5 fill=#d00000",
+        "circle 2,20,1.8 fill=#d00000",
+        "circle 98,15.5,1.8 fill=#d00000",
+        "circle 50,2,1.8 fill=#d00000",
+        "circle 26,38,1.8 fill=#d00000",
         "polyline 2,33.5,98,33.5 stroke=#000000 sw=0.5"
       ].join("\n")
     );
@@ -125,8 +129,8 @@ describe("sparkline geometry is unchanged by the move to the shared engine", () 
     expect(describeSvgGeometry(svg)).toBe(
       [
         "rect 0,0,100,40 fill=#ffffff",
-        "polyline 2,18,50,10,98,2 stroke=#376091 sw=1",
-        "polyline 2,22,50,38,98,30 stroke=#376091 sw=1"
+        "polyline 2,18,50,10,98,2 stroke=#376092 sw=1",
+        "polyline 2,22,50,38,98,30 stroke=#376092 sw=1"
       ].join("\n")
     );
   });

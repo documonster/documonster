@@ -19,6 +19,7 @@
  * Russian-locale workbook and `Sheet1` through `Sheet4` in another.
  */
 import type { Color } from "@excel/types";
+import type { ColorResolver } from "@excel/utils/workbook-colors";
 import { encodeWideString, readWideString, XlsbReader } from "@excel/xlsb/binary";
 import { automaticColor, encodeColor, readColor } from "@excel/xlsb/color";
 import { BinaryWriter, concatUint8Arrays } from "@utils/binary";
@@ -104,13 +105,16 @@ export function readSheetProperties(
 }
 
 /** Serialise a `BrtWsProp`. */
-export function encodeSheetProperties(properties: SheetProperties | undefined): Uint8Array {
+export function encodeSheetProperties(
+  properties: SheetProperties | undefined,
+  resolveColor: ColorResolver
+): Uint8Array {
   const colorBytes =
     properties?.tabColor === undefined || Object.keys(properties.tabColor).length === 0
       ? // `fValidRGB` clear, which is how a sheet spells its absent tab colour — a font spells its
         // absent colour with the bit set. See `automaticColor`.
         automaticColor(AUTOMATIC_TAB_INDEX, false)
-      : encodeColor(properties.tabColor);
+      : encodeColor(properties.tabColor, resolveColor);
   return concatUint8Arrays([
     new Uint8Array([
       FLAG_BYTES[0],

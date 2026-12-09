@@ -64,7 +64,7 @@ describe("XFExt", () => {
     const table = buildStyleTable({
       fonts: [{ font: { name: "Arial", size: 10 }, color: 0x7fff }],
       formats: new Map(),
-      xfs: Array.from({ length: 17 }, () => xf()),
+      xfs: Array.from({ length: 17 }, () => xf({ hasExtension: true })),
       styles: [],
       palette: undefined,
       xfExtensions: new Map([[16, extensions]])
@@ -82,10 +82,43 @@ describe("XFExt", () => {
     expect(table.fonts[16]).toEqual({
       name: "Arial",
       size: 10,
-      color: { theme: 4, tint: 0.499985 },
+      // As stored: 16383 / 32767, the value Excel writes for "Lighter 50%" in an XLSX.
+      color: { theme: 4, tint: 16383 / 32767 },
       scheme: "minor"
     });
     expect(table.borders[16]).toEqual({ top: { style: "thin", color: { argb: "FF010203" } } });
+  });
+
+  // Excel for Mac 16.115.3: an XF without `fHasXFExt` shows its `XFExt` font colour, and its palette fill and border.
+  it("applies only the font's to an XF that does not say it has an XFExt", () => {
+    const payload = Uint8Array.of(
+      ...new Array(14).fill(0),
+      1,
+      0, // ixfe 1
+      0,
+      0,
+      3,
+      0, // cexts
+      ...colorProp(0x04, 2, [0x12, 0xab, 0x34, 0xff]),
+      ...colorProp(0x0d, 3, [4, 0, 0, 0]),
+      ...colorProp(0x07, 2, [0x01, 0x02, 0x03, 0])
+    );
+    const { extensions } = readXfExtension(BiffCursor.of(payload, "test"));
+    const table = buildStyleTable({
+      fonts: [{ font: { name: "Arial", size: 10 }, color: 0x7fff }],
+      formats: new Map(),
+      xfs: [xf(), xf()],
+      styles: [],
+      palette: undefined,
+      xfExtensions: new Map([[1, extensions]])
+    });
+    expect(table.fonts[1]?.color).toEqual({ theme: 4 });
+    expect(table.fills[1]).toEqual({
+      type: "pattern",
+      pattern: "solid",
+      fgColor: { argb: "FFFF0000" }
+    });
+    expect(table.borders[1]?.top?.color).toEqual({ argb: "FF000000" });
   });
 
   it("reports a gradient so a strict read can refuse it", () => {

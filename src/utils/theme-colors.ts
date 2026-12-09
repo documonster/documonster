@@ -102,26 +102,31 @@ export const CHART_THEME_PALETTE: readonly string[] = Object.freeze([
 ]);
 
 /**
- * SpreadsheetML cell-colour theme order (`<color theme="n"/>` in styles.xml):
- * `lt1, dk1, lt2, dk2, accent1..6, hlink, folHlink`. Note this differs from
+ * SpreadsheetML cell-colour theme order (`<color theme="n"/>` in styles.xml, and every other `CT_Color` — a
+ * sparkline's included): `lt1, dk1, lt2, dk2, accent1..6, hlink, folHlink`. Note this differs from
  * {@link CHART_THEME_PALETTE}: the first two and the second two slots are
  * swapped (background/text vs the DrawingML dark/light ordering). This is the
  * order an Excel cell's `color.theme` index maps to.
  */
-export const CELL_THEME_PALETTE: readonly string[] = Object.freeze([
-  DEFAULT_OFFICE_THEME.lt1,
-  DEFAULT_OFFICE_THEME.dk1,
-  DEFAULT_OFFICE_THEME.lt2,
-  DEFAULT_OFFICE_THEME.dk2,
-  DEFAULT_OFFICE_THEME.accent1,
-  DEFAULT_OFFICE_THEME.accent2,
-  DEFAULT_OFFICE_THEME.accent3,
-  DEFAULT_OFFICE_THEME.accent4,
-  DEFAULT_OFFICE_THEME.accent5,
-  DEFAULT_OFFICE_THEME.accent6,
-  DEFAULT_OFFICE_THEME.hlink,
-  DEFAULT_OFFICE_THEME.folHlink
+export const CELL_THEME_SLOTS: readonly OoxmlThemeColorName[] = Object.freeze([
+  "lt1",
+  "dk1",
+  "lt2",
+  "dk2",
+  "accent1",
+  "accent2",
+  "accent3",
+  "accent4",
+  "accent5",
+  "accent6",
+  "hlink",
+  "folHlink"
 ]);
+
+/** {@link CELL_THEME_SLOTS} in the default Office theme. */
+export const CELL_THEME_PALETTE: readonly string[] = Object.freeze(
+  CELL_THEME_SLOTS.map(slot => DEFAULT_OFFICE_THEME[slot])
+);
 
 // =============================================================================
 // Hex parsing
@@ -259,9 +264,9 @@ const FULL_TURN = 21600000;
  *
  * Every result is clamped to its range, as the format requires.
  *
- * This is the single colour-transform implementation: chart previews, Excel cell tints
- * ({@link spreadsheetTintTransforms}) and Word theme tints ({@link wordThemeTintTransforms})
- * all go through it.
+ * This is the single colour-transform implementation: chart previews and Word theme tints
+ * ({@link wordThemeTintTransforms}) go through it. An Excel cell's tint does not: Excel works it in integer
+ * arithmetic, which {@link tintSpreadsheetColor} reproduces.
  */
 export function applyColorTransforms(
   color: Rgb01,
@@ -515,18 +520,129 @@ export function applyShade(hex: string, shade: number): string {
   return transformHex(hex, spreadsheetTintTransforms(Math.min(1, Math.max(0, shade)) - 1));
 }
 
+/** The scale of Windows' integer hue / luminance / saturation, which Excel's cell tint works in. */
+const HLS_MAX = 240;
+const RGB_MAX = 255;
+/** A stored tint is a signed 16-bit fraction of this: `-32767..32767` is `-1..1`. */
+export const TINT_SCALE = 32767;
+
 /**
- * Apply a SpreadsheetML tint (ECMA-376 §18.8.19, `-1..1`) to a 0–1 float RGB colour:
- * positive lightens and negative darkens the HSL luminance, as Excel does. `tint = 0`
- * returns the colour unchanged; alpha is preserved.
+ * A tint as Excel keeps it: a signed 16-bit fraction of {@link TINT_SCALE}, **truncated toward zero**. Excel's own `.xlsb`
+ * save shows it — `0.4` is stored as 13106, `-0.777` as -25459 — and the tints its theme grid writes
+ * (`0.3999755851924192` for "Lighter 40 %") are exactly 13106 / 32767 for that reason. Out-of-range tints are clamped,
+ * and anything not a number is no tint.
  */
-export function applyTintRgb01(color: Rgb01, tint: number): Rgb01 {
-  const result = applyColorTransforms(color, spreadsheetTintTransforms(tint));
-  const out: Rgb01 = { r: result.r, g: result.g, b: result.b };
-  if (color.a !== undefined) {
-    out.a = color.a;
+export function storedTint(tint: number): number {
+  return Number.isFinite(tint) ? Math.trunc(Math.max(-1, Math.min(1, tint)) * TINT_SCALE) : 0;
+}
+
+/**
+ * The colour Excel shows for a SpreadsheetML colour with a `tint` (ECMA-376 §18.8.19, `-1..1`), as six uppercase hex
+ * digits: `hex` (`RRGGBB`, or `AARRGGBB` whose alpha is ignored) with its luminance moved toward white (`tint > 0`) or
+ * black (`tint < 0`).
+ *
+ * The rule is the one {@link spreadsheetTintTransforms} states — `L·(1−t) + t` lightening, `L·(1+t)` darkening — but
+ * worked the way Excel works it rather than in floating point:
+ *
+ * - the tint is the one Excel stores ({@link storedTint}), not the decimal in the file;
+ * - the colour goes through Windows' integer hue / luminance / saturation (`ColorRGBToHLS` / `ColorHLSToRGB`, every
+ *   component `0..240`);
+ * - darkening floors `L·(1+t)`; lightening floors the colour's share, `L·(1−t)`, and rounds white's share, `240·t`,
+ *   **up**. Rounding the sum instead is a unit off for one tint in five.
+ *
+ * The float form is one or two units off per channel: `A02B93` at tint 0.6 comes out `E59EDD` where Excel shows
+ * `E49EDD`. This matches every colour measured — 895, read back from Excel for Mac 16.115.3 (`color of interior
+ * object`, and the RGB Excel caches in its own `.xlsb` save): the sixteen tints Excel's theme grid writes and 71 others
+ * across `-1..1`, on all twelve slots of the 2023 Office theme, and Excel's grid colours for the 2013 theme.
+ */
+export function tintSpreadsheetColor(hex: string, tint: number): string {
+  const rgb = hexToRgb255(hex);
+  if (rgb === undefined) {
+    return hex.slice(0, 6).toUpperCase();
   }
-  return out;
+  const n = storedTint(tint);
+  if (n === 0) {
+    return toHex2(rgb[0]) + toHex2(rgb[1]) + toHex2(rgb[2]);
+  }
+  const [h, l, s] = rgbToHls240(rgb[0], rgb[1], rgb[2]);
+  const lum =
+    n < 0
+      ? idiv(l * (TINT_SCALE + n), TINT_SCALE)
+      : idiv(l * (TINT_SCALE - n), TINT_SCALE) + idiv(HLS_MAX * n + TINT_SCALE - 1, TINT_SCALE);
+  const [r, g, b] = hls240ToRgb(h, Math.min(HLS_MAX, lum), s);
+  return toHex2(r) + toHex2(g) + toHex2(b);
+}
+
+function hexToRgb255(hex: string): [number, number, number] | undefined {
+  const digits = rgbOfHex(hex.startsWith("#") ? hex.slice(1) : hex);
+  if (digits === undefined) {
+    return undefined;
+  }
+  const value = parseInt(digits, 16);
+  return [(value >>> 16) & 0xff, (value >>> 8) & 0xff, value & 0xff];
+}
+
+/** Integer division as C does it, toward zero — the arithmetic the Windows conversions are written in. */
+function idiv(a: number, b: number): number {
+  return Math.trunc(a / b);
+}
+
+/** Windows' `ColorRGBToHLS`: hue, luminance and saturation, each `0..240`. */
+function rgbToHls240(r: number, g: number, b: number): [number, number, number] {
+  const max = Math.max(r, g, b);
+  const min = Math.min(r, g, b);
+  const sum = max + min;
+  const l = idiv(sum * HLS_MAX + RGB_MAX, 2 * RGB_MAX);
+  if (max === min) {
+    return [idiv(HLS_MAX * 2, 3), l, 0];
+  }
+  const d = max - min;
+  const s =
+    l <= HLS_MAX / 2
+      ? idiv(d * HLS_MAX + idiv(sum, 2), sum)
+      : idiv(d * HLS_MAX + idiv(2 * RGB_MAX - sum, 2), 2 * RGB_MAX - sum);
+  const norm = (c: number): number => idiv(idiv(d, 2) + (max - c) * (HLS_MAX / 6), d);
+  let h =
+    r === max
+      ? norm(b) - norm(g)
+      : g === max
+        ? HLS_MAX / 3 + norm(r) - norm(b)
+        : (HLS_MAX * 2) / 3 + norm(g) - norm(r);
+  if (h < 0) {
+    h += HLS_MAX;
+  } else if (h > HLS_MAX) {
+    h -= HLS_MAX;
+  }
+  return [h, l, s];
+}
+
+/** Windows' `ColorHLSToRGB`, with the grey case rounded as the coloured one is. */
+function hls240ToRgb(h: number, l: number, s: number): [number, number, number] {
+  if (s === 0) {
+    const v = idiv(l * RGB_MAX + HLS_MAX / 2, HLS_MAX);
+    return [v, v, v];
+  }
+  const mid2 =
+    l > HLS_MAX / 2
+      ? s + l - idiv(s * l + HLS_MAX / 2, HLS_MAX)
+      : idiv((s + HLS_MAX) * l + HLS_MAX / 2, HLS_MAX);
+  const mid1 = l * 2 - mid2;
+  const channel = (hue: number): number =>
+    idiv(hueToChannel(hue, mid1, mid2) * RGB_MAX + HLS_MAX / 2, HLS_MAX);
+  return [channel(h + HLS_MAX / 3), channel(h), channel(h - HLS_MAX / 3)];
+}
+
+function hueToChannel(hue: number, mid1: number, mid2: number): number {
+  let h = hue > HLS_MAX ? hue - HLS_MAX : hue < 0 ? hue + HLS_MAX : hue;
+  if (h > (HLS_MAX * 2) / 3) {
+    return mid1;
+  }
+  if (h > HLS_MAX / 2) {
+    h = (HLS_MAX * 2) / 3 - h;
+  } else if (h > HLS_MAX / 6) {
+    return mid2;
+  }
+  return idiv(h * (mid2 - mid1) + HLS_MAX / 12, HLS_MAX / 6) + mid1;
 }
 
 function transformHex(hex: string, transforms: readonly ColorTransform[]): string {
@@ -715,3 +831,19 @@ export const LEGACY_INDEXED_PALETTE: readonly string[] = Object.freeze([
   "333399",
   "333333"
 ]);
+
+/**
+ * What `<color indexed="n"/>` shows in a workbook with the default palette, as `RRGGBB`: indexes 0–7 repeat 8–15.
+ * `undefined` from 64 on — the system colours, which have no colour of their own — and for anything not an index.
+ */
+export function defaultIndexedColor(index: number): string | undefined {
+  if (!Number.isInteger(index) || index < 0) {
+    return undefined;
+  }
+  return LEGACY_INDEXED_PALETTE[index < 8 ? index : index - 8];
+}
+
+/** The `RRGGBB` (uppercase) of an `RRGGBB` or `AARRGGBB` hex colour — its alpha dropped — or `undefined`. */
+export function rgbOfHex(hex: string): string | undefined {
+  return /^(?:[0-9A-Fa-f]{2})?[0-9A-Fa-f]{6}$/.test(hex) ? hex.slice(-6).toUpperCase() : undefined;
+}

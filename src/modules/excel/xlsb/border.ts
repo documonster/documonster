@@ -25,6 +25,7 @@
  * notice because it would read them back the same way.
  */
 import type { Border, BorderStyle, Borders, Color } from "@excel/types";
+import type { ColorResolver } from "@excel/utils/workbook-colors";
 import { XlsbReader } from "@excel/xlsb/binary";
 import { COLOR_SIZE, VALID_RGB, encodeColor, readColor } from "@excel/xlsb/color";
 import type { BinaryReader } from "@utils/binary";
@@ -71,7 +72,10 @@ const BLXF_SIZE = 2 + COLOR_SIZE;
 export const BORDER_SIZE = 1 + 5 * BLXF_SIZE;
 
 /** Serialise a `BrtBorder`. */
-export function encodeBorder(borders: Partial<Borders> | undefined): Uint8Array {
+export function encodeBorder(
+  borders: Partial<Borders> | undefined,
+  resolveColor: ColorResolver
+): Uint8Array {
   const diagonal = borders?.diagonal;
   let flags = 0;
   flags |= diagonal?.down === true ? 1 << 0 : 0;
@@ -79,11 +83,11 @@ export function encodeBorder(borders: Partial<Borders> | undefined): Uint8Array 
   return concatUint8Arrays([
     new BinaryWriter().writeUint8(flags).toUint8Array(),
     // Top, bottom, left, right, diagonal. The specification's order, which is not the CSS one.
-    encodeBlxf(borders?.top),
-    encodeBlxf(borders?.bottom),
-    encodeBlxf(borders?.left),
-    encodeBlxf(borders?.right),
-    encodeBlxf(diagonal)
+    encodeBlxf(borders?.top, resolveColor),
+    encodeBlxf(borders?.bottom, resolveColor),
+    encodeBlxf(borders?.left, resolveColor),
+    encodeBlxf(borders?.right, resolveColor),
+    encodeBlxf(diagonal, resolveColor)
   ]);
 }
 
@@ -121,7 +125,7 @@ export function readBorder(payload: Uint8Array, part: string): Partial<Borders> 
 const BLXF_COLOR_OFFSET = 2;
 
 /** One edge. An absent style is `dg = 0`, which is the record's own "none". */
-function encodeBlxf(border: Partial<Border> | undefined): Uint8Array {
+function encodeBlxf(border: Partial<Border> | undefined, resolveColor: ColorResolver): Uint8Array {
   const index = borderStyleValue(border?.style);
   if (index === 0) {
     // A `dg` of 0 means there is no line, but the colour is **not** all zeros: Excel sets `fValidRGB` on it and
@@ -140,7 +144,7 @@ function encodeBlxf(border: Partial<Border> | undefined): Uint8Array {
   }
   return concatUint8Arrays([
     new BinaryWriter().writeUint8(index).writeUint8(0).toUint8Array(),
-    encodeColor(border?.color)
+    encodeColor(border?.color, resolveColor)
   ]);
 }
 

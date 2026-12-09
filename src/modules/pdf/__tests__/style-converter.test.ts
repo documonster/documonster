@@ -2,13 +2,13 @@ import {
   argbToPdfColor,
   excelColorToPdf,
   extractFontProperties,
-  applyTint,
   excelFillToPdfColor,
   excelBordersToPdf,
   excelHAlignToPdf,
   excelVAlignToPdf,
   DEFAULT_COLORS
 } from "@pdf/render/style-converter";
+import { hexToRgb01 } from "@utils/theme-colors";
 /**
  * Tests for style conversion (Excel -> PDF).
  */
@@ -76,33 +76,20 @@ describe("Style Converter", () => {
       expect(excelColorToPdf({})).toBeNull();
     });
 
+    // Excel's "Black, Text 1, Lighter 50%" and "White, Background 1, Darker 25%".
     it("should apply positive theme tint", () => {
       const color = excelColorToPdf({ theme: 1, tint: 0.5 } as never);
-      expect(color).toEqual({ r: 0.5, g: 0.5, b: 0.5 });
+      expect(color).toEqual(hexToRgb01("808080"));
     });
 
     it("should apply negative theme tint", () => {
       const color = excelColorToPdf({ theme: 0, tint: -0.25 } as never);
-      expect(color).toEqual({ r: 0.75, g: 0.75, b: 0.75 });
-    });
-  });
-
-  describe("applyTint", () => {
-    it("should lighten colors", () => {
-      // SpreadsheetML tint (ECMA-376 §18.8.19) lightens the HSL luminance, as Excel does:
-      // L 0.4 → 0.4·(1 − 0.5) + 0.5 = 0.7 at the same hue and saturation. (It was an RGB mix
-      // toward white, which gave 0.6 / 0.7 / 0.8 — a different, greyer colour.)
-      const color = applyTint({ r: 0.2, g: 0.4, b: 0.6 }, 0.5);
-      expect(color.r).toBeCloseTo(0.55, 10);
-      expect(color.g).toBeCloseTo(0.7, 10);
-      expect(color.b).toBeCloseTo(0.85, 10);
+      expect(color).toEqual(hexToRgb01("BFBFBF"));
     });
 
-    it("should darken colors", () => {
-      const color = applyTint({ r: 0.2, g: 0.4, b: 0.6 }, -0.5);
-      expect(color.r).toBeCloseTo(0.1, 10);
-      expect(color.g).toBeCloseTo(0.2, 10);
-      expect(color.b).toBeCloseTo(0.3, 10);
+    it("should tint a theme colour as Excel does", () => {
+      // accent1 of the default theme, "Lighter 40%": Excel shows 8EA9DB.
+      expect(excelColorToPdf({ theme: 4, tint: 0.3999755851924192 })).toEqual(hexToRgb01("8EA9DB"));
     });
   });
 

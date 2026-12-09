@@ -84,6 +84,8 @@ export interface XlsXf {
   readonly background: number;
   /** `f123Prefix` and, in BIFF8, `fSxButton`: XLSX's `quotePrefix` and `pivotButton`. */
   readonly xfFlags?: XfFlags;
+  /** `fHasXFExt`: whether the XF's `XFExt` is to be applied to its fill and borders — see `applyExtensions`. */
+  readonly hasExtension?: boolean;
 }
 
 /** A `Style` record: which XF a named style is, and its name. */
@@ -209,7 +211,8 @@ export function readXlsXf(cursor: BiffCursor): XlsXf {
     pattern: (borders2 >>> 26) & 0x3f,
     foreground: fill & 0x7f,
     background: (fill >>> 7) & 0x7f,
-    ...xfFlagsField((flags & 0x08) !== 0, (fill & 0x4000) !== 0)
+    ...xfFlagsField((flags & 0x08) !== 0, (fill & 0x4000) !== 0),
+    ...(((borders2 >>> 25) & 1) !== 0 ? { hasExtension: true } : {})
   };
 }
 
@@ -398,8 +401,10 @@ function resolveFullColor(
   { type, tint, value }: XlsFullColor,
   palette: readonly string[] | undefined
 ): Partial<Color> | undefined {
+  // The tint as stored, a fraction of 32767 — the value Excel writes into an XLSX for it (13106 / 32767 is
+  // `0.3999755851924192`), and what the colour it shows is worked from. Rounded to six places it named another tint.
   const withTint = (color: Partial<Color>): Partial<Color> =>
-    tint === 0 ? color : { ...color, tint: Math.round(tint * 1e6) / 1e6 };
+    tint === 0 ? color : { ...color, tint };
   switch (type) {
     case 1: {
       const color = paletteColor(value[0] | (value[1] << 8), palette);
@@ -507,6 +512,22 @@ function readExtProps(cursor: BiffCursor, count: number): XlsXfExtension[] {
     }
   }
   return extensions;
+}
+
+/**
+ * The `XFExt` properties Excel applies to an XF: its font colour and scheme always, the rest — fill and border colours
+ * — only when the XF says it has an `XFExt` (`fHasXFExt`). Measured with Excel for Mac 16.115.3 on 120 cells of each:
+ * with the bit clear, every font showed its `XFExt` colour and the fills and borders their palette entries.
+ */
+function extensionsShown(
+  extensions: readonly XlsXfExtension[] | undefined,
+  xf: XlsXf
+): readonly XlsXfExtension[] | undefined {
+  return xf.hasExtension === true || extensions === undefined
+    ? extensions
+    : extensions.filter(
+        extension => extension.kind === "fontColor" || extension.kind === "fontScheme"
+      );
 }
 
 /** `XFExt` properties applied over the facets an XF resolved to from the palette. */
@@ -641,7 +662,7 @@ export function buildStyleTable(sources: XlsStyleSources): StyleTable {
       format === undefined && isBuiltInNumFmtId(xf.format) ? xf.format : undefined
     );
     const extended = applyExtensions(
-      sources.xfExtensions?.get(index),
+      extensionsShown(sources.xfExtensions?.get(index), xf),
       {
         font: xf.font === 0 ? undefined : fontAt(xf.font),
         fill: fillOf(xf, palette),
@@ -734,6 +755,7 @@ export function buildStyleTable(sources: XlsStyleSources): StyleTable {
     xfFlags,
     unmodelledFontFlags: 0,
     dxfUnread: [],
+    colorsUnread: [],
     danglingFormats,
     fontTable,
     ...(defaultFont === undefined ? {} : { defaultFont })

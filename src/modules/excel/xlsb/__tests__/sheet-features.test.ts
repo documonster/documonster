@@ -10,6 +10,7 @@ import { extractAll } from "@archive/unzip/extract";
 import { ZipArchive } from "@archive/zip";
 import { Cell, Column, Row, Workbook, Worksheet } from "@excel";
 import { expectValidXlsb } from "@excel/__tests__/helpers/expect-valid-xlsb";
+import { DEFAULT_COLOR_RESOLVER } from "@excel/utils/workbook-colors";
 import { encodeFont } from "@excel/xlsb/font";
 import { mergesFromModel } from "@excel/xlsb/write/model-adapter";
 import { describeBiffStream } from "@test/biff-dump";
@@ -581,7 +582,7 @@ describe("index zero of each style table", () => {
       biff([
         ["BrtBeginStyleSheet"],
         ["BrtBeginFonts", new Uint8Array([1, 0, 0, 0])],
-        ["BrtFont", encodeFont({ name: "Calibri", size: 11, bold: true })],
+        ["BrtFont", encodeFont({ name: "Calibri", size: 11, bold: true }, DEFAULT_COLOR_RESOLVER)],
         ["BrtEndFonts"],
         ["BrtBeginCellXFs", new Uint8Array([1, 0, 0, 0])],
         ["BrtXF", new Uint8Array([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x10, 0x10, 0, 0])],

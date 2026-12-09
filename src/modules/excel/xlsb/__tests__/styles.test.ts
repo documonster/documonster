@@ -1,3 +1,4 @@
+import { extractAll } from "@archive/unzip/extract";
 /**
  * Number formats through XLSB.
  *
@@ -10,11 +11,10 @@
  * is asserted here rather than assumed, because two readers of the same document disagreeing
  * about which formats mean "date" would make the container the file arrived in observable.
  */
-
-import { extractAll } from "@archive/unzip/extract";
 import { Cell, Workbook } from "@excel";
 import { expectValidXlsb } from "@excel/__tests__/helpers/expect-valid-xlsb";
 import type { Font, Style } from "@excel/types";
+import { DEFAULT_COLOR_RESOLVER } from "@excel/utils/workbook-colors";
 import { iterateBiffRecords } from "@excel/xlsb/binary";
 import { readFont } from "@excel/xlsb/font";
 import { recordSpec } from "@excel/xlsb/spec/records";
@@ -57,7 +57,9 @@ describe("the format table", () => {
     // redefine `General`.
     const table = new CellFormatTable();
     table.intern({ numberFormat: "yyyy-mm-dd" });
-    const listing = describeBiffStream(writeStyles(table));
+    const listing = describeBiffStream(
+      writeStyles(table, { resolveColor: DEFAULT_COLOR_RESOLVER })
+    );
     // 0xa4 is 164, the first id a custom format may use.
     expect(listing).toMatch(/BrtFmt <a4 00/);
   });
@@ -66,7 +68,10 @@ describe("the format table", () => {
     const table = new CellFormatTable();
     table.intern({ numberFormat: "yyyy-mm-dd" });
     table.intern({ numberFormat: "0.0%" });
-    const read = readStyles(writeStyles(table), "xl/styles.bin");
+    const read = readStyles(
+      writeStyles(table, { resolveColor: DEFAULT_COLOR_RESOLVER }),
+      "xl/styles.bin"
+    );
     expect(read.numberFormats).toEqual([undefined, "yyyy-mm-dd", "0.0%"]);
   });
 
@@ -102,7 +107,10 @@ describe("the format table", () => {
     // cell's index refers to. Collecting both shifts every cell's format by one.
     const table = new CellFormatTable();
     table.intern({ numberFormat: "0.0%" });
-    const read = readStyles(writeStyles(table), "xl/styles.bin");
+    const read = readStyles(
+      writeStyles(table, { resolveColor: DEFAULT_COLOR_RESOLVER }),
+      "xl/styles.bin"
+    );
     expect(read.numberFormats).toHaveLength(2);
   });
 });
@@ -555,7 +563,10 @@ describe("BrtDXF field widths, measured against Excel's own bytes", () => {
    * when a reader and a writer share the same wrong assumption.
    */
   function propsOf(style: Partial<Style>): { type: number; cb: number; blob: Uint8Array }[] {
-    const bytes = writeStyles(new CellFormatTable(), undefined, [], [style]);
+    const bytes = writeStyles(new CellFormatTable(), {
+      resolveColor: DEFAULT_COLOR_RESOLVER,
+      dxfs: [style]
+    });
     for (const record of iterateBiffRecords(bytes, "xl/styles.bin")) {
       if (recordSpec(record.id)?.name !== "BrtDXF") {
         continue;
@@ -607,7 +618,7 @@ describe("BrtDXF field widths, measured against Excel's own bytes", () => {
     // through `readStyles` so the two halves cannot drift apart again.
     const style = { font: { name: "Comic Sans MS", bold: true } } as Partial<Style>;
     const read = readStyles(
-      writeStyles(new CellFormatTable(), undefined, [], [style]),
+      writeStyles(new CellFormatTable(), { resolveColor: DEFAULT_COLOR_RESOLVER, dxfs: [style] }),
       "xl/styles.bin"
     );
     expect(read.dxfs[0]?.font?.name).toBe("Comic Sans MS");
@@ -626,7 +637,10 @@ describe("BrtDXF field widths, measured against Excel's own bytes", () => {
   it("refuses to emit a DXF that changes nothing", () => {
     // A style this writer cannot express must not become an empty `BrtDXF`: Excel discards the collection when
     // it meets one. The style is dropped instead, so the rule keeps `dxfId` "none".
-    const bytes = writeStyles(new CellFormatTable(), undefined, [], [{} as Partial<Style>]);
+    const bytes = writeStyles(new CellFormatTable(), {
+      resolveColor: DEFAULT_COLOR_RESOLVER,
+      dxfs: [{} as Partial<Style>]
+    });
     const dxfs = [...iterateBiffRecords(bytes, "xl/styles.bin")].filter(
       record => recordSpec(record.id)?.name === "BrtDXF"
     );
@@ -672,7 +686,9 @@ describe("ixfParent, which decides whether a style XF is a root", () => {
     ] as never[];
     const table = new CellFormatTable();
     table.intern({ font: { bold: true } } as never);
-    const found = parents(writeStyles(table, undefined, named));
+    const found = parents(
+      writeStyles(table, { resolveColor: DEFAULT_COLOR_RESOLVER, namedStyles: named })
+    );
 
     expect(found.style).toHaveLength(1 + named.length);
     expect(
@@ -694,7 +710,10 @@ describe("ixfParent, which decides whether a style XF is a root", () => {
     const table = new CellFormatTable();
     table.setDefaults(undefined, undefined, named);
     const cell = table.intern({ styleName: "heading 1", alignment: { horizontal: "center" } });
-    const bytes = writeStyles(table, undefined, named as never[]);
+    const bytes = writeStyles(table, {
+      resolveColor: DEFAULT_COLOR_RESOLVER,
+      namedStyles: named as never[]
+    });
 
     expect(parents(bytes).cell[cell]).toBe(2);
     const read = readStyles(bytes, "xl/styles.bin");

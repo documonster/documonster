@@ -10,7 +10,9 @@
  */
 
 import type { ChartThemeColors } from "@excel/chart/shared/chart-utils";
+import type { OpaquePart } from "@excel/core/opaque-part";
 import type { WorkbookData } from "@excel/core/workbook-core";
+import { partText } from "@excel/utils/part-decoder";
 import type { OoxmlThemeColorName } from "@utils/theme-colors";
 import { trimXmlPartLead } from "@utils/xml-part";
 import { parseXml } from "@xml/dom";
@@ -44,13 +46,46 @@ const CACHE_LIMIT = 16;
 export function workbookThemeColors(
   workbook: WorkbookData | undefined
 ): ChartThemeColors | undefined {
-  const themes = (workbook as { _themes?: unknown } | undefined)?._themes;
-  if (themes === null || typeof themes !== "object") {
+  const xml = workbookThemeXml(workbook?._themes, workbook?._opaqueParts);
+  return xml === undefined ? undefined : themeXmlColors(xml);
+}
+
+/** A theme relationship: what the workbook part names its theme by. */
+const THEME_RELATIONSHIP = /\/relationships\/theme$/;
+
+/**
+ * The XML of a workbook's theme part, wherever its reader put it: `themes.theme1` (`WorkbookModel.themes`, as the XLSX
+ * and `.xls` readers keep the workbook's theme, and as the writers write it), or — as an `.xlsb` read keeps it — the
+ * preserved part the workbook relates to as its theme. `undefined` when it has none. A theme part the workbook does
+ * not relate to is no theme: Excel ignores one.
+ */
+export function workbookThemeXml(
+  themes: unknown,
+  opaqueParts: readonly OpaquePart[] | undefined
+): string | undefined {
+  const modelled =
+    themes !== null && typeof themes === "object"
+      ? (themes as Record<string, unknown>).theme1
+      : undefined;
+  if (typeof modelled === "string") {
+    return modelled;
+  }
+  const part = opaqueParts?.find(candidate =>
+    candidate.sourceRelationships?.some(
+      relationship =>
+        THEME_RELATIONSHIP.test(relationship.type) &&
+        /^xl\/workbook\.[^/]+$/i.test(relationship.source)
+    )
+  );
+  if (part === undefined) {
     return undefined;
   }
-  const record = themes as Record<string, unknown>;
-  const xml = record.theme1 ?? Object.values(record)[0];
-  return typeof xml === "string" ? themeXmlColors(xml) : undefined;
+  try {
+    return partText(part.data);
+  } catch {
+    // A theme part that is not text is a theme with nothing to say: the defaults apply.
+    return undefined;
+  }
 }
 
 /** The `a:clrScheme` of a theme part, slot by slot; `undefined` when there is none. */
