@@ -27,8 +27,8 @@ const NO_HANDLE: Record<string, readonly string[]> = {
   // A predicate, and a conversion of a model or input into an anchor.
   Anchor: ["isAnchor", "asInstance"],
   Chart: ["applyPreset", "listPresets", "getPreset"],
-  // Deprecated builders from a model.
-  Chartsheet: ["create"],
+  // Deprecated builders from a model, and a predicate.
+  Chartsheet: ["create", "isChartsheet"],
   DataValidation: ["create"],
   Form: ["isCheckbox"],
   Stream: [

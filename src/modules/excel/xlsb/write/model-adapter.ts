@@ -190,6 +190,7 @@ export function sheetRowsFromModel(
       row: row.number - 1,
       cells,
       ...(typeof row.height === "number" ? { heightPoints: row.height } : {}),
+      ...(typeof row.height === "number" && row.customHeight === false ? { autoHeight: true } : {}),
       // The three flags that share the byte at offset 11 with `fUnsynced`. They were on the loss list not
       // because the record lacked room for them but because that byte was being written from the wrong
       // offset — see `write/rows.ts`.

@@ -102,6 +102,7 @@ import { copyPlain } from "@excel/utils/copy-plain";
 import { copyStyle, copyStyleFacet } from "@excel/utils/copy-style";
 import { numberedSourceIndex, numberedValues } from "@excel/utils/numbered-values";
 import type { ValuesBase, ValuesOptions } from "@excel/utils/numbered-values";
+import { MAX_ROW_HEIGHT } from "@excel/utils/row-height";
 import { checkStyle, checkStyleFacet } from "@excel/utils/style-checks";
 
 /** @deprecated Use `Worksheet.Handle`. Removed in 1.0. */
@@ -650,7 +651,7 @@ export function getHeight(ws: WorksheetData | StreamWorksheet, row: number): num
   return heldRow(ws, "Row.getHeight", row)?.height;
 }
 /**
- * Set the row's height in points — from 0 to 409, Excel's tallest row ("Excel specifications and limits"). `undefined`
+ * Set the row's height in points — from 0 to 409.5, the tallest row Excel keeps. `undefined`
  * clears it, so the row takes the sheet's default height again, as {@link getHeight} reports a row with none.
  *
  * @throws {ExcelArgumentError} when `height` is not a number in that range.
@@ -670,7 +671,7 @@ export function setHeight(
     }
     return;
   }
-  checkNumber("Row.setHeight", "height", height, { min: 0, max: 409 });
+  checkNumber("Row.setHeight", "height", height, { min: 0, max: MAX_ROW_HEIGHT });
   const r = editRow(ws, "Row.setHeight", row);
   r.height = height;
   r.customHeight = true;
@@ -679,6 +680,10 @@ export function setHeight(
 /**
  * Fit row heights to their content, as Excel's AutoFit does: one row by number,
  * or a span (`{ start, end }`, defaulting to the used range) when given options.
+ *
+ * The height is an estimate from this library's font metrics, and is written as Excel writes a fitted row: unpinned,
+ * so Excel fits the row again with its own metrics when it opens the file, and keeps fitting it as its content
+ * changes. To fix a row at a height instead, use {@link setHeight}.
  */
 export function autoFit(ws: WorksheetData, row: number): void;
 export function autoFit(ws: WorksheetData, options?: AutoFitOptions): void;

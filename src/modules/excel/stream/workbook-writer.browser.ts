@@ -9,6 +9,13 @@
  */
 
 import { Zip, ZipDeflate } from "@archive/zip/stream";
+import {
+  viewsWithSelection,
+  withActiveTab,
+  writtenSelection,
+  writtenSelections,
+  writtenWindows
+} from "@excel/core/active-sheet";
 import type { BuiltInCellStyle } from "@excel/core/builtin-cell-styles";
 import { BUILTIN_CELL_STYLES } from "@excel/core/builtin-cell-styles";
 import type { DefinedNamesData } from "@excel/core/defined-names";
@@ -1414,6 +1421,53 @@ export abstract class WorkbookWriterBase<TWorksheetWriter extends WorksheetWrite
     return this._worksheets.filter(Boolean);
   }
 
+  /** @internal What `Workbook.getActiveSheet` answers for this writer: the sheet its window will open on. */
+  _getActiveSheet(): TWorksheetWriter | undefined {
+    return this._listWorksheets()[writtenSelection(this._sheetStates(), this.views[0]).activeTab];
+  }
+
+  /** Each sheet's visibility, in tab order. */
+  private _sheetStates(): { state?: string }[] {
+    return this._listWorksheets().map(sheet => ({ state: (sheet as { state?: string }).state }));
+  }
+
+  /**
+   * @internal What `Workbook.setActiveSheet` does to this writer, once it has found the sheet at `index` among its
+   * sheets and checked that it is visible.
+   *
+   * The window is written last, with the workbook, so the active tab can be chosen at any time before `commit`. The
+   * sheets' selection cannot: a sheet's views are written before its rows. A sheet that states nothing is fine — Excel
+   * selects the active tab of a file that selects none, in both formats (measured) — so what is refused is a sheet
+   * already written with its tab selected, which would open beside the active one in `[Group]` mode. One not written
+   * yet has the selection taken off instead.
+   */
+  _setActiveSheet(index: number): void {
+    this._checkNotCommitted("set the active sheet");
+    const sheets = this._listWorksheets() as unknown as {
+      name: string;
+      views?: Partial<WorksheetView>[];
+      _selectedAsWritten?(): boolean | undefined;
+    }[];
+    const others = sheets.filter((_, at) => at !== index);
+    const written = others.find(sheet => sheet._selectedAsWritten?.() === true);
+    if (written !== undefined) {
+      throw new ExcelStreamStateError(
+        "set the active sheet",
+        `sheet "${written.name}" was written with its tab selected, and would stay selected beside the active one`
+      );
+    }
+    // A sheet not written yet is still its views: take a selection off it before it is.
+    for (const sheet of others) {
+      if (sheet._selectedAsWritten?.() === undefined && sheet.views !== undefined) {
+        const views = viewsWithSelection(sheet.views, false);
+        if (views !== sheet.views) {
+          sheet.views.splice(0, sheet.views.length, ...views);
+        }
+      }
+    }
+    this.views = withActiveTab(this.views, index);
+  }
+
   /** @internal What `Workbook.getWorksheet` answers for this writer. */
   _getWorksheet(id?: string | number): TWorksheetWriter | undefined {
     if (id === undefined) {
@@ -1732,7 +1786,9 @@ export abstract class WorkbookWriterBase<TWorksheetWriter extends WorksheetWrite
     const model = {
       worksheets: this._worksheets.filter(Boolean),
       definedNames,
-      views: this.views,
+      // The tab it opens on as the buffered writers decide it: a hidden or out-of-range active tab is written as the
+      // visible one Excel would open on.
+      views: writtenWindows(this.views, writtenSelections(this._sheetStates(), this.views)),
       // **`this.properties`, not `{}`.** `date1904` is a declared writer option and reaches the XLSB row encoder
       // through `date1904Flag()`, but this — the part that states the workbook's date system to every reader —
       // was built from a literal empty object, so no `<workbookPr date1904="1">` was ever written on the XLSX

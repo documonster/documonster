@@ -1907,16 +1907,32 @@ function freezeCounts(ws: WorksheetData, columns = 0, rows = 0): void {
     return;
   }
   const topLeft = `${colCache.n2l(heldColumns + 1)}${heldRows + 1}`;
-  ws.views = [
-    {
-      state: "frozen",
-      // `xSplit` is a column count and `ySplit` a row count, despite reading like coordinates.
-      ...(heldColumns === 0 ? {} : { xSplit: heldColumns }),
-      ...(heldRows === 0 ? {} : { ySplit: heldRows }),
-      topLeftCell: topLeft,
-      activeCell: topLeft
-    }
-  ];
+  setPane(ws, {
+    state: "frozen",
+    // `xSplit` is a column count and `ySplit` a row count, despite reading like coordinates.
+    ...(heldColumns === 0 ? {} : { xSplit: heldColumns }),
+    ...(heldRows === 0 ? {} : { ySplit: heldRows }),
+    topLeftCell: topLeft,
+    activeCell: selectionOutside(ws.views[0]?.activeCell, heldColumns, heldRows) ?? topLeft
+  });
+}
+
+/**
+ * The selected cell when it lies in the part of a frozen sheet that scrolls, which is the pane the file puts the
+ * selection in (`<selection pane="bottomRight">`). Excel keeps the selection when it freezes panes (measured: `D5`
+ * stays selected under a pane frozen at `B2`); a cell inside the frozen rows or columns is in another pane, so the
+ * first scrolling cell is selected instead.
+ */
+function selectionOutside(
+  activeCell: string | undefined,
+  columns: number,
+  rows: number
+): string | undefined {
+  if (activeCell === undefined) {
+    return undefined;
+  }
+  const cell = colCache.decodeAddress(activeCell);
+  return cell.col > columns && cell.row > rows ? activeCell : undefined;
 }
 
 /**
@@ -1954,23 +1970,49 @@ function splitAt(ws: WorksheetData, x = 0, y = 0): void {
     unfreeze(ws);
     return;
   }
-  ws.views = [
-    {
-      state: "split",
-      ...(horizontal === 0 ? {} : { xSplit: horizontal }),
-      ...(vertical === 0 ? {} : { ySplit: vertical }),
-      // The pane the cursor starts in. Bottom-right whenever both axes split, which is what Excel does.
-      activePane:
-        horizontal > 0 && vertical > 0 ? "bottomRight" : horizontal > 0 ? "topRight" : "bottomLeft"
-    }
-  ];
+  setPane(ws, {
+    state: "split",
+    ...(horizontal === 0 ? {} : { xSplit: horizontal }),
+    ...(vertical === 0 ? {} : { ySplit: vertical }),
+    // The pane the cursor starts in. Bottom-right whenever both axes split, which is what Excel does.
+    activePane:
+      horizontal > 0 && vertical > 0 ? "bottomRight" : horizontal > 0 ? "topRight" : "bottomLeft"
+  });
 }
 
-/** Remove any frozen or split panes, leaving a normally scrolling sheet. */
+/** Remove any frozen or split panes, leaving a normally scrolling sheet. Its other view settings stay. */
 export function unfreeze(ws: WorksheetData): void {
   checkWorksheet(ws);
   checkWorksheetAttached(ws);
-  ws.views = [];
+  setPane(ws, undefined);
+}
+
+/**
+ * The fields of a view that describe its panes. `topLeftCell` is among them because the setters derive it from the
+ * splits. The selection (`activeCell`) is not: it outlives the panes, as it does in Excel, and `freeze` moves it only
+ * when it would sit in a frozen pane.
+ */
+const PANE_FIELDS = ["state", "xSplit", "ySplit", "topLeftCell", "activePane"] as const;
+
+/**
+ * Put `pane` in the sheet's first view — the one the panes live in — or take the panes out of it with `undefined`.
+ *
+ * **Only the pane's fields change.** A view also holds the zoom, the grid lines, right-to-left, the tab selection and
+ * the rest, and these setters used to replace the whole `views` list: `ws.views[0].showGridLines = false` followed by
+ * `freeze` produced a sheet with grid lines, and `unfreeze` reset the zoom — with nothing to say so, since the setter
+ * was asked about panes and did what it was asked. The other views, for the workbook's other windows, stay too.
+ *
+ * A first view that is left with nothing to say is dropped, so a sheet that never had anything but panes goes back to
+ * having no view at all.
+ */
+function setPane(ws: WorksheetData, pane: Partial<WorksheetView> | undefined): void {
+  const [first, ...others] = ws.views;
+  const kept: Record<string, unknown> = { ...first };
+  for (const field of PANE_FIELDS) {
+    delete kept[field];
+  }
+  const view = { ...kept, ...pane } as Partial<WorksheetView>;
+  ws.views = Object.keys(view).length === 0 && others.length === 0 ? [] : [view, ...others];
 }
 
 /**
@@ -1983,7 +2025,10 @@ export function unfreeze(ws: WorksheetData): void {
 export function panes(ws: WorksheetData): Partial<WorksheetView> | undefined {
   checkWorksheet(ws);
   const view = ws.views?.[0];
-  return view === undefined || view.state === "normal" ? undefined : view;
+  // A view without a pane state scrolls normally whatever else it sets, as one stating `normal` does: a sheet whose
+  // zoom or grid lines are set has a view and no panes. `frozenSplit` is a file's word the published union lacks.
+  const state = (view as { state?: string } | undefined)?.state;
+  return state === "frozen" || state === "split" || state === "frozenSplit" ? view : undefined;
 }
 
 /**

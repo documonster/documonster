@@ -569,7 +569,8 @@ function checkLegacyCount(check: ArgumentChecks, field: string, value: unknown, 
 /**
  * Freeze rows and columns so they stay in view while the rest scrolls: `freeze(ws, { columns: 1, rows: 1 })` pins
  * the first column and the header row. Zero (or omitting) either means that axis does not freeze, and
- * `freeze(ws, {})` is the same as {@link unfreeze}.
+ * `freeze(ws, {})` is the same as {@link unfreeze}. It replaces any frozen or split panes the sheet had, and leaves the
+ * rest of its view — zoom, grid lines, tab selection — as it was.
  *
  * @throws {ExcelArgumentError} when a count is not a whole number from 0 to the grid's last column or row — a
  * negative count was dropped and `NaN` written as a pane Excel repairs.
@@ -597,7 +598,8 @@ export function freeze(
 }
 
 /**
- * Split the sheet into resizable panes at a point measured in **twentieths of a point**.
+ * Split the sheet into resizable panes at a point measured in **twentieths of a point**. It replaces any frozen or split
+ * panes the sheet had, and leaves the rest of its view as it was.
  *
  * @throws {ExcelArgumentError} when an offset is not a finite number of at least 0.
  */

@@ -99,6 +99,11 @@ export interface SheetRow extends StyleFacets {
   readonly cells: readonly SheetCell[];
   /** Row height in points. Omitted means the sheet default. */
   readonly heightPoints?: number;
+  /**
+   * The height is one Excel worked out from the row's content (`customHeight: false`), not one a person set: it is
+   * written without the flag that pins it, so Excel works it out again on open.
+   */
+  readonly autoHeight?: boolean;
 }
 
 /** A column's width and formatting, as the worksheet part carries it. */

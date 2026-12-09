@@ -25,6 +25,7 @@
 import { markChartEntryDirty } from "@excel/chart/chart-handle";
 import type { ChartExEntry } from "@excel/chart/model/chart-ex-types";
 import type { ChartEntry } from "@excel/chart/model/types";
+import { followSheetRemoval, listTabs, tabName } from "@excel/core/active-sheet";
 import type { CellData, FormulaValueData } from "@excel/core/cell";
 import { cellFormula, cellReplaceValue, cellStoredType, cellStoredValue } from "@excel/core/cell";
 import { definedNamesApplyEdit } from "@excel/core/defined-names";
@@ -32,7 +33,6 @@ import { Enums } from "@excel/core/enums";
 import { normalizeLinkRef } from "@excel/core/hyperlink";
 import type { PivotTable } from "@excel/core/pivot-table";
 import { splitPrintAreaInput } from "@excel/core/print-names";
-import { sheetsInTabOrder } from "@excel/core/sheet-order";
 import { moveSheetDrawings, rewriteControlLinks } from "@excel/core/structural-edit-drawings";
 import {
   markTableRemoved,
@@ -86,6 +86,13 @@ export function withReferenceEdit(
     }
   }
   apply();
+  if (edit.kind === "removeSheet") {
+    // The active tab is a position, so a removal before it would make its neighbour active.
+    followSheetRemoval(
+      wb,
+      edit.sheets.findIndex(name => sameSheet(name, edit.sheet))
+    );
+  }
   definedNamesApplyEdit(wb._definedNames, edit);
   for (const ws of getWorksheets(wb)) {
     rewriteSheet(ws, edit);
@@ -116,17 +123,7 @@ function withRemovedTables(wb: WorkbookData, edit: ReferenceEdit): ReferenceEdit
 
 /** Every sheet's name in tab order, chartsheets included — what a removal resolves 3-D references against. */
 export function sheetNamesInTabOrder(wb: WorkbookData): string[] {
-  type Named = { name: string; orderNo?: number; sheetNo?: number };
-  const worksheets: Named[] = getWorksheets(wb).map(ws => ({
-    name: ws._name,
-    orderNo: ws.orderNo
-  }));
-  const chartsheets: Named[] = (wb._chartsheets ?? []).map(cs => ({
-    name: cs.name,
-    orderNo: cs.orderNo,
-    sheetNo: cs.sheetNo
-  }));
-  return sheetsInTabOrder(worksheets, chartsheets).map(sheet => sheet.name);
+  return listTabs(wb).map(tabName);
 }
 
 function sameSheet(a: string, b: string): boolean {

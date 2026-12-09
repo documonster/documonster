@@ -1,5 +1,6 @@
 import { writeCfb } from "@archive/cfb/cfb";
 import { workbookThemeXml } from "@excel/chart/render/workbook-theme";
+import { nearest, writtenSelection } from "@excel/core/active-sheet";
 import { keptAttributesOf } from "@excel/core/kept-attributes";
 import { readLossItems } from "@excel/core/unsupported";
 import type { WorkbookModel } from "@excel/core/workbook-model";
@@ -285,7 +286,16 @@ export async function writeXlsPackage(
   const workbookPr = keptAttributesOf(model.properties, "workbookPr");
   const calcPr = keptAttributesOf(model.calcProperties, "calcPr");
   const view = model.views?.[0];
-  const activeTab = Math.min(Math.max(0, view?.activeTab ?? 0), Math.max(0, worksheets.length - 1));
+  // Decided as the other writers decide it — a hidden or out-of-range active tab is written as the visible one Excel
+  // would open on — and then carried from the tab bar, chartsheets included, to the worksheets this format holds.
+  const selection = writtenSelection(model.sheets ?? worksheets, view);
+  const visible = (worksheet: (typeof worksheets)[number]): boolean =>
+    (worksheet.state ?? "visible") === "visible";
+  const activeTab = worksheetAtTab(model, worksheets, selection.activeTab, visible);
+  const firstSheet = Math.min(
+    worksheetAtTab(model, worksheets, selection.firstSheet, () => true),
+    activeTab
+  );
   const backgrounds = await Promise.all(
     worksheets.map(worksheet => prepareBackground(worksheet, model))
   );
@@ -305,9 +315,10 @@ export async function writeXlsPackage(
       active: index === activeTab,
       selected:
         index === activeTab ||
-        (worksheet.views ?? []).some(
-          entry => (entry as { tabSelected?: boolean }).tabSelected === true
-        ),
+        (visible(worksheet) &&
+          (worksheet.views ?? []).some(
+            entry => (entry as { tabSelected?: boolean }).tabSelected === true
+          )),
       palette,
       drawings,
       headerDrawings,
@@ -393,7 +404,7 @@ export async function writeXlsPackage(
       .writeUint16(clampWord(view?.height ?? 0x2000))
       .writeUint16(view?.visibility === "hidden" ? 0x0039 : 0x0038)
       .writeUint16(activeTab)
-      .writeUint16(Math.min(Math.max(0, view?.firstSheet ?? 0), Math.max(0, worksheets.length - 1)))
+      .writeUint16(firstSheet)
       .writeUint16(1)
       .writeUint16(600)
       .toUint8Array()
@@ -602,4 +613,32 @@ function u16(value: number): Uint8Array {
 
 function clampWord(value: number): number {
   return Math.max(0, Math.min(0xffff, Math.round(value)));
+}
+
+/**
+ * The position among `worksheets` of the sheet at tab position `tab`, or of the nearest `eligible` worksheet to it.
+ *
+ * `activeTab` and `firstSheet` count the tab bar, chartsheets included, and this format is written without the
+ * chartsheets — so a position is read through `model.sheets`, the tab order, rather than used as a worksheet index.
+ * Used as one, a chartsheet before the active sheet made its neighbour active. A position this format cannot open on —
+ * a chartsheet's, or for the active tab a hidden worksheet's — gives way to the next eligible worksheet after it, or
+ * the last before it, which is the tab Excel shows when a sheet is gone.
+ */
+function worksheetAtTab(
+  model: WorkbookModel,
+  worksheets: NonNullable<WorkbookModel["worksheets"]>,
+  tab: number,
+  eligible: (worksheet: NonNullable<WorkbookModel["worksheets"]>[number]) => boolean
+): number {
+  const tabs: readonly unknown[] = model.sheets?.length ? model.sheets : worksheets;
+  const indexAt = (at: number): number => {
+    const index = worksheets.indexOf(tabs[at] as never);
+    return index >= 0 && eligible(worksheets[index]!) ? index : -1;
+  };
+  const at = nearest(
+    Math.min(tab, Math.max(0, tabs.length - 1)),
+    tabs.length,
+    at => indexAt(at) >= 0
+  );
+  return Math.max(0, indexAt(at));
 }

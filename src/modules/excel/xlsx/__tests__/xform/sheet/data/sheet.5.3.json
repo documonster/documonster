@@ -39,5 +39,18 @@
   "conditionalFormattings": [],
   "rowBreaks": [],
   "colBreaks": [],
-  "ignoredErrors": []
+  "ignoredErrors": [],
+  "views": [
+    {
+      "workbookViewId": 0,
+      "rightToLeft": false,
+      "tabSelected": false,
+      "showRuler": true,
+      "showRowColHeaders": true,
+      "showGridLines": true,
+      "zoomScale": 100,
+      "zoomScaleNormal": 100,
+      "state": "normal"
+    }
+  ]
 }

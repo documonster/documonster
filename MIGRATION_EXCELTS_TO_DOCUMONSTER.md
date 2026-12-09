@@ -563,6 +563,11 @@ wb.title = "Report";
 wb.creator = "Me";
 ```
 
+To choose the sheet the workbook opens on, prefer `Workbook.setActiveSheet(wb, sheetOrName)` to assigning
+`wb.views[0].activeTab`: it counts chartsheets in the tab position and leaves only that sheet's tab selected, where a
+tab a file already had selected would otherwise open the workbook in `[Group]` mode. `Workbook.getActiveSheet(wb)`
+reads it back.
+
 Protection, images, pivot tables and external links are managed through their
 functions (`Workbook.protect`, `Image.add`, `Pivot.add`, `Workbook.addExternalLink`, …).
 
@@ -634,6 +639,11 @@ table/image/pivot operations moved to their own namespaces.
 
 `ws.id`, `ws.orderNo`, `ws.state`, `ws.properties`, `ws.pageSetup`, `ws.headerFooter`, `ws.views`,
 `ws.ignoredErrors` and `ws.threadedComments` are still plain fields on the handle.
+
+Three things differ from excelts's files, each to match what Excel itself does: every sheet is written with a sheet
+view, with the active sheet's tab selected in it — Excel for Windows reads the row heights of a sheet without one at the
+screen's scale (issue #289); `Row.autoFit` writes its height without `customHeight`, so Excel fits the row again; and
+`Worksheet.freeze` / `unfreeze` change only the panes, keeping the rest of the view and the selection.
 
 > **Note the JSON/AOA casing change:** `toJSON`/`addJSON`/`toAOA`/`addAOA`
 > became `toJson`/`addJson`/`toAoa`/`addAoa`.

@@ -100,13 +100,26 @@ describe("a streamed XLSB package", () => {
     expect(overrides).toHaveLength(new Set(overrides).size);
   });
 
-  it("has a sheet part identical to the buffered one apart from the dimension", async () => {
-    // The single deliberate difference. `BrtWsDim` states the used range and sits before the rows, so a forward
+  it("has a sheet part identical to the buffered one apart from the dimension and the tab selection", async () => {
+    // The deliberate differences. `BrtWsDim` states the used range and sits before the rows, so a forward
     // pass cannot fill it in — verified against Excel rather than assumed: a package without it opens without a
-    // repair.
+    // repair. And `fSelected` (bit 6 of `BrtBeginWsView`'s first byte): the buffered writer selects the active sheet's
+    // tab, which a streamed sheet cannot know when its views are written — Excel selects the active tab of a file
+    // that selects none (`core/active-sheet.ts`).
+    const withoutSelection = (entry: string): string => {
+      if (!entry.startsWith("BrtBeginWsView:")) {
+        return entry;
+      }
+      const [name, payload] = entry.split(":");
+      const bytes = payload!.split(",").map(Number);
+      bytes[0] = bytes[0]! & ~0x40;
+      return `${name}:${bytes.join(",")}`;
+    };
     const left = records((await extractAll(buffered)).get("xl/worksheets/sheet1.bin")!.data, "s");
     const right = records((await extractAll(streamed)).get("xl/worksheets/sheet1.bin")!.data, "s");
-    expect(right).toEqual(left.filter(entry => !entry.startsWith("BrtWsDim:")));
+    expect(right).toEqual(
+      left.filter(entry => !entry.startsWith("BrtWsDim:")).map(withoutSelection)
+    );
   });
 
   it("omits the dimension and nothing else", async () => {

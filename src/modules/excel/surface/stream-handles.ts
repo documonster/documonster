@@ -59,6 +59,7 @@ import type {
 } from "@excel/types";
 import { argumentChecks, checkNumber } from "@excel/utils/arguments";
 import type { ValuesOptions } from "@excel/utils/numbered-values";
+import { MAX_ROW_HEIGHT } from "@excel/utils/row-height";
 import { checkStyleFacet } from "@excel/utils/style-checks";
 
 /**
@@ -244,7 +245,7 @@ export function addRowPageBreak(r: RowData): void {
 }
 
 /**
- * Set a streamed row's height in points — from 0 to 409, as `Row.setHeight` takes it; `undefined` clears it. Setting
+ * Set a streamed row's height in points — from 0 to 409.5, as `Row.setHeight` takes it; `undefined` clears it. Setting
  * `row.height` directly is unchecked.
  *
  * @throws {ExcelStreamStateError} when the row has been committed.
@@ -253,7 +254,7 @@ export function setRowHeight(r: RowData, height: number | undefined): void {
   checkRowHandle(r);
   checkRowOpen("set a row height", r);
   if (height !== undefined) {
-    checkNumber("Stream.setRowHeight", "height", height, { min: 0, max: 409 });
+    checkNumber("Stream.setRowHeight", "height", height, { min: 0, max: MAX_ROW_HEIGHT });
   }
   r.height = height;
   r.customHeight = height === undefined ? undefined : true;

@@ -285,6 +285,8 @@ const expectations = [
       min: 1,
       max: 1,
       height: 25,
+      // Excel's own fit, which it works out again on open: unpinned, so it is written back without `customHeight`.
+      customHeight: false,
       cells: [{ address: "A3", type: Enums.ValueType.Number, value: 10 }]
     },
     tests: ["parse"],

@@ -39,6 +39,8 @@ export interface RowHeaderLike {
   /** Zero-based row index. */
   readonly row: number;
   readonly heightPoints?: number;
+  /** The height is Excel's own fit rather than a set one, so `fUnsynced` stays clear — see `SheetRow.autoHeight`. */
+  readonly autoHeight?: boolean;
   /** `fDyZero` — the row is hidden. */
   readonly hidden?: boolean;
   /** `iOutLevel`, 0–7. */
@@ -91,7 +93,7 @@ export function encodeRowHeader(
         (Math.max(0, Math.min(7, Math.trunc(row.outlineLevel ?? 0))) & 0x07) |
           (row.collapsed === true ? 1 << 3 : 0) |
           (row.hidden === true ? 1 << 4 : 0) |
-          (row.heightPoints === undefined ? 0 : ROW_FLAG_UNSYNCED) |
+          (row.heightPoints === undefined || row.autoHeight === true ? 0 : ROW_FLAG_UNSYNCED) |
           (styleIndex === 0 ? 0 : ROW_FLAG_GHOST_DIRTY)
       )
       .writeUint8(0)

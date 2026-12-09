@@ -19,6 +19,12 @@
 
 import { ZipArchive } from "@archive/zip";
 import { fitZipModTime } from "@archive/zip-spec/timestamps";
+import {
+  chartsheetWrittenSelected,
+  writtenSelections,
+  writtenSheetViews,
+  writtenWindows
+} from "@excel/core/active-sheet";
 import type { LegacyControlModel } from "@excel/core/form-control";
 import { keptAttributesOf } from "@excel/core/kept-attributes";
 import {
@@ -40,6 +46,7 @@ import {
   STREAMED_DRAWING_REL_ID,
   STREAMED_LEGACY_VML_REL_ID
 } from "@excel/stream/xlsb-writer";
+import type { WorksheetView } from "@excel/types";
 import { decodeCell } from "@excel/utils/address";
 import {
   buildDrawingAnchorsAndRels,
@@ -550,12 +557,13 @@ export async function writeXlsbPackage(
   // `BrtBeginList.idList` must be unique across the whole workbook and at least 1, so it is counted here
   // rather than derived from a sheet's own column index — two sheets each with one table would otherwise
   // Which sheet Excel highlights on open. `BrtBookView.itabCur` says it for the workbook; the sheet's own
-  // `BrtBeginWsView` has to agree with `fSelected`, and Excel sets both.
-  const activeSheetIndex = Math.max(
-    0,
-    Math.trunc(
-      (model as unknown as { views?: readonly { activeTab?: number }[] }).views?.[0]?.activeTab ?? 0
-    )
+  // `BrtBeginWsView` has to agree with `fSelected`, and Excel sets both. Decided as the other writers decide it, so a
+  // hidden or out-of-range active tab is written as the visible one Excel would open on.
+  const selections = writtenSelections(
+    tabOrder.map(entry => ({
+      state: (entry.kind === "worksheet" ? worksheets[entry.at] : chartsheets[entry.at])?.state
+    })),
+    (model as unknown as { views?: readonly { activeTab?: number; firstSheet?: number }[] }).views
   );
   /**
    * The path of the chartsheet a sheet stands in for, or `undefined` for an ordinary sheet.
@@ -610,10 +618,14 @@ export async function writeXlsbPackage(
     const merges = mergesFromModel(worksheet);
     const pane = paneFromModel(worksheet);
     // Compared on the *tab* position, because `BrtBookView.itabCur` is a bundle ordinal — see `tabPositionOf`.
-    const viewSettings = viewSettingsFromModel(
-      worksheet,
-      tabPositionOf(index) === activeSheetIndex
-    );
+    const viewSettings = viewSettingsFromModel({
+      ...worksheet,
+      views: writtenSheetViews(
+        (worksheet as { views?: Partial<WorksheetView>[] }).views,
+        tabPositionOf(index),
+        selections
+      )
+    } as typeof worksheet);
     const validations = validationsFromModel(worksheet);
     const breaks = breaksFromModel(worksheet);
     // Hyperlinks. The destination is an OPC relationship rather than anything in the record stream, so
@@ -1455,7 +1467,9 @@ export async function writeXlsbPackage(
       workbookProperties: keptAttributesOf(model.properties, "workbookPr"),
       // Read through one cast rather than four: the model's `views` and `protection` are typed loosely
       // here on purpose, because this writer takes only the fields the two records carry.
-      ...(book.views === undefined ? {} : { views: book.views }),
+      ...(book.views === undefined && selections[0]!.activeTab === 0
+        ? {}
+        : { views: writtenWindows(book.views, selections) }),
       ...(book.protection === undefined ? {} : { protection: book.protection })
     }
   );
@@ -1826,7 +1840,13 @@ export async function writeXlsbPackage(
         // blank in XLSB while the same workbook's XLSX — which writes `zoomToFit="1"` — rendered it.
         zoomToFit: entry.chartsheet.zoomToFit,
         zoomScale: entry.chartsheet.zoomScale,
-        selected: entry.chartsheet.tabSelected,
+        selected: chartsheetWrittenSelected(
+          selections,
+          tabOrder.findIndex(
+            tab => tab.kind === "chartsheet" && tab.at === chartsheets.indexOf(entry.chartsheet)
+          ),
+          entry.chartsheet
+        ),
         pageMargins: entry.chartsheet.pageMargins
       })
     );

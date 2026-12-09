@@ -380,6 +380,12 @@ const UNCHANGED_EITHER_WAY: readonly {
     label: /^styleSheet\/fonts\/font\/i@val=/,
     file: "content-type-element.xlsx",
     reason: "the probe reaches a font no format the workbook's cells use names"
+  },
+  {
+    label: /^worksheet\/sheetViews\/sheetView@tabSelected=/,
+    file: "chart-pivot-sample.xlsx",
+    reason:
+      "the probe reaches the active sheet's view, whose tab is selected whatever it says, as Excel selects it (`core/active-sheet.ts`)"
   }
 ];
 const unchangedMet = new Set<(typeof UNCHANGED_EITHER_WAY)[number]>();

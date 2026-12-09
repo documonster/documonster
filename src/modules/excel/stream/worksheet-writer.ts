@@ -1,3 +1,4 @@
+import { viewsOfHiddenUnselected } from "@excel/core/active-sheet";
 import { anchorCreate, anchorModel } from "@excel/core/anchor";
 import type { CellData, SharedFollowerIndex } from "@excel/core/cell";
 import {
@@ -787,6 +788,21 @@ class WorksheetWriter<TWorkbook = WorkbookWriterLike> {
   get views(): Partial<WorksheetView>[] {
     return this._views;
   }
+
+  /**
+   * @internal Whether the file selects this sheet's tab, or `undefined` while its views are not written yet: an XLSX
+   * sheet writes them as it is added, an XLSB sheet with its first committed row.
+   *
+   * Recorded when they are written rather than read off `views`, which stays assignable: a view changed afterwards
+   * says nothing about the file, so judging by it let a sheet stay selected beside the active one, or refused a change
+   * the file allowed.
+   */
+  _selectedAsWritten(): boolean | undefined {
+    return this._xlsb === undefined ? this._xlsxSelectedAsWritten : this._xlsb.selectedAsWritten;
+  }
+
+  /** What `_writeOpenWorksheet` wrote for the tab's selection. */
+  private _xlsxSelectedAsWritten: boolean | undefined;
 
   // =========================================================================
   // Columns
@@ -1729,7 +1745,12 @@ class WorksheetWriter<TWorkbook = WorkbookWriterLike> {
 
     this._writeSheetProperties(xmlBuffer, this.properties, this.pageSetup);
 
-    xmlBuffer.addText(xform.sheetViews.toXml(this.views));
+    // At least one view, as the buffered writer writes: Excel for Windows reads the row heights of a sheet without one
+    // at the screen's scale rather than in points (issue #289; see `WorkSheetXform.prepare`).
+    const views = viewsOfHiddenUnselected(this.views, this.state);
+    this._xlsxSelectedAsWritten =
+      views.find(view => (view.workbookViewId ?? 0) === 0)?.tabSelected === true;
+    xmlBuffer.addText(xform.sheetViews.toXml(views.length > 0 ? views : [{ workbookViewId: 0 }]));
 
     this._writeSheetFormatProperties(xmlBuffer, this.properties);
 
@@ -1781,7 +1802,6 @@ class WorksheetWriter<TWorkbook = WorkbookWriterLike> {
     return xlsbSheetOptionsFromModel(
       model,
       this._workbook.xlsbTables!,
-      this.id === 1,
       this._workbook.xlsbFormulaContext?.(),
       this._workbook.date1904Flag?.() ?? false
     );

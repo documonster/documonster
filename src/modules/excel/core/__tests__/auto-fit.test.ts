@@ -473,7 +473,7 @@ describe("autoFitRows", () => {
 
     const row = coreGetRow(ws, 1);
     expect(row.height).toBeGreaterThan(0);
-    expect(row.customHeight).toBe(true);
+    expect(row.customHeight).toBe(false);
   });
 
   it("auto-fits all rows", () => {
@@ -485,8 +485,8 @@ describe("autoFitRows", () => {
 
     autoFitRows(ws);
 
-    expect(getRow(ws, 1).customHeight).toBe(true);
-    expect(getRow(ws, 2).customHeight).toBe(true);
+    expect(getRow(ws, 1).customHeight).toBe(false);
+    expect(getRow(ws, 2).customHeight).toBe(false);
   });
 
   it("calculates taller height for multi-line text", () => {
@@ -579,8 +579,8 @@ describe("Auto-Fit Integration", () => {
     expect(Column.getWidth(ws, "B")).toBeGreaterThan(Column.getWidth(ws, "A")!);
 
     // Verify rows are fitted
-    expect(getRow(ws, 1).customHeight).toBe(true);
-    expect(getRow(ws, 2).customHeight).toBe(true);
+    expect(getRow(ws, 1).customHeight).toBe(false);
+    expect(getRow(ws, 2).customHeight).toBe(false);
   });
 
   it("handles number-formatted cells", () => {
@@ -795,7 +795,7 @@ describe("Auto-Fit Integration", () => {
     Row.autoFit(ws, 1);
 
     const row = coreGetRow(ws, 1);
-    expect(row.customHeight).toBe(true);
+    expect(row.customHeight).toBe(false);
     // Height should be based on A1 (single line), not B1 (multi-line hidden)
     const singleLineHeight = row.height!;
 

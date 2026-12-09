@@ -67,7 +67,7 @@ describe("Row and Column setters check what they are given", () => {
     ["Row.setHidden with a string", ws => Row.setHidden(ws, 2, "yes" as never)],
     ["Row.setHidden with undefined", ws => Row.setHidden(ws, 2, undefined as never)],
     ["Column.setHidden with a string", ws => Column.setHidden(ws, "B", "no" as never)],
-    ["Row.setHeight past Excel's 409 points", ws => Row.setHeight(ws, 2, 410)],
+    ["Row.setHeight past the 409.5 points Excel keeps", ws => Row.setHeight(ws, 2, 409.6)],
     ["Column.setWidth past Excel's 255 characters", ws => Column.setWidth(ws, "B", 256)],
     ["Column.setDefinitions null", ws => Column.setDefinitions(ws, null as never)],
     ["Column.setDefinitions a negative width", ws => Column.setDefinitions(ws, [{ width: -5 }])],
@@ -112,8 +112,9 @@ describe("Row and Column setters check what they are given", () => {
 
   it("accepts Excel's own limits", () => {
     const { ws } = sheet();
-    Row.setHeight(ws, 2, 409);
+    // 409.5, not the 409 Microsoft documents: Excel accepts and keeps it (measured).
+    Row.setHeight(ws, 2, 409.5);
     Column.setWidth(ws, "B", 255);
-    expect([Row.getHeight(ws, 2), Column.getWidth(ws, "B")]).toEqual([409, 255]);
+    expect([Row.getHeight(ws, 2), Column.getWidth(ws, "B")]).toEqual([409.5, 255]);
   });
 });

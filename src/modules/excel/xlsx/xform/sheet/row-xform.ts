@@ -132,6 +132,11 @@ export function readRowModel(
   }
   if (parseXsdBoolean(attributes.customHeight)) {
     model.customHeight = true;
+  } else if (attributes.ht) {
+    // A height Excel worked out from the row's content rather than one a person set, which it works out again on open
+    // (measured: an `ht` of 45 on a one-line row opened as 15). Left unstated, the writer took it for a set height and
+    // wrote it back with `customHeight`, so the row stopped fitting its content.
+    model.customHeight = false;
   }
   if (attributes.outlineLevel) {
     model.outlineLevel = parseInt(attributes.outlineLevel, 10);

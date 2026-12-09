@@ -110,7 +110,8 @@ describe("multiple sheet views", () => {
     expect(
       (Workbook.getModel(reopened).worksheets[0] as unknown as { views?: unknown[] }).views
     ).toEqual([
-      { state: "normal", showGridLines: false },
+      // The writer selects the active sheet's tab in its first view, as Excel does, and the reader reads it back.
+      { state: "normal", showGridLines: false, tabSelected: true },
       { state: "normal", zoomScale: 150 }
     ]);
   });

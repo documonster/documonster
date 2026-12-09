@@ -66,7 +66,12 @@ async function snapshot(ExcelJS: Any, bytes: Uint8Array): Promise<Snapshot> {
     }
     return out;
   };
+  // The tab Excel opens on is selected whether or not its view says so (measured, Excel for Mac 16), so a view's
+  // selection is read as Excel shows it: stated, or the active tab's.
+  const activeTab = wb.views?.[0]?.activeTab ?? 0;
+  let tab = 0;
   wb.eachSheet((ws: Any) => {
+    const isActive = tab++ === activeTab;
     const cells: Record<string, unknown> = {};
     ws.eachRow({ includeEmpty: false }, (row: Any) => {
       row.eachCell({ includeEmpty: true }, (cell: Any) => {
@@ -106,7 +111,18 @@ async function snapshot(ExcelJS: Any, bytes: Uint8Array): Promise<Snapshot> {
         fitToPage: ws.pageSetup?.fitToPage,
         printArea: ws.pageSetup?.printArea
       },
-      views: JSON.parse(JSON.stringify(ws.views ?? [])),
+      views: withoutDefaultViews(
+        (JSON.parse(JSON.stringify(ws.views ?? [])) as Record<string, unknown>[]).map(
+          ({ tabSelected: _selected, ...view }) => view
+        )
+      ),
+      // Compared on its own, so that a view's selection is not lost with the view: a tab Excel shows selected — the
+      // active one, or one its view selects — and a second selected tab is `[Group]` mode.
+      selected:
+        isActive ||
+        (ws.views ?? []).some(
+          (view: Any) => (view.workbookViewId ?? 0) === 0 && view.tabSelected === true
+        ),
       autoFilter: ws.autoFilter,
       state: ws.state
     };
@@ -118,6 +134,29 @@ interface Scenario {
   name: string;
   exceljs(ExcelJS: Any): Promise<Uint8Array>;
   documonster(): Promise<Uint8Array>;
+}
+
+/** What exceljs reads from `<sheetView workbookViewId="0"/>`, a view that states nothing, its selection aside. */
+const DEFAULT_VIEW: Record<string, unknown> = {
+  workbookViewId: 0,
+  rightToLeft: false,
+  state: "normal",
+  showRuler: true,
+  showRowColHeaders: true,
+  showGridLines: true,
+  zoomScale: 100,
+  zoomScaleNormal: 100
+};
+
+/**
+ * A sheet's views, their selection taken out, without one that states nothing — the guide's documented difference
+ * rather than a new one: documonster writes a view for every sheet, as Excel does, where exceljs writes none for a sheet
+ * that sets nothing, and Excel for Windows reads the row heights of a sheet without a view at the screen's scale (issue
+ * #289). Either way the sheet shows as it would with no view. The selection is compared beside the views, as
+ * `selected`.
+ */
+function withoutDefaultViews(views: Record<string, unknown>[]): Record<string, unknown>[] {
+  return views.filter(view => !isDeepStrictEqual(view, DEFAULT_VIEW));
 }
 
 async function main(): Promise<void> {

@@ -1942,7 +1942,8 @@ describe("Workbook", () => {
           zoomScale: 100,
           zoomScaleNormal: 100,
           rightToLeft: false,
-          tabSelected: false
+          // The only sheet is the active one, and the writer selects its tab in its first view, as Excel does.
+          tabSelected: true
         },
         {
           workbookViewId: 0,
@@ -2018,7 +2019,8 @@ describe("Workbook", () => {
           zoomScale: 100,
           zoomScaleNormal: 100,
           rightToLeft: false,
-          tabSelected: false
+          // The only sheet is the active one, and the writer selects its tab in its first view, as Excel does.
+          tabSelected: true
         },
         {
           workbookViewId: 0,
@@ -2072,7 +2074,8 @@ describe("Workbook", () => {
       expect(ws1b!.views).toEqual(ws1.views);
 
       const ws2b = Workbook.getWorksheet(wb2, "two")!;
-      expect(ws2b!.views).toEqual(ws2.views);
+      // "two" is the second window's active tab, so its view for that window is written selected, as Excel does.
+      expect(ws2b!.views).toEqual([{ ...ws2.views[0], tabSelected: true }]);
     });
   });
 });

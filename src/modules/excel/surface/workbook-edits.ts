@@ -1,4 +1,6 @@
+import { sheetToActivate } from "@excel/core/active-sheet";
 import type { BuiltInCellStyle } from "@excel/core/builtin-cell-styles";
+import type { ChartsheetData } from "@excel/core/chartsheet";
 import type { DefinedNamesData } from "@excel/core/defined-names";
 import type { NamedStyleEntry, WorkbookData } from "@excel/core/workbook-core";
 import {
@@ -35,6 +37,7 @@ import {
   copyChartsheet as coreCopyChartsheet,
   discardUnrecognizedValues as coreDiscardUnrecognizedValues,
   eachWorksheet as coreEachWorksheet,
+  getActiveSheet as coreGetActiveSheet,
   getChartsheet as coreGetChartsheet,
   getChartsheets as coreListChartsheets,
   getDefaultFont as coreGetDefaultFont,
@@ -51,6 +54,7 @@ import {
   removeWorksheet as coreRemoveWorksheet,
   renameChartsheet as coreRenameChartsheet,
   replaceChartsheetChart as coreReplaceChartsheetChart,
+  setActiveSheet as coreSetActiveSheet,
   setDefaultFont as coreSetDefaultFont,
   unprotectWorkbook,
   unregisterFunction as coreUnregisterFunction,
@@ -186,6 +190,57 @@ export function listWorksheets(wb: WorkbookData | StreamWorkbook): Worksheet[] |
     return writer._listWorksheets() as unknown as StreamWorksheet[];
   }
   return coreListWorksheets(wb as WorkbookData);
+}
+
+/**
+ * The sheet the workbook opens on — see the document model's `Workbook.getActiveSheet`. A streaming workbook writer
+ * answers with its `Stream.WorksheetWriter`.
+ */
+export function getActiveSheet(wb: WorkbookData): Worksheet | ChartsheetData | undefined;
+export function getActiveSheet(wb: StreamWorkbook): StreamWorksheet | undefined;
+// The document model's signature again, last — see `addWorksheet`.
+export function getActiveSheet(wb: WorkbookData): Worksheet | ChartsheetData | undefined;
+export function getActiveSheet(
+  wb: WorkbookData | StreamWorkbook
+): Worksheet | ChartsheetData | StreamWorksheet | undefined {
+  const writer = asStreamWorkbook(wb);
+  if (writer) {
+    return writer._getActiveSheet() as unknown as StreamWorksheet | undefined;
+  }
+  return coreGetActiveSheet(wb as WorkbookData);
+}
+
+/**
+ * Make `sheet` — a worksheet, a chartsheet, or either's name — the sheet the workbook opens on, and the only selected
+ * tab. See the document model's `Workbook.setActiveSheet`.
+ *
+ * A streaming workbook writer takes one of its `Stream.WorksheetWriter`s or a name, at any time before `commit`: its
+ * window is written last. A sheet it has already written with its tab selected cannot be deselected, so choosing
+ * another sheet then is refused rather than leaving two selected.
+ *
+ * @throws {ExcelArgumentError} when `sheet` is not a sheet of `wb` or the name of one, or when it is hidden.
+ * @throws {ExcelStreamStateError} when a streaming writer has been committed, or has written another sheet with its tab
+ * selected.
+ */
+export function setActiveSheet(wb: WorkbookData, sheet: string | Worksheet | ChartsheetData): void;
+export function setActiveSheet(wb: StreamWorkbook, sheet: string | StreamWorksheet): void;
+// The document model's signature again, last — see `addWorksheet`.
+export function setActiveSheet(wb: WorkbookData, sheet: string | Worksheet | ChartsheetData): void;
+export function setActiveSheet(
+  wb: WorkbookData | StreamWorkbook,
+  sheet: string | Worksheet | ChartsheetData | StreamWorksheet
+): void {
+  const writer = asStreamWorkbook(wb);
+  if (!writer) {
+    coreSetActiveSheet(wb as WorkbookData, sheet as string | Worksheet | ChartsheetData);
+    return;
+  }
+  const index = sheetToActivate(writer._listWorksheets(), sheet, {
+    name: candidate => candidate.name,
+    state: candidate => (candidate as { state?: string }).state,
+    is: (candidate, given) => candidate === given
+  });
+  writer._setActiveSheet(index);
 }
 
 /** Call `callback` with each worksheet and its id, in tab order — a streaming writer's sheets too. */

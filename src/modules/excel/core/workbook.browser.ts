@@ -26,6 +26,14 @@ import type {
 import type { AddComboChartOptions, ChartEntry, ChartModel } from "@excel/chart/model/types";
 import { resolvePendingChartImages } from "@excel/chart/serialize/chart-images";
 import { buildChartColors, buildChartStyle } from "@excel/chart/serialize/chart-sidecar";
+import {
+  activateTab,
+  activeSheetTab,
+  listTabs,
+  sheetToActivate,
+  tabName,
+  tabState
+} from "@excel/core/active-sheet";
 import type {
   ChartsheetData,
   AddChartsheetOptions,
@@ -937,6 +945,53 @@ function _getChartsheetModel(
   field = "nameOrIndex"
 ): ChartsheetModel | undefined {
   return wb._chartsheets[chartsheetIndex(wb, target, where, field)];
+}
+
+/**
+ * The sheet the workbook opens on — a worksheet or a chartsheet — or `undefined` when it has no sheet. Tell the two
+ * apart with `Chartsheet.isChartsheet`. Either is the handle `getWorksheet` / `getChartsheet` return, so `===` compares it.
+ *
+ * It is the sheet the file is written to open on, which is the one `wb.views[0].activeTab` names — the first tab when
+ * nothing names one, as in Excel — unless that sheet is hidden or past the last tab. Excel cannot open on either, and
+ * never writes such a file: hiding the active sheet activates the next visible one, and so does this.
+ */
+export function getActiveSheet(wb: WorkbookData): Worksheet | ChartsheetData | undefined {
+  checkWorkbook(wb);
+  const tab = activeSheetTab(wb);
+  if (tab === undefined) {
+    return undefined;
+  }
+  return tab.kind === "worksheet" ? tab.worksheet : createChartsheet(tab.chartsheet, wb);
+}
+
+/**
+ * Make `sheet` — a worksheet, a chartsheet, or either's name — the sheet the workbook opens on.
+ *
+ * Its tab becomes the active one and the only selected one in the workbook's first window, and the tab bar is
+ * scrolled back far enough to show it. Choosing the tab by its position in `wb.views[0].activeTab` instead counts
+ * chartsheets too, and leaves any tab a file had selected still selected: Excel then opens with both selected, in
+ * `[Group]` mode, where an edit to one is made to the other.
+ *
+ * Removing a sheet keeps the same sheet active; removing the active sheet activates the next visible one, as Excel
+ * does.
+ *
+ * @throws {ExcelArgumentError} when `sheet` is not a sheet of `wb` or the name of one, or when it is hidden — Excel
+ * cannot open a workbook on a sheet whose tab it does not show.
+ */
+export function setActiveSheet(wb: WorkbookData, sheet: string | Worksheet | ChartsheetData): void {
+  checkWorkbook(wb);
+  const tabs = listTabs(wb);
+  activateTab(
+    wb,
+    sheetToActivate(tabs, sheet, {
+      name: tabName,
+      state: tabState,
+      is: (tab, candidate) =>
+        tab.kind === "worksheet"
+          ? tab.worksheet === candidate
+          : tab.chartsheet === (candidate as { _model?: unknown })._model
+    })
+  );
 }
 
 export function renameChartsheet(

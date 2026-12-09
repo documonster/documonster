@@ -1,3 +1,9 @@
+import {
+  chartsheetWrittenSelected,
+  writtenSelections,
+  writtenSheetViews,
+  writtenWindows
+} from "@excel/core/active-sheet";
 /**
  * The XLSX writer: a workbook in, a package of parts out through a ZIP adapter.
  *
@@ -1363,9 +1369,16 @@ async function addChartsheets(zip: IZipWriter, model: any): Promise<void> {
   // entries — most consumers tolerate it (reading the last), but
   // validators flag it and `unzip -l` shows the duplication.
   const emittedVmlPaths = new Set<string>();
+  // As the worksheets' views were written — see `writtenSelection` in the package writer above.
+  const selections = writtenSelections(model.sheets ?? [], model.views);
+  const tabs: unknown[] = model.sheets ?? [];
 
   for (const cs of model.chartsheets || []) {
-    await renderToZip(zip, chartsheetPath(cs.sheetNo), chartsheetXform, cs);
+    const selected = chartsheetWrittenSelected(selections, tabs.indexOf(cs), cs);
+    await renderToZip(zip, chartsheetPath(cs.sheetNo), chartsheetXform, {
+      ...cs,
+      tabSelected: selected ? true : cs.tabSelected === undefined ? undefined : false
+    });
 
     // Chartsheet rels. A chartsheet may carry rels beyond the
     // drawing reference — `legacyDrawing`, `legacyDrawingHF`,
@@ -1774,6 +1787,14 @@ function prepareModel(workbook: Workbook, model: any, options: any): void {
 
   workbookXform.prepare(model);
 
+  // The tab the file opens on and the tabs it selects, decided as the XLSB and XLS writers decide them. This writer
+  // wrote whatever the model stated, so an XLSX opened with no tab selected unless something had set the flag, and on a
+  // hidden sheet when the active one had been hidden since.
+  const selections = writtenSelections(model.sheets, model.views);
+  model.views = writtenWindows(model.views, selections);
+  const tabPositions = new Map<unknown, number>(
+    (model.sheets as unknown[]).map((sheet, at) => [sheet, at])
+  );
   // Normalise external-workbook references before any formula rendering.
   // Two jobs:
   //   1. Scan every formula cell and make sure each referenced workbook
@@ -1864,7 +1885,12 @@ function prepareModel(workbook: Workbook, model: any, options: any): void {
     // This ensures consistency with addWorksheets() which writes ZIP entries
     // using the same fileIndex.
     worksheet.fileIndex = index + 1;
-
+    // A new list on the model, never an edit to the sheet's own views, which the model shares.
+    worksheet.views = writtenSheetViews(
+      worksheet.views,
+      tabPositions.get(worksheet) ?? -1,
+      selections
+    );
     worksheet.tables.forEach((table: any) => {
       // OOXML requires table names to be unique across the entire workbook
       // (case-insensitive). Detect duplicates early to produce a clear error

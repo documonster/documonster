@@ -65,7 +65,24 @@ describe("Worksheet.freeze", () => {
     const target = sheet();
     Worksheet.freeze(target, { columns: 1, rows: 1 });
     Worksheet.freeze(target, {});
-    expect(view(target)).toBeUndefined();
+    expect(Worksheet.getPanes(target)).toBeUndefined();
+    // The selection the freeze made stays, as it does when Excel unfreezes.
+    expect(view(target)).toEqual({ activeCell: "B2" });
+  });
+
+  it("keeps a selection in the part that scrolls, as Excel does", () => {
+    const target = sheet();
+    target.views = [{ activeCell: "D5" }];
+    Worksheet.freeze(target, { columns: 1, rows: 1 });
+    expect(view(target)).toMatchObject({ topLeftCell: "B2", activeCell: "D5" });
+  });
+
+  it("moves a selection out of the frozen rows and columns", () => {
+    // In a frozen row it would be in another pane than the one the file puts the selection in.
+    const target = sheet();
+    target.views = [{ activeCell: "C1" }];
+    Worksheet.freeze(target, { rows: 1 });
+    expect(view(target)).toMatchObject({ activeCell: "A2" });
   });
 
   it("replaces a previous pane rather than adding one", () => {
@@ -75,6 +92,78 @@ describe("Worksheet.freeze", () => {
     Worksheet.freeze(target, { columns: 2, rows: 2 });
     expect(view(target)).toMatchObject({ xSplit: 2, ySplit: 2 });
     expect(Worksheet.getModel(target).views).toHaveLength(1);
+  });
+
+  it("leaves the rest of the view as it was", () => {
+    // `freeze` replaced the whole `views` list, so grid lines turned off before it came back on, and the zoom, the
+    // direction and the tab selection were lost with nothing to say so.
+    const target = sheet();
+    target.views = [{ showGridLines: false, zoomScale: 150, rightToLeft: true, tabSelected: true }];
+    Worksheet.freeze(target, { rows: 1 });
+    expect(target.views).toEqual([
+      {
+        showGridLines: false,
+        zoomScale: 150,
+        rightToLeft: true,
+        tabSelected: true,
+        state: "frozen",
+        ySplit: 1,
+        topLeftCell: "A2",
+        activeCell: "A2"
+      }
+    ]);
+  });
+
+  it("replaces a split pane whole, leaving none of its fields behind", () => {
+    const target = sheet();
+    Worksheet.split(target, { x: 2000, y: 1000 });
+    Worksheet.freeze(target, { rows: 1 });
+    expect(view(target)).toEqual({
+      state: "frozen",
+      ySplit: 1,
+      topLeftCell: "A2",
+      activeCell: "A2"
+    });
+  });
+
+  it("keeps the views of the workbook's other windows", () => {
+    const target = sheet();
+    target.views = [{ zoomScale: 120 }, { workbookViewId: 1, zoomScale: 80 }];
+    Worksheet.freeze(target, { rows: 1 });
+    expect(target.views[1]).toEqual({ workbookViewId: 1, zoomScale: 80 });
+  });
+});
+
+describe("Worksheet.unfreeze", () => {
+  it("takes the panes out and keeps the rest of the view", () => {
+    // It assigned `views = []`, which reset the zoom and turned the grid lines back on.
+    const target = sheet();
+    target.views = [{ showGridLines: false, zoomScale: 150 }];
+    Worksheet.freeze(target, { columns: 1, rows: 1 });
+    Worksheet.unfreeze(target);
+    expect(target.views).toEqual([{ showGridLines: false, zoomScale: 150, activeCell: "B2" }]);
+    expect(Worksheet.getPanes(target)).toBeUndefined();
+  });
+
+  it("reports no panes for a view that sets other things and no pane", () => {
+    const target = sheet();
+    target.views = [{ zoomScale: 150 }];
+    expect(Worksheet.getPanes(target)).toBeUndefined();
+    expect(Worksheet.panes(target)).toBeUndefined();
+  });
+
+  it.each(["xlsx", "xlsb"] as const)("writes the kept settings in %s", async format => {
+    const handle = Workbook.create();
+    const created = Workbook.addWorksheet(handle, "S");
+    created.views = [{ showGridLines: false, zoomScale: 150 }];
+    Worksheet.freeze(created, { rows: 1 });
+    Worksheet.unfreeze(created);
+    const back = await Workbook.read(await Workbook.toBuffer(handle, { format }));
+    expect(view(Workbook.listWorksheets(back)[0]!)).toMatchObject({
+      showGridLines: false,
+      zoomScale: 150
+    });
+    expect(Worksheet.getPanes(Workbook.listWorksheets(back)[0]!)).toBeUndefined();
   });
 });
 

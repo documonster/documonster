@@ -86,7 +86,8 @@ export function setSheetModel(ws: WorksheetData, value: WorksheetModel): void {
   };
   ws.rowBreaks = value.rowBreaks ?? [];
   ws.colBreaks = value.colBreaks ?? [];
-  ws.views = value.views;
+  // A file with no `<sheetViews>` gives none; the field is a list either way.
+  ws.views = value.views ?? [];
   ws.autoFilter = value.autoFilter;
   ws._autoFilterCriteria = value.autoFilterCriteria;
   ws._sortStateXml = value.sortStateXml;

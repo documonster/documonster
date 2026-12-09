@@ -44,6 +44,8 @@ export {
   addPivotChartsheet,
   getChartsheet,
   listChartsheets,
+  getActiveSheet,
+  setActiveSheet,
   removeChartsheet,
   copyChartsheet,
   replaceChartsheetChart,

@@ -211,9 +211,38 @@ export interface ChartsheetData {
   _workbook?: WorkbookData;
 }
 
-/** Create a chartsheet record from a model + optional owning workbook. */
+/**
+ * Each chartsheet's handle in the workbook that holds it. A worksheet's handle is the worksheet itself, so `===` compares
+ * two; a chartsheet's was rebuilt on every lookup, so a handle from `getChartsheet` never equalled the one
+ * `addChartsheet` returned, nor the active sheet `Workbook.getActiveSheet` reports.
+ */
+const handles = new WeakMap<ChartsheetModel, ChartsheetData>();
+
+/**
+ * The handle on `model` in `workbook` — the same one each time — or, without a workbook, a new handle attached to none.
+ */
 export function createChartsheet(model: ChartsheetModel, workbook?: WorkbookData): ChartsheetData {
-  return { _model: model, _workbook: workbook };
+  if (workbook === undefined) {
+    return { _model: model, _workbook: workbook };
+  }
+  const known = handles.get(model);
+  if (known !== undefined && known._workbook === workbook) {
+    return known;
+  }
+  const handle: ChartsheetData = { _model: model, _workbook: workbook };
+  handles.set(model, handle);
+  return handle;
+}
+
+/** Whether `value` is a chartsheet's handle — what tells one from a worksheet where either may come back. */
+export function isChartsheet(value: unknown): value is ChartsheetData {
+  const model = (value as { _model?: unknown } | null | undefined)?._model;
+  return (
+    typeof model === "object" &&
+    model !== null &&
+    typeof (model as { name?: unknown }).name === "string" &&
+    (value as { _keys?: unknown })._keys === undefined
+  );
 }
 
 export function chartsheetId(cs: ChartsheetData): number {

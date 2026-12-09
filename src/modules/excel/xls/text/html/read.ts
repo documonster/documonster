@@ -62,6 +62,7 @@ import { merge } from "@excel/surface/worksheet";
 import type { CellValue, Font, Style } from "@excel/types";
 import { encodeCol } from "@excel/utils/address";
 import { assignNumFmtId } from "@excel/utils/num-fmt-id";
+import { MAX_ROW_HEIGHT } from "@excel/utils/row-height";
 import { decodeTextWorkbook, xmlDeclaredEncoding } from "@excel/xls/text/charset";
 import { parseStyleSheet } from "@excel/xls/text/html/css";
 import type { PlacedContent, Placement } from "@excel/xls/text/html/layout";
@@ -294,7 +295,7 @@ function readPage(
     }
   }
   for (const [row, height] of region.rowHeights) {
-    setRowHeight(ws, row + 1, Math.min(409, height));
+    setRowHeight(ws, row + 1, Math.min(MAX_ROW_HEIGHT, height));
   }
   for (const [col, width] of region.colWidths) {
     setColumnWidth(ws, col + 1, Math.min(255, pixelToCharWidth(pointsToPixel(width), 7)));

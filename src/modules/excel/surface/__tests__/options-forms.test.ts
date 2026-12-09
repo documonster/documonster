@@ -45,7 +45,8 @@ describe("options objects", () => {
     expect(split[0]).toMatchObject({ state: "split", xSplit: 2000, ySplit: 1000 });
 
     Worksheet.freeze(ws, {});
-    expect(Worksheet.getModel(ws).views).toEqual([]);
+    // No pane; the selection the first freeze made stays, as it does in Excel.
+    expect(Worksheet.getModel(ws).views).toEqual([{ activeCell: "B3" }]);
   });
 
   it("protect takes the password in its options and does not store it as a flag", async () => {

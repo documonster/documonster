@@ -161,6 +161,8 @@ interface PreparedRow {
   readonly row: number;
   readonly format: number;
   readonly heightPoints?: number;
+  /** See `SheetRow.autoHeight`: written without `fUnsynced`, so Excel fits the row again. */
+  readonly autoHeight: boolean;
   readonly hidden: boolean;
   readonly outlineLevel: number;
   readonly collapsed: boolean;
@@ -223,6 +225,7 @@ export function prepareWorksheet(input: WorksheetInput): PreparedWorksheet {
       row: sheetRow.row,
       format: rowFormat(sheetRow),
       ...(sheetRow.heightPoints === undefined ? {} : { heightPoints: sheetRow.heightPoints }),
+      autoHeight: sheetRow.autoHeight === true,
       hidden: (sheetRow as { hidden?: boolean }).hidden === true,
       outlineLevel: Math.min(7, (sheetRow as { outlineLevel?: number }).outlineLevel ?? 0),
       collapsed: (sheetRow as { collapsed?: boolean }).collapsed === true,
@@ -890,7 +893,7 @@ export function prepareWorksheet(input: WorksheetInput): PreparedWorksheet {
           first = Math.min(first, cell.column);
           last = Math.max(last, cell.column);
         }
-        const custom = row.heightPoints !== undefined;
+        const custom = row.heightPoints !== undefined && !row.autoHeight;
         let flags = row.outlineLevel & 0x07;
         flags |= row.collapsed ? 0x0010 : 0;
         flags |= row.hidden ? 0x0020 : 0;

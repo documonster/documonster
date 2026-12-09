@@ -197,6 +197,7 @@ import { isExternalImage } from "@excel/utils/drawing-utils";
 import { headerImagePages, type HeaderFooterPages } from "@excel/utils/header-image-section";
 import { applyMergeBorders, collectMergeBorders } from "@excel/utils/merge-borders";
 import type { LineEdit } from "@excel/utils/reference-rewrite";
+import { MAX_ROW_HEIGHT } from "@excel/utils/row-height";
 import {
   buildSheetProtection,
   splitPasswordOptions,
@@ -2995,8 +2996,14 @@ function _autoFitRowImpl(ws: WorksheetData, rowNumber: number): void {
   });
 
   if (maxHeightPt > 0) {
-    row.height = Math.ceil(maxHeightPt * 4) / 4; // Round to nearest 0.25pt (Excel precision)
-    row.customHeight = true;
+    // Round to nearest 0.25pt (Excel precision), and no taller than Excel keeps a row: it stores a taller one as its
+    // tallest, so a larger number in the file only disagrees with what Excel shows.
+    row.height = Math.min(MAX_ROW_HEIGHT, Math.ceil(maxHeightPt * 4) / 4);
+    // A fitted height, as Excel's AutoFit leaves one: not pinned (`customHeight`), so Excel fits the row again with
+    // its own font metrics when it opens the file — Excel for Mac fits two lines of Calibri 11 to 32 points where this
+    // estimate says 30 — and again when its content changes. The height stays for what does not measure the
+    // text, such as the PDF exporter, which takes an unpinned height as a floor.
+    row.customHeight = false;
   }
 }
 

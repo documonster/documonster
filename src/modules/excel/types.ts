@@ -395,6 +395,15 @@ export interface WorksheetViewCommon {
   windowProtection?: boolean;
   zoomScale?: number;
   zoomScaleNormal?: number;
+  /**
+   * `true` when the sheet's tab is selected in this view's window (`tabSelected`). Absent is `false`. Excel selects the
+   * active sheet's tab and no other; a second selected tab opens the workbook in `[Group]` mode, where an edit to one
+   * sheet is made to every selected sheet. The writers always select the active sheet's tab, and `Workbook.setActiveSheet`
+   * takes the selection off every other sheet.
+   */
+  tabSelected?: boolean;
+  /** The 0-based index into the workbook's `views` of the window this view belongs to (`workbookViewId`). Absent is 0. */
+  workbookViewId?: number;
 }
 
 export interface WorksheetViewNormal {
@@ -484,14 +493,26 @@ export interface WorksheetProtection {
 // ============================================================================
 // Workbook View Types
 // ============================================================================
+/**
+ * One window onto the workbook (`<workbookView>`). Every field is optional because a file need not state it — Excel's
+ * own XLS and SpreadsheetML files, and a view `Workbook.setActiveSheet` creates, carry only some — and each writer
+ * supplies its format's default for what a view leaves out.
+ */
 export interface WorkbookView {
-  x: number;
-  y: number;
-  width: number;
-  height: number;
-  firstSheet: number;
-  activeTab: number;
-  visibility: string;
+  /** The window's position and size, in twentieths of a point. */
+  x?: number;
+  y?: number;
+  width?: number;
+  height?: number;
+  /** The position on the tab bar, chartsheets included and 0-based, of the first tab the window shows. */
+  firstSheet?: number;
+  /**
+   * The position on the tab bar, chartsheets included and 0-based, of the sheet the window opens on. Prefer
+   * `Workbook.setActiveSheet`, which takes the sheet itself and also moves the sheets' tab selection with it.
+   */
+  activeTab?: number;
+  /** `visible`, `hidden` or `veryHidden`. */
+  visibility?: string;
 }
 
 // ============================================================================

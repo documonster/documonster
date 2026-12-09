@@ -1267,18 +1267,11 @@ async function main(): Promise<void> {
     ]
   });
 
-  // Make the index sheet the active one on open
+  // The window's size, and the index sheet as the one it opens on
   wb.views = [
-    {
-      x: 0,
-      y: 0,
-      width: 30000,
-      height: 18000,
-      firstSheet: 0,
-      activeTab: Workbook.listWorksheets(wb).findIndex(ws => Worksheet.getName(ws) === "Index"),
-      visibility: "visible"
-    }
+    { x: 0, y: 0, width: 30000, height: 18000, firstSheet: 0, activeTab: 0, visibility: "visible" }
   ];
+  Workbook.setActiveSheet(wb, "Index");
 
   // =========================================================================
   // Chartsheet — full-page Revenue chart

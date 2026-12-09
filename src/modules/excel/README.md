@@ -683,15 +683,59 @@ Cell.setAlignment(worksheet, "A1", { horizontal: "center" });
 ### Freeze Panes
 
 ```typescript
-// Freeze first row
-worksheet.views = [{ state: "frozen", ySplit: 1 }];
+import { Worksheet } from "documonster/excel";
 
-// Freeze first column
-worksheet.views = [{ state: "frozen", xSplit: 1 }];
+Worksheet.freeze(worksheet, { rows: 1 }); //              the header row
+Worksheet.freeze(worksheet, { columns: 1 }); //           the first column
+Worksheet.freeze(worksheet, { columns: 1, rows: 1 }); //  both
 
-// Freeze both
-worksheet.views = [{ state: "frozen", xSplit: 1, ySplit: 1 }];
+Worksheet.unfreeze(worksheet); // a normally scrolling sheet again — as is freeze(worksheet, {})
 ```
+
+The counts are how many columns and rows to hold, and the first cell outside them is where the sheet scrolls from —
+there is nothing else to work out. `Worksheet.split(worksheet, { x, y })` divides the window into panes that can be
+dragged instead, at a distance in twentieths of a point. `Worksheet.getPanes` reads either back in the words its
+setter takes, so it copies panes from one sheet to another:
+
+```typescript
+const panes = Worksheet.getPanes(source); // { state: "frozen", columns: 1, rows: 1 }, or undefined
+if (panes?.state === "frozen") Worksheet.freeze(target, panes);
+else if (panes?.state === "split") Worksheet.split(target, panes);
+```
+
+The panes are one part of the sheet's view, and the setters change only that part: the zoom, the grid lines and the
+other settings in `worksheet.views` stay as they were.
+
+### Active Sheet
+
+The sheet a workbook opens on — a worksheet or a chartsheet, given as itself or by its name:
+
+```typescript
+import { Workbook } from "documonster/excel";
+
+Workbook.setActiveSheet(workbook, "Summary");
+Workbook.getActiveSheet(workbook); // the Summary worksheet
+```
+
+It becomes the only selected tab as well. That is the part setting `workbook.views[0].activeTab` by hand misses: a
+file read from Excel has its own active tab selected, so it then opens with two tabs selected — Excel's `[Group]`
+mode, where an edit to one sheet is made to both. `activeTab` is also a position on the tab bar, which counts
+chartsheets, so a worksheet's index among the worksheets names the wrong sheet once a chartsheet comes before it.
+Removing a sheet keeps the same sheet active, and removing the active one activates the next, as Excel does. A
+hidden sheet cannot be made active, and one hidden after it was made active gives way to the next visible sheet when
+the workbook is written — Excel would otherwise open on a sheet whose tab it does not show.
+
+`getActiveSheet` answers with a worksheet or a chartsheet; `Chartsheet.isChartsheet` tells them apart:
+
+```typescript
+import { Chartsheet, Workbook, Worksheet } from "documonster/excel";
+
+const active = Workbook.getActiveSheet(workbook);
+if (active !== undefined && !Chartsheet.isChartsheet(active)) Worksheet.getName(active);
+```
+
+A streaming writer takes the same calls, at any time before `commit`, since its window is written last. A sheet it has
+already written with its tab selected cannot be deselected, so choosing another sheet then is refused.
 
 ### Page Setup
 
@@ -850,6 +894,10 @@ Column.autoFit(worksheet, { includeHiddenRows: true });
 Row.autoFit(worksheet);
 Row.autoFit(worksheet, 3);
 ```
+
+A fitted row height is written as Excel writes one: not pinned, so Excel fits the row again with its own font metrics
+when it opens the file, and keeps fitting it as the content changes; the estimate is what other readers and
+`Pdf.fromExcel` use. `Row.setHeight` pins a height instead, from 0 to 409.5 points — the tallest row Excel keeps.
 
 ## Charts
 

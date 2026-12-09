@@ -1,3 +1,5 @@
+import { viewsOfHiddenUnselected } from "@excel/core/active-sheet";
+import type { WorksheetView } from "@excel/types";
 import type { PackageSink, PartWriter } from "@excel/utils/package-sink";
 import { checkSheetSettings } from "@excel/utils/sheet-settings-checks";
 import type { ColorResolver } from "@excel/utils/workbook-colors";
@@ -155,6 +157,8 @@ export function createStreamedXlsbTables(): StreamedXlsbTables {
 export class StreamedXlsbWorksheet {
   private stream: WorksheetPartStream | undefined;
   private readonly losses: string[] = [];
+  /** Whether the prologue wrote the sheet's tab selected, once it is written. */
+  private prologueSelected: boolean | undefined;
   /** The context rows are encoded against, refreshed when a row brings a name the defined-name list lacked. */
   private context: PtgContext | undefined;
   /** How many streamed names {@link context} was built with. */
@@ -217,6 +221,11 @@ export class StreamedXlsbWorksheet {
     return this.stream !== undefined;
   }
 
+  /** Whether the written prologue selects the sheet's tab, or `undefined` while it is not written. */
+  get selectedAsWritten(): boolean | undefined {
+    return this.prologueSelected;
+  }
+
   /** Append one row, opening the part if this is the first. */
   row(row: SheetRow): void {
     this.open().row(row, this.context);
@@ -248,12 +257,18 @@ export class StreamedXlsbWorksheet {
       // The provider is handed through rather than resolved here: `beginWorksheetPart` calls it once for the prologue
       // and again when the part is closed, which is what lets a caller keep filling in merges, conditional formats and
       // page setup while rows arrive. Resolving it here is what froze all of that at the first row.
-      this.stream = beginWorksheetPart(this.sink.open(this.path) as PartWriter, () => ({
-        ...this.options(),
-        strings: this.tables.strings,
-        formats: this.tables.formats,
-        features: this.tables.features
-      }));
+      this.stream = beginWorksheetPart(this.sink.open(this.path) as PartWriter, () => {
+        const options = {
+          ...this.options(),
+          strings: this.tables.strings,
+          formats: this.tables.formats,
+          features: this.tables.features
+        };
+        // The first call writes the prologue, and with it the views: what it selects is what the file says from then
+        // on, whatever the sheet's views are changed to afterwards.
+        this.prologueSelected ??= options.viewSettings?.[0]?.tabSelected === true;
+        return options;
+      });
     }
     return this.stream;
   }
@@ -307,7 +322,6 @@ export function streamedHyperlinkRelId(index: number): string {
 export function xlsbSheetOptionsFromModel(
   model: Parameters<typeof sheetRowsFromModel>[0],
   tables: StreamedXlsbTables,
-  isFirstSheet: boolean,
   /**
    * The workbook-wide names a formula's token stream resolves against.
    *
@@ -338,10 +352,21 @@ export function xlsbSheetOptionsFromModel(
   );
   const merges = mergesFromModel(model as never);
   const pane = paneFromModel(model as never);
-  // The first sheet is the active one, which is what the buffered writer says for a workbook that has not chosen
-  // otherwise. Passing `false` unconditionally cleared a flag in `BrtBeginWsView` and made a streamed workbook
-  // differ from a buffered one in a byte that has nothing to do with streaming.
-  const views = viewSettingsFromModel(model as never, isFirstSheet);
+  // Only a selection the sheet states. The buffered writer selects the active sheet's tab because it knows which that
+  // is; a streamed sheet is written before the workbook's window is, so it cannot. Marking the first sheet, as this
+  // did, put a second selected tab beside any other active one — Excel opened `views = [{ activeTab: 1 }]` with A and
+  // B both selected, in `[Group]` mode (measured, Excel for Mac 16). A file stating no selection opens with the active
+  // tab alone selected, in XLSB as in XLSX (measured on the same build), so leaving the flag out is what is correct here.
+  const views = viewSettingsFromModel(
+    {
+      ...(model as object),
+      views: viewsOfHiddenUnselected(
+        (model as { views?: Partial<WorksheetView>[] }).views ?? [],
+        (model as { state?: string }).state
+      )
+    } as never,
+    false
+  );
   const breaks = breaksFromModel(model as never);
   const media = (model as { media?: readonly { readonly type: string }[] }).media ?? [];
   // Conditional formats name their formats by index into the workbook's table, which grows here — so the epilogue

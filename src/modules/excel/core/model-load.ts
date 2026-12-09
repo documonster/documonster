@@ -153,7 +153,8 @@ export function loadWorkbookModel(
   });
 
   definedNamesSetModel(wb._definedNames, value.definedNames, defaultFormulaSyntaxProbe);
-  wb.views = value.views;
+  // A file with no `<bookViews>` gives none; the field is a list either way, as a new workbook's is.
+  wb.views = value.views ?? [];
   wb._themes = value.themes;
   wb.media = value.media || [];
 

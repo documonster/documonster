@@ -611,15 +611,55 @@ Cell.setAlignment(worksheet, "A1", { horizontal: "center" });
 ### 冻结窗格
 
 ```typescript
-// 冻结首行
-worksheet.views = [{ state: "frozen", ySplit: 1 }];
+import { Worksheet } from "documonster/excel";
 
-// 冻结首列
-worksheet.views = [{ state: "frozen", xSplit: 1 }];
+Worksheet.freeze(worksheet, { rows: 1 }); //              冻结首行
+Worksheet.freeze(worksheet, { columns: 1 }); //           冻结首列
+Worksheet.freeze(worksheet, { columns: 1, rows: 1 }); //  同时冻结
 
-// 同时冻结
-worksheet.views = [{ state: "frozen", xSplit: 1, ySplit: 1 }];
+Worksheet.unfreeze(worksheet); // 恢复正常滚动 —— 与 freeze(worksheet, {}) 相同
 ```
+
+两个数字就是要固定的列数和行数，工作表从它们之外的第一个单元格开始滚动，不需要再推算别的。
+`Worksheet.split(worksheet, { x, y })` 则把窗口拆分为可拖动的窗格，位置以 1/20 磅为单位。
+`Worksheet.getPanes` 用对应 setter 接受的形式读回窗格，因此可以把一个表的窗格复制到另一个表：
+
+```typescript
+const panes = Worksheet.getPanes(source); // { state: "frozen", columns: 1, rows: 1 }，或 undefined
+if (panes?.state === "frozen") Worksheet.freeze(target, panes);
+else if (panes?.state === "split") Worksheet.split(target, panes);
+```
+
+窗格只是工作表视图的一部分，这些 setter 只改这一部分：`worksheet.views` 里的缩放、网格线等其他设置保持不变。
+
+### 活动工作表
+
+工作簿打开时显示的工作表 —— 工作表或图表工作表，传入它本身或它的名称：
+
+```typescript
+import { Workbook } from "documonster/excel";
+
+Workbook.setActiveSheet(workbook, "Summary");
+Workbook.getActiveSheet(workbook); // Summary 工作表
+```
+
+它同时成为唯一被选中的标签。手动设置 `workbook.views[0].activeTab` 恰恰漏掉了这一点：从 Excel 读入的文件
+已经选中了它自己的活动标签，于是打开时会有两个标签同时被选中 —— 即 Excel 的"[组]"模式，对一个表的编辑会同时作用于另一个表。
+`activeTab` 还是标签栏上的位置，图表工作表也计算在内，所以一旦有图表工作表排在前面，按工作表序号算出的位置就会指向错误的表。
+删除工作表时活动表保持不变；删除活动表本身则激活下一个表，与 Excel 一致。隐藏的工作表不能设为活动表；设为活动表之后才被隐藏的，
+写出文件时由下一个可见的表代替 —— 否则 Excel 会打开一个看不到标签的表。
+
+`getActiveSheet` 返回工作表或图表工作表，用 `Chartsheet.isChartsheet` 区分：
+
+```typescript
+import { Chartsheet, Workbook, Worksheet } from "documonster/excel";
+
+const active = Workbook.getActiveSheet(workbook);
+if (active !== undefined && !Chartsheet.isChartsheet(active)) Worksheet.getName(active);
+```
+
+流式写入器同样支持这两个调用，在 `commit` 之前任何时候都可以，因为窗口信息最后才写出。已经以"选中"状态写出的表无法再取消选中，
+此时改选其他表会被拒绝。
 
 ### 页面设置
 
@@ -771,6 +811,9 @@ Column.autoFit(worksheet, { includeHiddenRows: true });
 Row.autoFit(worksheet);
 Row.autoFit(worksheet, 3);
 ```
+
+自动调整得到的行高按 Excel 自己的方式写出：不固定，Excel 打开文件时会用自己的字体度量重新调整，内容变化后也会继续调整；
+这个估算值供其他读取方和 `Pdf.fromExcel` 使用。`Row.setHeight` 则固定行高，范围 0 到 409.5 磅 —— Excel 能保存的最大行高。
 
 ## 图表
 

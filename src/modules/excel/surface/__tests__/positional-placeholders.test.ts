@@ -31,7 +31,7 @@ function masked(protection: unknown): unknown {
 }
 
 describe("Worksheet.freeze / split positional placeholders", () => {
-  const cases: [string, unknown, unknown, unknown, unknown][] = [
+  const cases: [string, unknown, unknown, Record<string, unknown>, Record<string, unknown>][] = [
     [
       "null, 2",
       null,
@@ -75,7 +75,8 @@ describe("Worksheet.freeze / split positional placeholders", () => {
       Worksheet.freeze(ws, loose<number>(a), loose<number>(b));
       expect(Worksheet.getModel(ws).views).toEqual([frozen]);
       Worksheet.split(ws, loose<number>(a), loose<number>(b));
-      expect(Worksheet.getModel(ws).views).toEqual([split]);
+      // The selection the freeze made stays through the split, as a selection does in Excel.
+      expect(Worksheet.getModel(ws).views).toEqual([{ ...split, activeCell: frozen.activeCell }]);
     });
   }
 

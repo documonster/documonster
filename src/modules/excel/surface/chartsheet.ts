@@ -54,6 +54,17 @@ import { checkSheetSettings } from "@excel/utils/sheet-settings-checks";
 export { chartsheetIsChartEx as isChartEx } from "@excel/core/chartsheet";
 
 /**
+ * Whether `value` is a chartsheet's handle. It tells the two kinds of sheet apart where either can come back — the
+ * active sheet `Workbook.getActiveSheet` reports is a worksheet or a chartsheet:
+ *
+ * ```ts
+ * const active = Workbook.getActiveSheet(wb);
+ * if (active !== undefined && !Chartsheet.isChartsheet(active)) Worksheet.getName(active);
+ * ```
+ */
+export { isChartsheet } from "@excel/core/chartsheet";
+
+/**
  * @deprecated Use `Workbook.addChartsheet`. This builds a handle over `model` without adding it to a workbook, so it is
  * not listed and not written. Removed in 1.0.
  */

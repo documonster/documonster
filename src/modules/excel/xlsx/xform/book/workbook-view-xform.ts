@@ -61,10 +61,12 @@ class WorkbookViewXform extends BaseXform {
           model[name] = n;
         }
       };
-      addN("x", node.attributes.xWindow, 0);
-      addN("y", node.attributes.yWindow, 0);
-      addN("width", node.attributes.windowWidth, 25000);
-      addN("height", node.attributes.windowHeight, 10000);
+      // The window's position and size have no default in the schema: what the file leaves out stays out, and the writer
+      // supplies its own. Reading 25000 × 10000 for a missing size wrote a window the file never described.
+      addN("x", node.attributes.xWindow, undefined);
+      addN("y", node.attributes.yWindow, undefined);
+      addN("width", node.attributes.windowWidth, undefined);
+      addN("height", node.attributes.windowHeight, undefined);
       addS("visibility", node.attributes.visibility, "visible");
       addN("activeTab", node.attributes.activeTab, undefined);
       addN("firstSheet", node.attributes.firstSheet, undefined);

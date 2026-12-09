@@ -79,6 +79,7 @@ import type {
 import { decodeCol, encodeCol } from "@excel/utils/address";
 import { numberFormatOfStyle } from "@excel/utils/inherited-format";
 import { assignNumFmtId, showsDate } from "@excel/utils/num-fmt-id";
+import { MAX_ROW_HEIGHT } from "@excel/utils/row-height";
 import { decodeTextWorkbook, xmlDeclaredEncoding } from "@excel/xls/text/charset";
 import { parseCssColor } from "@excel/xls/text/html/css";
 import { resolveNamedFormat } from "@excel/xls/text/number-formats";
@@ -481,7 +482,7 @@ class Reader {
       setDefinedNames(this.wb._definedNames, this.names);
     }
     if (activeTab !== undefined && activeTab < sheets.length) {
-      this.wb.views = [{ activeTab } as WorkbookData["views"][number]];
+      this.wb.views = [{ activeTab }];
     }
   }
 
@@ -791,7 +792,7 @@ class Reader {
         if (height !== undefined || hidden || rowStyle !== undefined) {
           for (let r = row; r <= row + span; r++) {
             if (height !== undefined) {
-              setRowHeight(ws, r, Math.min(409, height));
+              setRowHeight(ws, r, Math.min(MAX_ROW_HEIGHT, height));
             }
             if (hidden) {
               setRowHidden(ws, r, true);

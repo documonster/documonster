@@ -600,6 +600,8 @@ export function readWorksheetView(
       ...((flags & (1 << 3)) === 0 ? { showRowColHeaders: false } : {}),
       ...((flags & (1 << 5)) !== 0 ? { rightToLeft: true } : {}),
       ...((flags & (1 << 7)) === 0 ? { showRuler: false } : {}),
+      // `fSelected`, which the writer sets on the active sheet. Unread, a selection did not survive the container.
+      ...((flags & (1 << 6)) !== 0 ? { tabSelected: true } : {}),
       ...(zoom === 100 || zoom === 0 ? {} : { zoomScale: zoom }),
       ...(zoomNormal === 0 ? {} : { zoomScaleNormal: zoomNormal }),
       ...(style === undefined ? {} : { style })

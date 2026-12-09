@@ -815,13 +815,13 @@ class WorkSheetXform extends BaseXform {
     model.hyperlinks = options.hyperlinks = [];
     model.comments = options.comments = [];
 
-    // Some Excel builds are surprisingly strict when legacy form controls exist.
-    // Emitting a default sheetView (workbookViewId=0) matches typical Excel output
-    // and avoids relying on optional element handling.
-    if (hasVmlControls(model)) {
-      if (!model.views || model.views.length === 0) {
-        model.views = [{ workbookViewId: 0 }];
-      }
+    // **Every sheet gets a view, as Excel writes one.** `<sheetViews>` is optional in the schema, but Excel for Windows
+    // reads the row heights of a sheet without one at the screen's scale rather than in points: at 125% display
+    // scaling a 144-point row opened at about 115 (issue #289), at 150% a 100-point one at 66.7 (Open-XML-SDK #137),
+    // and saving kept the shrunken heights. Some Excel builds are also strict about a sheet without one when legacy
+    // form controls exist.
+    if (!model.views || model.views.length === 0) {
+      model.views = [{ workbookViewId: 0 }];
     }
 
     // **The collapsed styled blanks, put back before anything is written.**
