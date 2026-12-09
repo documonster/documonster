@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.31.0](https://github.com/documonster/documonster/compare/v0.30.1...v0.31.0) (2026-12-09)
+
+
+### Features
+
+* **excel,pdf,word:** Resolve colours as Excel shows them, from the workbook's own theme and palette — closes [#285](https://github.com/documonster/documonster/issues/285) ([75640b8](https://github.com/documonster/documonster/commit/75640b8ff1f74086f52c24e689739727254ef782))
+* **excel,pdf:** Read BIFF5 and XOR-obfuscated .xls, write .xls pictures, and draw metafiles and more raster formats in PDF — closes [#282](https://github.com/documonster/documonster/issues/282), closes [#283](https://github.com/documonster/documonster/issues/283), closes [#284](https://github.com/documonster/documonster/issues/284) ([5093292](https://github.com/documonster/documonster/commit/50932928c3a5a59b8e5b7520c30eaeff12addf5e))
+* **tests:** Add xlsStreamContent helper for comparing .xls Workbook streams ([d30eb93](https://github.com/documonster/documonster/commit/d30eb93a7382f4133b4d50965287220aa7934cc1))
+
 ## [0.30.1](https://github.com/documonster/documonster/compare/v0.30.0...v0.30.1) (2026-12-03)
 
 
