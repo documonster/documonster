@@ -17,7 +17,7 @@
 import { unzlibSync } from "@archive/compression/compress";
 import { inflateRaw } from "@archive/compression/deflate-fallback";
 import { ArchiveLimitExceededError } from "@archive/core/errors";
-import { undoPngFilters } from "@pdf/core/png-filters";
+import { undoPngFilters } from "@archive/png-filters";
 import { PdfLimitExceededError } from "@pdf/errors";
 import type { PdfDictValue } from "@pdf/reader/pdf-parser";
 import { dictGetNumber, isPdfDict, isPdfArray } from "@pdf/reader/pdf-parser";

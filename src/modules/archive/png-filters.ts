@@ -2,9 +2,10 @@
  * PNG filter reconstruction (RFC 2083 §6 / PNG spec 9.2).
  *
  * One implementation, because there is one algorithm. The PDF reader needs it for
- * a `/FlateDecode` stream carrying `/Predictor 10..15`, and the image decoder needs
- * it for an actual `.png` — and each had a transcription, right down to a private
- * copy of `paethPredictor`. A filter reconstructed even slightly differently does
+ * a `/FlateDecode` stream carrying `/Predictor 10..15`, and the PNG decoder
+ * (`png-decode.ts`) for an actual `.png` — and each had a transcription, right
+ * down to a private copy of `paethPredictor`. It sits here, beside the PNG
+ * encoder and DEFLATE, so the decoder can serve every module above it. A filter reconstructed even slightly differently does
  * not fail loudly: it produces a plausible image with the wrong pixels, and every
  * later scanline inherits the error.
  *

@@ -1,4 +1,6 @@
+import { addKeptAttributes, keepAttributes, withKeptAttributes } from "@excel/core/kept-attributes";
 import { BaseXform } from "@excel/xlsx/xform/base-xform";
+import { KEPT_ATTRIBUTE_DEFAULTS } from "@excel/xlsx/xform/kept-attribute-defaults";
 import { parseXsdBoolean, parseXsdIntOrText } from "@excel/xlsx/xform/xsd-values";
 import type { ParseOpenTag, XmlSink } from "@xml/types";
 
@@ -82,6 +84,26 @@ function parseDpi(value: string | undefined): number | string | undefined {
 /** `0xFFFFFFFF` — what a file writes into a DPI attribute when nothing chose one. */
 const DPI_UNSET = 4294967295;
 
+/** What a `<pageSetup>`'s model holds; anything else the file says is kept as read. */
+const MODELLED = new Set([
+  "paperSize",
+  "orientation",
+  "horizontalDpi",
+  "verticalDpi",
+  "pageOrder",
+  "blackAndWhite",
+  "draft",
+  "cellComments",
+  "errors",
+  "scale",
+  "fitToWidth",
+  "fitToHeight",
+  "firstPageNumber",
+  "useFirstPageNumber",
+  "usePrinterDefaults",
+  "copies"
+]);
+
 class PageSetupXform extends BaseXform {
   get tag(): string {
     return "pageSetup";
@@ -125,7 +147,8 @@ class PageSetupXform extends BaseXform {
         fitToHeight: model.fitToHeight !== 1 ? model.fitToHeight : undefined,
         firstPageNumber: useFirstPageNumber ? model.firstPageNumber : undefined,
         useFirstPageNumber: booleanToXml(useFirstPageNumber),
-        usePrinterDefaults: booleanToXml(model.usePrinterDefaults!),
+        // The schema's default is true: only `false` says anything a file without it does not.
+        usePrinterDefaults: model.usePrinterDefaults === false ? "0" : undefined,
         // `copies` belongs to the same "only non-default values" policy as the three above and was the one
         // attribute missing from it. The reader used to supply 1 when the file stated nothing, so a
         // read-modify-write grew a `copies="1"` the original did not have — a no-op edit produced a diff, which is how this was
@@ -139,8 +162,9 @@ class PageSetupXform extends BaseXform {
         copies: model.copies !== 1 ? model.copies : undefined,
         "r:id": model.rId
       };
-      if (Object.values(attributes).some((value: unknown) => value !== undefined)) {
-        xmlStream.leafNode(this.tag, attributes);
+      const all = addKeptAttributes(attributes as Record<string, unknown>, model, "pageSetup");
+      if (Object.values(all).some((value: unknown) => value !== undefined)) {
+        xmlStream.leafNode(this.tag, all as Record<string, string | number | undefined>);
       }
     }
   }
@@ -161,8 +185,8 @@ class PageSetupXform extends BaseXform {
           horizontalDpi: parseDpi(node.attributes.horizontalDpi),
           verticalDpi: parseDpi(node.attributes.verticalDpi),
           pageOrder: node.attributes.pageOrder ?? "downThenOver",
-          blackAndWhite: node.attributes.blackAndWhite === "1",
-          draft: node.attributes.draft === "1",
+          blackAndWhite: parseXsdBoolean(node.attributes.blackAndWhite) ?? false,
+          draft: parseXsdBoolean(node.attributes.draft) ?? false,
           cellComments: node.attributes.cellComments ?? "None",
           errors: node.attributes.errors ?? "displayed",
           scale: parseXsdIntOrText(node.attributes.scale) ?? 100,
@@ -170,11 +194,17 @@ class PageSetupXform extends BaseXform {
           fitToHeight: parseXsdIntOrText(node.attributes.fitToHeight) ?? 1,
           firstPageNumber: parseXsdIntOrText(node.attributes.firstPageNumber),
           useFirstPageNumber: parseXsdBoolean(node.attributes.useFirstPageNumber) ?? false,
-          usePrinterDefaults: node.attributes.usePrinterDefaults === "1",
+          // The schema's default is true, which is what a file without the attribute says.
+          usePrinterDefaults: parseXsdBoolean(node.attributes.usePrinterDefaults) ?? true,
           // Absent stays absent, as `firstPageNumber` does: the model's `copies` is optional and means one.
           copies: parseXsdIntOrText(node.attributes.copies),
           rId: node.attributes["r:id"]
         };
+        withKeptAttributes(
+          this.model,
+          "pageSetup",
+          keepAttributes(node.attributes, MODELLED, KEPT_ATTRIBUTE_DEFAULTS.pageSetup)
+        );
         return true;
       default:
         return false;

@@ -12,6 +12,7 @@ import type { Mutable } from "@word/core/internal-utils";
 import {
   attrInt,
   attrVal,
+  boolToggle,
   findChildNs,
   localName,
   safeParseInt,
@@ -299,8 +300,9 @@ function parseTableProperties(el: XmlElement, { base = false } = {}): TablePrope
   }
 
   // Bidi visual
-  if (findChildNs(el, "bidiVisual")) {
-    props.visuallyRightToLeft = true;
+  const bidiVisualValue = boolToggle(el, "bidiVisual");
+  if (bidiVisualValue !== undefined) {
+    props.visuallyRightToLeft = bidiVisualValue;
   }
 
   // Shading
@@ -378,8 +380,9 @@ function parseTableCellProperties(
       "verticalAlign"
     ) as TableCellProperties["verticalAlign"];
   }
-  if (findChildNs(tcPrEl, "noWrap")) {
-    p.noWrap = true;
+  const noWrapValue = boolToggle(tcPrEl, "noWrap");
+  if (noWrapValue !== undefined) {
+    p.noWrap = noWrapValue;
   }
   const textDirEl = findChildNs(tcPrEl, "textDirection");
   if (textDirEl) {
@@ -398,11 +401,13 @@ function parseTableCellProperties(
   if (cnfEl) {
     p.cnfStyle = attrVal(cnfEl, "val");
   }
-  if (findChildNs(tcPrEl, "hideMark")) {
-    p.hideMark = true;
+  const hideMarkValue = boolToggle(tcPrEl, "hideMark");
+  if (hideMarkValue !== undefined) {
+    p.hideMark = hideMarkValue;
   }
-  if (findChildNs(tcPrEl, "tcFitText")) {
-    p.fitText = true;
+  const tcFitTextValue = boolToggle(tcPrEl, "tcFitText");
+  if (tcFitTextValue !== undefined) {
+    p.fitText = tcFitTextValue;
   }
   const cellInsEl = findChildNs(tcPrEl, "cellIns");
   if (cellInsEl) {
@@ -458,14 +463,17 @@ function parseTableRowProperties(
   if (heightEl) {
     p.height = parseRowHeight(heightEl);
   }
-  if (findChildNs(trPrEl, "tblHeader")) {
-    p.tableHeader = true;
+  const tblHeaderValue = boolToggle(trPrEl, "tblHeader");
+  if (tblHeaderValue !== undefined) {
+    p.tableHeader = tblHeaderValue;
   }
-  if (findChildNs(trPrEl, "cantSplit")) {
-    p.cantSplit = true;
+  const cantSplitValue = boolToggle(trPrEl, "cantSplit");
+  if (cantSplitValue !== undefined) {
+    p.cantSplit = cantSplitValue;
   }
-  if (findChildNs(trPrEl, "hidden")) {
-    p.hidden = true;
+  const hiddenValue = boolToggle(trPrEl, "hidden");
+  if (hiddenValue !== undefined) {
+    p.hidden = hiddenValue;
   }
   const csEl = findChildNs(trPrEl, "tblCellSpacing");
   if (csEl) {

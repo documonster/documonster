@@ -12,9 +12,44 @@ import { WorkbookPropertiesXform } from "@excel/xlsx/xform/book/workbook-propert
 import { WorkbookProtectionXform } from "@excel/xlsx/xform/book/workbook-protection-xform";
 import { WorkbookViewXform } from "@excel/xlsx/xform/book/workbook-view-xform";
 import { ListXform } from "@excel/xlsx/xform/list-xform";
+import { PreservedSubtreeXform } from "@excel/xlsx/xform/preserved-xml-xform";
 import { StaticXform } from "@excel/xlsx/xform/static-xform";
 import type { ParseOpenTag, XmlSink } from "@xml/types";
 import { StdDocAttributes } from "@xml/writer";
+
+/**
+ * The workbook's `<extLst>` as read, with only the extensions that stand alone — the Office 2010 and 2013
+ * `workbookPr` (`defaultImageDpi`, `discardImageEditData`, `chartTrackingRefBase`) and the calculation features a
+ * dynamic-array workbook declares — kept on the workbook's properties under this key and written back. The others
+ * (slicer and timeline caches, the data model, pivot caches) name parts and ids a write renumbers.
+ */
+const WORKBOOK_EXTENSIONS_KEY = "_workbookExtensions";
+
+const STANDALONE_WORKBOOK_EXTENSIONS = new Set([
+  "{79F54976-1DA5-4618-B147-4CDE4B953A38}",
+  "{140A7094-0E35-4892-8432-C4D2E57EDEB5}",
+  "{B58B0392-4F1F-4190-BB64-5DF3571DCE5F}"
+]);
+
+/** `extLst` with every extension but the standalone ones taken out, or `undefined` when none is left. */
+function keptWorkbookExtensions(extLst: string | undefined): string | undefined {
+  if (extLst === undefined) {
+    return undefined;
+  }
+  let kept = 0;
+  const xml = extLst.replace(
+    /<((?:[\w.-]+:)?ext)\b([^>]*?)(?:\/>|>[\s\S]*?<\/\1>)/g,
+    (whole, _name: string, attributes: string) => {
+      const uri = /\buri="([^"]*)"/.exec(attributes)?.[1];
+      if (uri !== undefined && STANDALONE_WORKBOOK_EXTENSIONS.has(uri.toUpperCase())) {
+        kept++;
+        return whole;
+      }
+      return "";
+    }
+  );
+  return kept > 0 ? xml : undefined;
+}
 
 class WorkbookXform extends BaseXform {
   declare public parser?: BaseXform;
@@ -55,7 +90,8 @@ class WorkbookXform extends BaseXform {
         tag: "externalReferences",
         count: false,
         childXform: new ExternalReferenceXform()
-      })
+      }),
+      extLst: new PreservedSubtreeXform()
     };
   }
 
@@ -188,6 +224,12 @@ class WorkbookXform extends BaseXform {
       return true;
     });
     this.map.pivotCaches.render(xmlStream, uniquePivotCaches);
+    const extensions = (model.properties as Record<string, unknown> | undefined)?.[
+      WORKBOOK_EXTENSIONS_KEY
+    ];
+    if (typeof extensions === "string") {
+      xmlStream.writeRaw(extensions);
+    }
 
     xmlStream.closeNode();
   }
@@ -250,6 +292,13 @@ class WorkbookXform extends BaseXform {
         };
         if (this.map.definedNames.model) {
           this.model.definedNames = this.map.definedNames.model;
+        }
+        {
+          const extensions = keptWorkbookExtensions(this.map.extLst.model as string | undefined);
+          if (extensions !== undefined) {
+            (this.model.properties as Record<string, unknown>)[WORKBOOK_EXTENSIONS_KEY] =
+              extensions;
+          }
         }
         if (this.map.pivotCaches.model && this.map.pivotCaches.model.length > 0) {
           this.model.pivotCaches = this.map.pivotCaches.model;

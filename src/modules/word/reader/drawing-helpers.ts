@@ -5,6 +5,7 @@
  * floating image, and drawing shape parsers).
  */
 
+import { parseXsdBoolean } from "@utils/xsd-boolean";
 import { findChildNs } from "@word/reader/parse-utils";
 import { findChild, findChildren } from "@xml/dom";
 import type { XmlElement } from "@xml/types";
@@ -24,10 +25,10 @@ export function parseXfrm(
     if (rot !== undefined && rot !== "") {
       target.rotation = parseInt(rot, 10);
     }
-    if (xfrmEl.attributes["flipH"] === "1") {
+    if (parseXsdBoolean(xfrmEl.attributes["flipH"])) {
       target.flipHorizontal = true;
     }
-    if (xfrmEl.attributes["flipV"] === "1") {
+    if (parseXsdBoolean(xfrmEl.attributes["flipV"])) {
       target.flipVertical = true;
     }
   }

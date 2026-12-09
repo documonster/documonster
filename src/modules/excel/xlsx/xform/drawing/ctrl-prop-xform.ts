@@ -1,6 +1,7 @@
 import type { CheckboxState, FormCheckboxModel } from "@excel/core/form-control";
 import { formCheckboxStateFromValue } from "@excel/core/form-control";
 import { BaseXform } from "@excel/xlsx/xform/base-xform";
+import { formatXstringAttribute, parseXstring } from "@excel/xlsx/xform/xsd-values";
 import type { ParseOpenTag, XmlSink } from "@xml/types";
 import { XmlWriter } from "@xml/writer";
 
@@ -45,7 +46,8 @@ class CtrlPropXform extends BaseXform<FormCheckboxModel> {
 
     // Add linked cell reference
     if (renderModel.link) {
-      attrs.fmlaLink = renderModel.link;
+      // `ST_Formula`, an `ST_Xstring`.
+      attrs.fmlaLink = formatXstringAttribute(renderModel.link);
     }
 
     // Add noThreeD for flat appearance
@@ -77,7 +79,7 @@ class CtrlPropXform extends BaseXform<FormCheckboxModel> {
       this.parsed = {
         objectType,
         checked: formCheckboxStateFromValue(checked),
-        ...(fmlaLink ? { link: fmlaLink } : {}),
+        ...(fmlaLink ? { link: parseXstring(fmlaLink) } : {}),
         noThreeD: noThreeD === "1" || noThreeD === "true",
         attributes: Object.fromEntries(
           Object.entries(node.attributes).filter(([name]) => !name.startsWith("xmlns"))

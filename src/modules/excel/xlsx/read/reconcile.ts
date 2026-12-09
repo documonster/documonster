@@ -12,6 +12,7 @@ import { restateRenamedTableReferences } from "@excel/core/table-references";
 import type { DroppedWhenRead } from "@excel/core/unsupported";
 import type { ExternalLinkModel } from "@excel/core/workbook.browser";
 import { xlsxPartError } from "@excel/utils/file-content-errors";
+import { parseHeaderImageShapeName } from "@excel/utils/header-image-section";
 import { OOXML_PATHS, pivotTablePathFromName, worksheetPath } from "@excel/utils/ooxml-paths";
 import { collectOpaqueParts, groupOpaqueRelationshipsBySource } from "@excel/xlsx/opaque-parts";
 import { RelType } from "@excel/xlsx/rel-type";
@@ -20,6 +21,7 @@ import type { ParsedExternalLink } from "@excel/xlsx/xform/book/external-link-xf
 import { WorkbookXform } from "@excel/xlsx/xform/book/workbook-xform";
 import type { ParsedPivotTableModel } from "@excel/xlsx/xform/pivot-table/pivot-table-xform";
 import { WorkSheetXform } from "@excel/xlsx/xform/sheet/worksheet-xform";
+import { parseXsdBoolean } from "@excel/xlsx/xform/xsd-values";
 
 /**
  * Extract the trailing integer from a workbook-rels Target like
@@ -275,13 +277,15 @@ export async function reconcile(model: any, options?: XlsxOptions): Promise<void
         cs.headerImages = images.flatMap((image: any) => {
           const target = relMap[image.imageRelId]?.Target?.split("/media/")[1];
           const imageId = target && model.mediaIndex?.[target];
-          return imageId !== undefined && /^(?:LH|CH|RH|LF|CF|RF)$/.test(image.position ?? "")
+          const section = parseHeaderImageShapeName(image.position);
+          return imageId !== undefined && section !== undefined
             ? [
                 {
                   imageId,
                   width: image.width,
                   height: image.height,
-                  position: image.position,
+                  position: section.section,
+                  ...(section.pages === "odd" ? {} : { applyTo: section.pages }),
                   ...(image.shape === undefined ? {} : { shape: image.shape })
                 }
               ]
@@ -363,6 +367,10 @@ export async function reconcile(model: any, options?: XlsxOptions): Promise<void
   const dxfs = model.styles?.model?.dxfs;
   if (dxfs?.length) {
     model.dxfs = dxfs;
+  }
+  const tableStylesXml = model.styles?.model?.tableStylesXml;
+  if (tableStylesXml !== undefined) {
+    model.tableStylesXml = tableStylesXml;
   }
   delete model.styles;
   delete model.mediaIndex;
@@ -556,7 +564,10 @@ function reconcileExternalLinks(model: any): void {
               })),
               rootAttributes: parsed.unmodelled?.rootAttributes ?? {},
               bookChildren: parsed.unmodelled?.bookChildren ?? [],
-              linkChildren: parsed.unmodelled?.linkChildren ?? []
+              linkChildren: parsed.unmodelled?.linkChildren ?? [],
+              ...(parsed.unmodelled?.refreshErrorSheets === undefined
+                ? {}
+                : { refreshErrorSheets: parsed.unmodelled.refreshErrorSheets })
             }
           }
         : {})
@@ -622,7 +633,7 @@ function reconcilePivotTables(model: any): void {
       pages: pt.pageFields.map(pf => pf.fld),
       metric: defaultMetric,
       valueMetrics: determineValueMetrics(pt.dataFields, defaultMetric),
-      applyWidthHeightFormats: pt.applyWidthHeightFormats === "1" ? "1" : "0"
+      applyWidthHeightFormats: parseXsdBoolean(pt.applyWidthHeightFormats) ? "1" : "0"
     };
 
     loadedPivotTables.push(completePivotTable);

@@ -31,6 +31,31 @@ const CLEAR_RECORDS: ReadonlySet<number> = new Set<number>([
 /** The clear bytes at the start of a `BoundSheet8` payload — its `lbPlyPos`. */
 const BOUND_SHEET_CLEAR_BYTES = 4;
 
+/**
+ * Which bytes of a workbook stream are ciphertext, whatever the scheme ([MS-XLS] 2.2.10): every record's data except
+ * the clear records' and each `BoundSheet8`'s `lbPlyPos`. Record headers are always clear. `1` marks ciphertext.
+ */
+export function encryptedBytes(stream: Uint8Array): Uint8Array {
+  const view = new DataView(stream.buffer, stream.byteOffset, stream.byteLength);
+  const encrypted = new Uint8Array(stream.length);
+  let offset = 0;
+  while (offset + 4 <= stream.length) {
+    const id = view.getUint16(offset, true);
+    const length = view.getUint16(offset + 2, true);
+    const start = offset + 4;
+    const end = Math.min(stream.length, start + length);
+    if (!CLEAR_RECORDS.has(id)) {
+      encrypted.fill(
+        1,
+        id === BiffId.BoundSheet8 ? Math.min(end, start + BOUND_SHEET_CLEAR_BYTES) : start,
+        end
+      );
+    }
+    offset = end;
+  }
+  return encrypted;
+}
+
 /** Derives the RC4 key for a block. */
 export type Rc4BlockKey = (block: number) => Uint8Array;
 
@@ -59,25 +84,9 @@ export function cryptoApiBlockKey(
  */
 export function transformWorkbookStream(stream: Uint8Array, keyFor: Rc4BlockKey): Uint8Array {
   const output = new Uint8Array(stream);
-  const view = new DataView(stream.buffer, stream.byteOffset, stream.byteLength);
-  // Which byte ranges are ciphertext. Running the whole stream through the key stream and restoring the clear ranges
-  // would be simpler, but it would also transform the headers, so the ranges are applied as a mask.
-  const encrypted = new Uint8Array(stream.length);
-  let offset = 0;
-  while (offset + 4 <= stream.length) {
-    const id = view.getUint16(offset, true);
-    const length = view.getUint16(offset + 2, true);
-    const start = offset + 4;
-    const end = Math.min(stream.length, start + length);
-    if (!CLEAR_RECORDS.has(id)) {
-      encrypted.fill(
-        1,
-        id === BiffId.BoundSheet8 ? Math.min(end, start + BOUND_SHEET_CLEAR_BYTES) : start,
-        end
-      );
-    }
-    offset = end;
-  }
+  // Running the whole stream through the key stream and restoring the clear ranges would be simpler, but it would also
+  // transform the headers, so the ranges are applied as a mask.
+  const encrypted = encryptedBytes(stream);
   for (
     let blockStart = 0, block = 0;
     blockStart < stream.length;

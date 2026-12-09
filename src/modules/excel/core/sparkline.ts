@@ -12,6 +12,7 @@
 import { toSvg } from "@draw/svg";
 import type { DrawList, DrawNode } from "@draw/types";
 import { opaqueArgb } from "@excel/utils/argb";
+import { parseXsdBoolean } from "@excel/xlsx/xform/xsd-values";
 import { quoteSheetName } from "@utils/sheet-name";
 import { parseCssColor } from "@utils/svg-lex";
 import type { Rgba01 } from "@utils/svg-lex";
@@ -513,28 +514,28 @@ function parseGroupBlock(attrXml: string, inner: string): SparklineGroup {
         g.displayEmptyCellsAs = val as NonNullable<SparklineGroup["displayEmptyCellsAs"]>;
         break;
       case "markers":
-        g.markers = val === "1";
+        g.markers = parseXsdBoolean(val) ?? false;
         break;
       case "high":
-        g.high = val === "1";
+        g.high = parseXsdBoolean(val) ?? false;
         break;
       case "low":
-        g.low = val === "1";
+        g.low = parseXsdBoolean(val) ?? false;
         break;
       case "first":
-        g.first = val === "1";
+        g.first = parseXsdBoolean(val) ?? false;
         break;
       case "last":
-        g.last = val === "1";
+        g.last = parseXsdBoolean(val) ?? false;
         break;
       case "negative":
-        g.negative = val === "1";
+        g.negative = parseXsdBoolean(val) ?? false;
         break;
       case "displayXAxis":
-        g.displayXAxis = val === "1";
+        g.displayXAxis = parseXsdBoolean(val) ?? false;
         break;
       case "displayHidden":
-        g.displayHidden = val === "1";
+        g.displayHidden = parseXsdBoolean(val) ?? false;
         break;
       case "minAxisType":
         g.minAxisType = val as SparklineAxisType;
@@ -549,7 +550,7 @@ function parseGroupBlock(attrXml: string, inner: string): SparklineGroup {
         g.manualMax = parseFloat(val);
         break;
       case "rightToLeft":
-        g.rightToLeft = val === "1";
+        g.rightToLeft = parseXsdBoolean(val) ?? false;
         break;
     }
   }
@@ -610,7 +611,7 @@ function parseColorAttrs(attrXml: string): SparklineColor {
         c.tint = parseFloat(val);
         break;
       case "auto":
-        c.auto = val === "1";
+        c.auto = parseXsdBoolean(val) ?? false;
         break;
     }
   }

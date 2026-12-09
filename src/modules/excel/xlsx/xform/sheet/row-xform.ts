@@ -1,12 +1,14 @@
 import { Enums } from "@excel/core/enums";
+import { keepAttributes, keptAttributesOf, withKeptAttributes } from "@excel/core/kept-attributes";
 import { ExcelLimitExceededError } from "@excel/errors";
 import type { Style } from "@excel/types";
 import type { ArrayRange } from "@excel/utils/array-ranges";
 import { colCache } from "@excel/utils/col-cache";
 import { BaseXform } from "@excel/xlsx/xform/base-xform";
+import { KEPT_ATTRIBUTE_DEFAULTS } from "@excel/xlsx/xform/kept-attribute-defaults";
 import { readCellColumn, readRowNumber } from "@excel/xlsx/xform/sheet/cell-reference";
 import { CellXform } from "@excel/xlsx/xform/sheet/cell-xform";
-import { parseBoolean } from "@utils/utils";
+import { parseXsdBoolean } from "@excel/xlsx/xform/xsd-values";
 import type { ParseOpenTag, XmlSink } from "@xml/types";
 
 interface RowXformOptions {
@@ -78,6 +80,73 @@ interface RowModel {
  */
 function isStyledBlank(cell: { readonly type?: number }): boolean {
   return cell.type === Enums.ValueType.Null;
+}
+
+/** What a `<row>`'s model holds; the rest — `thickTop`, `thickBot`, `ph` — is kept as read. */
+const MODELLED = new Set([
+  "r",
+  "spans",
+  "s",
+  "customFormat",
+  "ht",
+  "hidden",
+  "bestFit",
+  "customHeight",
+  "outlineLevel",
+  "collapsed"
+]);
+
+/**
+ * A `<row>`'s own attributes as its model, with no cells: shared with the streaming reader, so the two read a row the
+ * same way. `previousRow` is the number of the row before, which a row with no `r` follows.
+ */
+export function readRowModel(
+  attributes: Readonly<Record<string, string>>,
+  previousRow: number
+): RowModel {
+  const spans = attributes.spans;
+  let spanMin: number | undefined;
+  let spanMax: number | undefined;
+  if (spans) {
+    const colonIdx = spans.indexOf(":");
+    spanMin = parseInt(spans, 10); // parses up to non-digit
+    spanMax = colonIdx > -1 ? parseInt(spans.substring(colonIdx + 1), 10) : undefined;
+  }
+  // `r` is optional (ECMA-376 §18.3.1.73): a row without one follows the previous row, which is not the same
+  // as the count of rows seen once an explicit `r` has skipped ahead.
+  const rowNumber = readRowNumber(attributes.r, previousRow);
+  const model: RowModel = { number: rowNumber, min: spanMin, max: spanMax, cells: [] };
+  // A row's `s` applies only with `customFormat` (ECMA-376 §18.3.1.73), and Excel ignores it otherwise: a row
+  // that names a format without it shows its empty cells in the default one.
+  if (attributes.s && parseXsdBoolean(attributes.customFormat)) {
+    model.styleId = parseInt(attributes.s, 10);
+  }
+  if (parseXsdBoolean(attributes.hidden)) {
+    model.hidden = true;
+  }
+  if (parseXsdBoolean(attributes.bestFit)) {
+    model.bestFit = true;
+  }
+  if (attributes.ht) {
+    model.height = parseFloat(attributes.ht);
+  }
+  if (parseXsdBoolean(attributes.customHeight)) {
+    model.customHeight = true;
+  }
+  if (attributes.outlineLevel) {
+    model.outlineLevel = parseInt(attributes.outlineLevel, 10);
+  }
+  // Stated either way: a file's row is collapsed exactly where it says so, whatever its outline level.
+  model.collapsed = parseXsdBoolean(attributes.collapsed) ?? false;
+  withKeptAttributes(
+    model,
+    "row",
+    keepAttributes(attributes, MODELLED, KEPT_ATTRIBUTE_DEFAULTS.row)
+  );
+  if (attributes["x14ac:dyDescent"] !== undefined) {
+    model.dyDescent = parseFloat(attributes["x14ac:dyDescent"]);
+  }
+  return model;
 }
 
 class RowXform extends BaseXform<RowModel> {
@@ -173,6 +242,9 @@ class RowXform extends BaseXform<RowModel> {
     if (model.collapsed) {
       xmlStream.addAttribute("collapsed", "1");
     }
+    for (const [name, value] of Object.entries(keptAttributesOf(model, "row") ?? {})) {
+      xmlStream.addAttribute(name, value);
+    }
 
     const cellXform = this.map.c as CellXform;
     model.cells.forEach(cellModel => {
@@ -203,48 +275,8 @@ class RowXform extends BaseXform<RowModel> {
       this.inRow = true;
       // Reset lastCellCol for each new row
       this.lastCellCol = 0;
-      const spans = node.attributes.spans;
-      let spanMin: number | undefined;
-      let spanMax: number | undefined;
-      if (spans) {
-        const colonIdx = spans.indexOf(":");
-        spanMin = parseInt(spans, 10); // parses up to non-digit
-        spanMax = colonIdx > -1 ? parseInt(spans.substring(colonIdx + 1), 10) : undefined;
-      }
-      // `r` is optional (ECMA-376 §18.3.1.73): a row without one follows the previous row, which is not the same
-      // as the count of rows seen once an explicit `r` has skipped ahead.
-      const rowNumber = readRowNumber(node.attributes.r, this.lastRowNumber);
-      this.lastRowNumber = rowNumber;
-      const model: RowModel = (this.model = {
-        number: rowNumber,
-        min: spanMin,
-        max: spanMax,
-        cells: []
-      });
-      if (node.attributes.s) {
-        model.styleId = parseInt(node.attributes.s, 10);
-      }
-      if (parseBoolean(node.attributes.hidden)) {
-        model.hidden = true;
-      }
-      if (parseBoolean(node.attributes.bestFit)) {
-        model.bestFit = true;
-      }
-      if (node.attributes.ht) {
-        model.height = parseFloat(node.attributes.ht);
-      }
-      if (parseBoolean(node.attributes.customHeight)) {
-        model.customHeight = true;
-      }
-      if (node.attributes.outlineLevel) {
-        model.outlineLevel = parseInt(node.attributes.outlineLevel, 10);
-      }
-      if (parseBoolean(node.attributes.collapsed)) {
-        model.collapsed = true;
-      }
-      if (node.attributes["x14ac:dyDescent"] !== undefined) {
-        model.dyDescent = parseFloat(node.attributes["x14ac:dyDescent"]);
-      }
+      const model: RowModel = (this.model = readRowModel(node.attributes, this.lastRowNumber));
+      this.lastRowNumber = model.number;
       return true;
     }
 
@@ -337,8 +369,8 @@ class RowXform extends BaseXform<RowModel> {
 
   reconcile(model: RowModel, options: RowXformPrepareOptions): void {
     const styles = options.styles as StyleManagerLike;
-    model.style =
-      model.styleId !== undefined ? (styles.getStyleModel(model.styleId) ?? undefined) : {};
+    // Format 0 is the default, which a row with no `s` has too (`s` defaults to 0).
+    model.style = model.styleId ? (styles.getStyleModel(model.styleId) ?? undefined) : {};
     if (model.styleId !== undefined) {
       model.styleId = undefined;
     }

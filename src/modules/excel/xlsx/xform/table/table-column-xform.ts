@@ -1,6 +1,7 @@
+import { keepAttributes, keptAttributesOf, withKeptAttributes } from "@excel/core/kept-attributes";
 import { fromFileFormula, toFileFormula } from "@excel/utils/future-functions";
 import { BaseXform } from "@excel/xlsx/xform/base-xform";
-import { decodeOoxmlEscape, encodeOoxmlAttr } from "@utils/utils";
+import { decodeOoxmlEscape, encodeOoxmlAttr, encodeOoxmlEscape } from "@utils/utils";
 import type { ParseOpenTag, XmlSink } from "@xml/types";
 
 interface TableColumnModel {
@@ -19,6 +20,8 @@ interface TableColumnModel {
 
 // Child elements of <tableColumn> whose text content we capture
 type ChildTextTag = "calculatedColumnFormula" | "totalsRowFormula";
+
+const NONE: ReadonlySet<string> = new Set();
 
 class TableColumnXform extends BaseXform<TableColumnModel> {
   private _childTag: ChildTextTag | undefined;
@@ -75,15 +78,16 @@ class TableColumnXform extends BaseXform<TableColumnModel> {
       if (model.calculatedColumnFormula) {
         xmlStream.leafNode(
           "calculatedColumnFormula",
-          undefined,
-          toFileFormula(model.calculatedColumnFormula, { table: this.tableName })
+          // `array` — a calculated column of array formulas — is kept as read.
+          keptAttributesOf(model, "calculatedColumnFormula"),
+          encodeOoxmlEscape(toFileFormula(model.calculatedColumnFormula, { table: this.tableName }))
         );
       }
       if (emitTotalsFormula) {
         xmlStream.leafNode(
           "totalsRowFormula",
           undefined,
-          toFileFormula(model.totalsRowFormula!, { table: this.tableName })
+          encodeOoxmlEscape(toFileFormula(model.totalsRowFormula!, { table: this.tableName }))
         );
       }
       xmlStream.closeNode();
@@ -109,6 +113,13 @@ class TableColumnXform extends BaseXform<TableColumnModel> {
     if (node.name === "calculatedColumnFormula" || node.name === "totalsRowFormula") {
       this._childTag = node.name;
       this._childText = "";
+      if (node.name === "calculatedColumnFormula" && this.model) {
+        withKeptAttributes(
+          this.model,
+          "calculatedColumnFormula",
+          keepAttributes(node.attributes, NONE, { array: "false" })
+        );
+      }
     }
     return true;
   }
@@ -125,7 +136,7 @@ class TableColumnXform extends BaseXform<TableColumnModel> {
     }
     // Closing a recognised child element — store captured text
     if (this._childTag && name === this._childTag) {
-      this.model![this._childTag] = fromFileFormula(this._childText);
+      this.model![this._childTag] = fromFileFormula(decodeOoxmlEscape(this._childText));
       this._childTag = undefined;
     }
     return true;

@@ -87,10 +87,13 @@ const defaultNumFormats: { [key: number]: NumFormat } = {
     "ko-kr": 'yyyy"年" mm"月" dd"日"'
   },
 
-  37: { f: "#,##0 ;(#,##0)" },
-  38: { f: "#,##0 ;[Red](#,##0)" },
-  39: { f: "#,##0.00;(#,##0.00)" },
-  40: { f: "#,##0.00;[Red](#,##0.00)" },
+  // **37–40 as Excel shows them**, with `_)` — a space the width of the parenthesis — after a positive number, so it
+  // lines up with a negative one. ECMA-376 prints them without it (`#,##0 ;(#,##0)`, `#,##0.00;(#,##0.00)`); Excel
+  // for Mac 16.115 reports `#,##0_);(#,##0)` and shows 1234.5678 under 39 as `1,234.57 ` (`style-inheritance.node.test.ts`).
+  37: { f: "#,##0_);(#,##0)" },
+  38: { f: "#,##0_);[Red](#,##0)" },
+  39: { f: "#,##0.00_);(#,##0.00)" },
+  40: { f: "#,##0.00_);[Red](#,##0.00)" },
   // **41–44, the accounting formats, are the locale's**, as the currencies 5–8 are: ECMA-376 leaves them out of its
   // table of built-in codes, and Excel shows them in the form of the reader's locale — `$` in an English one, `¥` in
   // Chinese. Excel writes each with a `<numFmt>` declaring that form, which a read takes as it is; the forms a display

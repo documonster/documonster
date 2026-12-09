@@ -383,6 +383,16 @@ export interface WorksheetViewCommon {
   showRuler?: boolean;
   showRowColHeaders?: boolean;
   showGridLines?: boolean;
+  /** `false` shows a zero value as an empty cell (`showZeros`). Absent is `true`. */
+  showZeros?: boolean;
+  /** `true` shows each formula in place of its result (`showFormulas`). Absent is `false`. */
+  showFormulas?: boolean;
+  /** `false` hides the outline's grouping symbols (`showOutlineSymbols`). Absent is `true`. */
+  showOutlineSymbols?: boolean;
+  /** `false` hides the margins between pages in page-layout view (`showWhiteSpace`). Absent is `true`. */
+  showWhiteSpace?: boolean;
+  /** `true` locks the window's size and position (`windowProtection`). Absent is `false`. */
+  windowProtection?: boolean;
   zoomScale?: number;
   zoomScaleNormal?: number;
 }
@@ -434,6 +444,11 @@ export interface WorksheetProperties {
   };
   defaultRowHeight: number;
   defaultColWidth?: number;
+  /**
+   * The width, in characters of the widest digit and without padding, a column with no width of its own and no
+   * `defaultColWidth` has (`baseColWidth`). Absent is 8; Excel for Mac writes 10.
+   */
+  baseColWidth?: number;
   dyDescent?: number;
   showGridLines: boolean;
 }

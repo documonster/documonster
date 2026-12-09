@@ -43,7 +43,6 @@ export type RefusedOnWorksheetWriter = [
 
 export type RefusedOnWorkbookWriter = [
   Assert<Refuses<typeof Workbook.registerPerson, WbW>>,
-  Assert<Refuses<typeof Workbook.addExternalLink, WbW>>,
   Assert<Refuses<typeof Workbook.removeWorksheet, WbW>>,
   Assert<Refuses<typeof Workbook.addChartsheet, WbW>>,
   Assert<Refuses<typeof Workbook.addPivotChartsheet, WbW>>,
@@ -56,8 +55,6 @@ export type RefusedOnWorkbookWriter = [
   Assert<Refuses<typeof Workbook.importWorksheet, WbW>>,
   Assert<Refuses<typeof Workbook.listUnrecognizedValues, WbW>>,
   Assert<Refuses<typeof Workbook.discardUnrecognizedValues, WbW>>,
-  Assert<Refuses<typeof Workbook.getExternalLink, WbW>>,
-  Assert<Refuses<typeof Workbook.listExternalLinks, WbW>>,
   Assert<Refuses<typeof Workbook.listPersons, WbW>>,
   Assert<Refuses<typeof Workbook.registerFunction, WbW>>,
   Assert<Refuses<typeof Workbook.unregisterFunction, WbW>>,

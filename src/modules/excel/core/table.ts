@@ -151,7 +151,9 @@ export function adoptLoadedTotals(worksheet: Worksheet, table: TableModel, range
   }
   const t: TableData = { worksheet, table, height: 0 };
   table.columns.forEach((column, j) => {
-    if (j === 0 || column.totalsRowResult !== undefined) {
+    // A column with a label or nothing has no formula to have cached a result under — the first column included,
+    // which used to be skipped as though it could only be labelled, dropping the cached total of a first-column sum.
+    if (!hasTotalsFunction(column) || column.totalsRowResult !== undefined) {
       return;
     }
     const cell = findCell(worksheet, decoded.bottom, decoded.left + j);
@@ -209,6 +211,7 @@ function loadedHeight(table: TableModel): number | undefined {
 export function tablePrepare(worksheet: Worksheet, table: TableModel): TableData {
   const t: TableData = { worksheet, table, height: table.rows?.length ?? 0 };
   tableValidate(t);
+  applyTotalsRowLabel(table);
   checkTableValues(table, "Table.add", "model");
   checkNoOverlap(t, layoutOf(t));
   checkStoredSharedFormulas(t, "Table.add", "model");
@@ -436,16 +439,35 @@ export function tableValidate(t: TableData): void {
     taken.add(excelNameKey(column.name));
   }
 
-  // A totals cell shows a function or a label, never both. Excel labels the first column "Total" when the row is switched
-  // on, and drops that label when a function is chosen for the column — so the default applies only where none is.
+  // A totals cell shows a function or a label, never both. The first column's "Total" label is not a default of the
+  // model but of switching the row on (`applyTotalsRowLabel`), so it is not filled in here.
   table.columns.forEach((column, i) => {
-    if (i === 0 && !hasTotalsFunction(column)) {
-      assign(column, "totalsRowLabel", "Total");
-    } else {
+    if (i > 0 || hasTotalsFunction(column)) {
       assign(column, "totalsRowFunction", "none");
       column.totalsRowFormula = tableGetFormula(t, column) ?? undefined;
     }
   });
+}
+
+/**
+ * Label the first column "Total" as Excel does when a totals row is switched on — unless the column already has a
+ * label, or a function, which Excel shows instead.
+ *
+ * It applies only where the caller asks for a totals row: a table built with one (`Table.add`, `Table.setModel`) and
+ * `Table.setTotalsRow` turning it on. It used to be applied by {@link tableValidate}, which also runs for a table read
+ * from a file and after every edit; a file's totals row already says what it holds, so an empty first totals cell was
+ * read as `Total` and saved with it (#282), and a label the caller cleared came back with the next edit.
+ */
+function applyTotalsRowLabel(table: TableModel): void {
+  const first = table.columns[0];
+  if (
+    table.totalsRow === true &&
+    first !== undefined &&
+    !hasTotalsFunction(first) &&
+    first.totalsRowLabel === undefined
+  ) {
+    first.totalsRowLabel = "Total";
+  }
 }
 
 export function tableStore(t: TableData): void {
@@ -1037,6 +1059,7 @@ export function tableApplyModel(t: TableData, value: TableModel): void {
     height: candidate.rows.length
   };
   tableValidate(next);
+  applyTotalsRowLabel(candidate);
   // Everything that can refuse the model does so before the old cells are cleared: a value no cell can hold used to
   // be found while the new rows were being written, after the old ones were gone.
   checkTableValues(candidate, "Table.setModel", "value");
@@ -1633,7 +1656,11 @@ export function tableSetTotalsRow(t: TableData, value: boolean | undefined): voi
       // totals-row state is changed the stale attribute must not survive.
       delete t.table.rawAttributes.totalsRowShown;
     }
+    const switchedOn = value === true && t.table.totalsRow !== true;
     t.table.totalsRow = value;
+    if (switchedOn) {
+      applyTotalsRowLabel(t.table);
+    }
   });
 }
 

@@ -24,7 +24,7 @@ const expectations = [
       horizontalDpi: undefined,
       verticalDpi: undefined,
       useFirstPageNumber: false,
-      usePrinterDefaults: false,
+      usePrinterDefaults: true,
       blackAndWhite: false,
       cellComments: "None",
       draft: false,
@@ -58,7 +58,7 @@ const expectations = [
       cellComments: "atEnd",
       errors: "dash",
       useFirstPageNumber: false,
-      usePrinterDefaults: false,
+      usePrinterDefaults: true,
       // Absent in the XML, absent in the model. This asserted 4294967295 before, which pinned a sentinel that
       // only the XLSX writer knew to strip — the XLSB writer wrote it into `BrtPageSetup` verbatim.
       horizontalDpi: undefined,
@@ -85,7 +85,7 @@ const expectations = [
       cellComments: "None",
       errors: "displayed",
       useFirstPageNumber: false,
-      usePrinterDefaults: false,
+      usePrinterDefaults: true,
       // Absent in the XML, absent in the model. This asserted 4294967295 before, which pinned a sentinel that
       // only the XLSX writer knew to strip — the XLSB writer wrote it into `BrtPageSetup` verbatim.
       horizontalDpi: undefined,
@@ -116,7 +116,7 @@ const expectations = [
       fitToHeight: 3,
       orientation: "landscape",
       useFirstPageNumber: false,
-      usePrinterDefaults: false,
+      usePrinterDefaults: true,
       // Absent in the XML, absent in the model. This asserted 4294967295 before, which pinned a sentinel that
       // only the XLSX writer knew to strip — the XLSB writer wrote it into `BrtPageSetup` verbatim.
       horizontalDpi: undefined,

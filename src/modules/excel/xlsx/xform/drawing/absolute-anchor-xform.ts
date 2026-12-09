@@ -1,8 +1,10 @@
+import { mergeKeptAttributes } from "@excel/core/kept-attributes";
 import { BaseXform } from "@excel/xlsx/xform/base-xform";
 import {
   BaseCellAnchorXform,
   preservedObjectXforms
 } from "@excel/xlsx/xform/drawing/base-cell-anchor-xform";
+import { ClientDataXform } from "@excel/xlsx/xform/drawing/client-data-xform";
 import { ExtXform } from "@excel/xlsx/xform/drawing/ext-xform";
 import type { ExtModel } from "@excel/xlsx/xform/drawing/ext-xform";
 import type { EchoNode } from "@excel/xlsx/xform/drawing/generic-echo-xform";
@@ -12,7 +14,6 @@ import { PicXform } from "@excel/xlsx/xform/drawing/pic-xform";
 import type { PicModel } from "@excel/xlsx/xform/drawing/pic-xform";
 import { ShapeXform } from "@excel/xlsx/xform/drawing/shape-xform";
 import type { ShapeRenderModel } from "@excel/xlsx/xform/drawing/shape-xform";
-import { StaticXform } from "@excel/xlsx/xform/static-xform";
 import { EMU_PER_PX } from "@utils/units";
 import type { ParseOpenTag, XmlSink } from "@xml/types";
 
@@ -106,7 +107,7 @@ class AbsoluteAnchorXform extends BaseCellAnchorXform {
       "xdr:graphicFrame": new GraphicFrameXform(),
       "xdr:userShape": new ShapeXform(),
       ...preservedObjectXforms(),
-      "xdr:clientData": new StaticXform({ tag: "xdr:clientData" })
+      "xdr:clientData": new ClientDataXform()
     };
   }
 
@@ -136,7 +137,7 @@ class AbsoluteAnchorXform extends BaseCellAnchorXform {
     } else if (model.shape?.kind === "userShape") {
       this.map["xdr:userShape"].render(xmlStream, model.shape);
     }
-    this.map["xdr:clientData"].render(xmlStream, {});
+    this.map["xdr:clientData"].render(xmlStream, model);
 
     xmlStream.closeNode();
   }
@@ -152,6 +153,9 @@ class AbsoluteAnchorXform extends BaseCellAnchorXform {
       case this.tag:
         this.model.range.pos = this.map["xdr:pos"].model;
         this.model.range.ext = this.map["xdr:ext"].model;
+        // The parser is shared by every anchor of the drawing: what it read is taken, and it is reset for the next.
+        mergeKeptAttributes(this.model, this.map["xdr:clientData"].model);
+        this.map["xdr:clientData"].reset();
         this.model.picture = this.map["xdr:pic"].model;
         this.model.graphicFrame = this.map["xdr:graphicFrame"].model;
         this.model.preserved = this.takePreserved();

@@ -272,23 +272,30 @@ describe("PNG Decoder", () => {
   });
 
   it("should reject invalid PNG signature", () => {
-    expect(() => decodePng(new Uint8Array([0, 0, 0, 0]))).toThrow("Invalid PNG signature");
+    expect(() => decodePng(new Uint8Array([0, 0, 0, 0]))).toThrow("not a PNG file");
   });
 
-  it("should reject interlaced PNG", () => {
-    // Build a PNG with interlace=1 in IHDR
-    const ihdr = new Uint8Array(13);
-    const v = new DataView(ihdr.buffer);
-    v.setUint32(0, 1, false);
-    v.setUint32(4, 1, false);
-    ihdr[8] = 8;
-    ihdr[9] = 2;
-    ihdr[12] = 1; // interlace = 1
-    const chunks = [
+  it("should decode an Adam7-interlaced PNG", () => {
+    // 3x3 greyscale, each pixel's value its index: Adam7's passes 1, 4, 5, 6 and 7 hold pixels at this size.
+    const passes = [[0], [2], [6, 8], [1], [7], [3, 4, 5]];
+    const raw = concatAll(passes.map(pass => new Uint8Array([0, ...pass])));
+    const png = concatAll([
       new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
-      makeChunk("IHDR", ihdr)
-    ];
-    expect(() => decodePng(concatAll(chunks))).toThrow("Interlaced");
+      makeChunk(
+        "IHDR",
+        (() => {
+          const ihdr = buildIhdr(3, 3, 8, 0);
+          ihdr[12] = 1;
+          return ihdr;
+        })()
+      ),
+      makeChunk("IDAT", deflateRaw(raw)),
+      makeChunk("IEND", new Uint8Array(0))
+    ]);
+    const decoded = decodePng(png);
+    expect(Array.from({ length: 9 }, (_, index) => decoded.pixels[index * 3])).toEqual([
+      0, 1, 2, 3, 4, 5, 6, 7, 8
+    ]);
   });
 
   it("should decode Palette with tRNS transparency", () => {
@@ -390,10 +397,21 @@ describe("PNG Decoder", () => {
     expect(decoded.pixels[11]).toBe(65); // 60 + 5
   });
 
-  it("should reject non-8-bit PNG with clear error", () => {
-    expect(() => decodePng(buildPngWithBitDepth(4, 0))).toThrow("Unsupported PNG bit depth: 4");
-    expect(() => decodePng(buildPngWithBitDepth(16, 2))).toThrow("Unsupported PNG bit depth: 16");
-    expect(() => decodePng(buildPngWithBitDepth(1, 0))).toThrow("Unsupported PNG bit depth: 1");
+  it("should decode 1-, 4- and 16-bit samples to 8 bits", () => {
+    // 1-bit 0b1… is white; 4-bit 0b1000 is 8/15 of white; 16-bit keeps its high byte.
+    expect(decodePng(buildPngWithBitDepth(1, 0, [0, 0x80])).pixels[0]).toBe(255);
+    expect(decodePng(buildPngWithBitDepth(4, 0, [0, 0x80])).pixels[0]).toBe(136);
+    expect(
+      Array.from(
+        decodePng(buildPngWithBitDepth(16, 2, [0, 0x12, 0x34, 0x56, 0x78, 0x9a, 0xbc])).pixels
+      )
+    ).toEqual([0x12, 0x56, 0x9a]);
+  });
+
+  it("should refuse a bit depth its colour type does not allow", () => {
+    expect(() => decodePng(buildPngWithBitDepth(4, 2, [0, 0]))).toThrow(
+      "bit depth 4 is not one colour type 2 allows"
+    );
   });
 
   it("should handle grayscale tRNS transparency", () => {
@@ -453,9 +471,13 @@ function buildIhdr(width: number, height: number, bitDepth: number, colorType: n
 }
 
 /**
- * Build a PNG with a custom bit depth (for rejection testing).
+ * Build a one-pixel PNG with a custom bit depth, from its one scanline (filter byte first).
  */
-function buildPngWithBitDepth(bitDepth: number, colorType: number): Uint8Array {
+function buildPngWithBitDepth(
+  bitDepth: number,
+  colorType: number,
+  scanline: readonly number[]
+): Uint8Array {
   const chunks: Uint8Array[] = [];
   chunks.push(new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
 
@@ -463,9 +485,7 @@ function buildPngWithBitDepth(bitDepth: number, colorType: number): Uint8Array {
   chunks.push(makeChunk("IHDR", ihdr));
 
   // Minimal IDAT: 1 pixel, filter=None
-  const rawScanline =
-    colorType === 2 ? new Uint8Array([0, 128, 128, 128]) : new Uint8Array([0, 128]);
-  const compressed = deflateRaw(rawScanline);
+  const compressed = deflateRaw(new Uint8Array(scanline));
   chunks.push(makeChunk("IDAT", compressed));
   chunks.push(makeChunk("IEND", new Uint8Array(0)));
 

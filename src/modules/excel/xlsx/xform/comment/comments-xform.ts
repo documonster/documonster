@@ -1,6 +1,7 @@
 import { BaseXform } from "@excel/xlsx/xform/base-xform";
 import { CommentXform } from "@excel/xlsx/xform/comment/comment-xform";
 import type { CommentModel } from "@excel/xlsx/xform/comment/comment-xform";
+import { decodeOoxmlEscape, encodeOoxmlEscape } from "@utils/utils";
 import type { ParseOpenTag, XmlSink } from "@xml/types";
 import { StdDocAttributes } from "@xml/writer";
 
@@ -45,7 +46,7 @@ class CommentsXform extends BaseXform<CommentsModel> {
 
     xmlStream.openNode("authors");
     for (const author of authors) {
-      xmlStream.leafNode("author", undefined, author);
+      xmlStream.leafNode("author", undefined, encodeOoxmlEscape(author));
     }
     xmlStream.closeNode();
 
@@ -105,7 +106,8 @@ class CommentsXform extends BaseXform<CommentsModel> {
         return true;
       case "author":
         if (this._inAuthors) {
-          this._authors.push(this._currentAuthor);
+          // `ST_Xstring`, as the note text is.
+          this._authors.push(decodeOoxmlEscape(this._currentAuthor));
           this._inAuthor = false;
           this._currentAuthor = "";
         }

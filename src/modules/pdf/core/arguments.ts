@@ -683,7 +683,7 @@ const imageFormat = () => s.oneOf(["jpeg", "png"] as const);
 
 const sheetImageSchema = s.object(
   {
-    format: imageFormat(),
+    format: s.oneOf(["jpeg", "png", "emf", "wmf"] as const),
     data: s.custom<Uint8Array>(isByteArray, "a Uint8Array of image bytes"),
     col: s.number({ integer: true, min: 0 }),
     row: s.number({ integer: true, min: 0 }),

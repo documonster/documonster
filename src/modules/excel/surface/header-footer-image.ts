@@ -1,4 +1,8 @@
-import type { HeaderFooterImageEntry, HeaderFooterImageOptions } from "@excel/core/worksheet";
+import type {
+  HeaderFooterImageEntry,
+  HeaderFooterImageOptions,
+  HeaderFooterImageRemoveOptions
+} from "@excel/core/worksheet";
 import {
   getHeaderFooterImages,
   removeHeaderFooterImage,
@@ -21,6 +25,7 @@ import { checkWorksheet } from "@excel/core/worksheet-core";
 import type { WorksheetData } from "@excel/core/worksheet-core";
 import {
   headerFooterImageOptionsSchema,
+  headerFooterImageRemoveOptionsSchema,
   checkHeaderPosition,
   checkImageId
 } from "@excel/surface/argument-checks";
@@ -33,12 +38,20 @@ export function list(ws: WorksheetData): HeaderFooterImageEntry[] {
   return getHeaderFooterImages(ws);
 }
 
-/** Remove the image in one header/footer section. Returns `true` if there was one. */
-export function remove(ws: WorksheetData, position: HeaderFooterImagePosition): boolean {
+/**
+ * Remove the image in one header/footer section — on every page, or on the pages `options.applyTo` names. Returns
+ * `true` if there was one.
+ */
+export function remove(
+  ws: WorksheetData,
+  position: HeaderFooterImagePosition,
+  options: HeaderFooterImageRemoveOptions = {}
+): boolean {
   checkWorksheet(ws);
   // A section that is not one (`"bogus"`) answered `false`, as if that section simply had no picture.
   checkHeaderPosition("HeaderFooterImage.remove", "position", position);
-  return removeHeaderFooterImage(ws, position);
+  checkSchema("HeaderFooterImage.remove", "options", headerFooterImageRemoveOptionsSchema, options);
+  return removeHeaderFooterImage(ws, position, options.applyTo);
 }
 
 /**

@@ -1,3 +1,4 @@
+import { keepAttributes, type KeptAttributes } from "@excel/core/kept-attributes";
 /**
  * The records Excel writes into every workbook, whether or not their contents vary.
  *
@@ -14,7 +15,9 @@
  * is a field this library interprets; it is the floor a reader is entitled to assume is present.
  */
 import { formatLegacyPasswordHash, parseLegacyPasswordHash } from "@excel/utils/legacy-password";
-import { encodeWideString, XlsbReader } from "@excel/xlsb/binary";
+import { encodeWideString, readWideString, XlsbReader } from "@excel/xlsb/binary";
+import { KEPT_ATTRIBUTE_DEFAULTS } from "@excel/xlsx/xform/kept-attribute-defaults";
+import { parseXsdBoolean } from "@excel/xlsx/xform/xsd-values";
 import { BinaryWriter, concatUint8Arrays } from "@utils/binary";
 import { base64ToUint8Array, uint8ArrayToBase64 } from "@utils/utils.base";
 
@@ -41,27 +44,127 @@ export function fileVersion(): Uint8Array {
 }
 
 /**
- * `BrtWbProp` — workbook properties.
+ * `BrtWbProp` — workbook properties, MS-XLSB 2.4.820: a flag word, `dwThemeVersion` and the workbook's code name.
  *
- * Excel writes this into every workbook, so it is no longer conditional on the 1904 flag: a
- * workbook that omitted it was missing a record a consumer expects rather than one it merely did
- * not need. `date1904` is bit 0 of the flags, established by comparing two otherwise-identical
- * reference workbooks whose first bytes are `20` and `21`.
+ * Every flag but the epoch is an XLSX `<workbookPr>` attribute the model gives no field, so an XLSX read keeps it as
+ * read (`@excel/core/kept-attributes`) and this record carries it — {@link WORKBOOK_PROPERTY_FLAGS} pairs each bit with
+ * its attribute. They used to be written as Excel's defaults whatever the workbook said, and reported as lost.
+ *
+ * Excel writes this into every workbook, so it is not conditional on the 1904 flag: a workbook that omitted it was
+ * missing a record a consumer expects rather than one it merely did not need.
  */
-export function workbookProperties(date1904: boolean): Uint8Array {
+export function workbookProperties(properties: WorkbookPropertiesLike = {}): Uint8Array {
+  const kept = properties.kept;
+  let flags = properties.date1904 === true ? WORKBOOK_FLAG_1904 : 0;
+  for (const { attribute, bit, inverted } of WORKBOOK_PROPERTY_FLAGS) {
+    const value =
+      parseXsdBoolean(kept?.[attribute]) ??
+      parseXsdBoolean(KEPT_ATTRIBUTE_DEFAULTS.workbookPr[attribute]);
+    flags |= value !== inverted ? 1 << bit : 0;
+  }
+  for (const { attribute, shift, values } of WORKBOOK_PROPERTY_CHOICES) {
+    const index = values.indexOf(kept?.[attribute] ?? "");
+    flags |= (index < 0 ? 0 : index) << shift;
+  }
+  const themeVersion = Number(kept?.defaultThemeVersion);
   return concatUint8Arrays([
     new BinaryWriter()
-      .writeUint32(WORKBOOK_FLAGS_DEFAULT | (date1904 ? WORKBOOK_FLAG_1904 : 0))
-      // `date.xlsb` carries 0x000280AB here — a theme version, which this library has no theme to
-      // version, so Excel's own value is written rather than a zero that claims something else.
-      .writeUint32(THEME_VERSION)
+      .writeUint32(flags >>> 0)
+      // Excel's own value where the workbook states none, rather than a zero that claims something else.
+      .writeUint32(
+        Number.isInteger(themeVersion) && themeVersion > 0 ? themeVersion : THEME_VERSION
+      )
       .toUint8Array(),
-    // The workbook's code name. Twelve bytes total, and this string is what makes it twelve: an
-    // eight-byte record was four short, which is the kind of shortfall nothing here would notice
-    // and Excel rejects outright.
-    encodeWideString("")
+    // The code name. The record is twelve bytes with an empty one, and this string is what makes it twelve: an
+    // eight-byte record was four short, which is the kind of shortfall nothing here would notice and Excel rejects.
+    encodeWideString(kept?.codeName ?? "")
   ]);
 }
+
+/** Read a `BrtWbProp`: the epoch, and the rest as the `<workbookPr>` attributes an XLSX read keeps. */
+export function readWorkbookProperties(
+  payload: Uint8Array,
+  part: string
+): { readonly date1904: boolean; readonly kept: KeptAttributes } {
+  const reader = new XlsbReader(payload, 0, part);
+  const flags = reader.readUint32();
+  const attributes: Record<string, string> = {};
+  for (const { attribute, bit, inverted } of WORKBOOK_PROPERTY_FLAGS) {
+    attributes[attribute] = ((flags & (1 << bit)) !== 0) !== inverted ? "1" : "0";
+  }
+  for (const { attribute, shift, values } of WORKBOOK_PROPERTY_CHOICES) {
+    const value = values[(flags >>> shift) & 3];
+    if (value !== undefined) {
+      attributes[attribute] = value;
+    }
+  }
+  if (payload.length >= 8) {
+    const themeVersion = reader.readUint32();
+    if (themeVersion !== 0) {
+      attributes.defaultThemeVersion = String(themeVersion);
+    }
+  }
+  if (payload.length >= 12) {
+    const codeName = readWideString(reader, "BrtWbProp");
+    if (codeName !== "") {
+      attributes.codeName = codeName;
+    }
+  }
+  return {
+    date1904: (flags & WORKBOOK_FLAG_1904) !== 0,
+    // An empty set still says the workbook was read from a file, which is what keeps a writer from adding
+    // `filterPrivacy` to it.
+    kept: keepAttributes(attributes, new Set(), KEPT_ATTRIBUTE_DEFAULTS.workbookPr) ?? {}
+  };
+}
+
+/** What {@link workbookProperties} writes: the epoch, and the `<workbookPr>` attributes kept as read. */
+export interface WorkbookPropertiesLike {
+  readonly date1904?: boolean;
+  readonly kept?: KeptAttributes;
+}
+
+/**
+ * `BrtWbProp`'s one-bit flags and the `<workbookPr>` attribute each is, `inverted` where the bit says the opposite
+ * (`fHideBorderUnselLists` is `showBorderUnselectedTables="0"`). The bits are MS-XLSB 2.4.820's, and Excel for Mac
+ * agrees with each: an XLSX stating every one of these off its default, saved by Excel as XLSB, set exactly these.
+ */
+const WORKBOOK_PROPERTY_FLAGS: readonly {
+  readonly attribute: string;
+  readonly bit: number;
+  readonly inverted: boolean;
+}[] = [
+  { attribute: "showBorderUnselectedTables", bit: 2, inverted: true },
+  { attribute: "filterPrivacy", bit: 3, inverted: false },
+  { attribute: "promptedSolutions", bit: 4, inverted: false },
+  { attribute: "showInkAnnotation", bit: 5, inverted: false },
+  { attribute: "backupFile", bit: 6, inverted: false },
+  { attribute: "saveExternalLinkValues", bit: 7, inverted: true },
+  { attribute: "hidePivotFieldList", bit: 10, inverted: false },
+  { attribute: "publishItems", bit: 11, inverted: false },
+  { attribute: "checkCompatibility", bit: 12, inverted: false },
+  { attribute: "showPivotChartFilter", bit: 15, inverted: false },
+  { attribute: "autoCompressPictures", bit: 16, inverted: false },
+  { attribute: "refreshAllConnections", bit: 18, inverted: false }
+];
+
+/** `BrtWbProp`'s two-bit fields, `grbitUpdateLinks` and `mdDspObj`, and the attribute value each code is. */
+const WORKBOOK_PROPERTY_CHOICES: readonly {
+  readonly attribute: string;
+  readonly shift: number;
+  readonly values: readonly string[];
+}[] = [
+  { attribute: "updateLinks", shift: 8, values: ["userSet", "never", "always"] },
+  { attribute: "showObjects", shift: 13, values: ["all", "placeholders", "none"] }
+];
+
+/** The `<workbookPr>` attributes `BrtWbProp` holds, which an XLSB write therefore does not report as lost. */
+export const WORKBOOK_PROPERTIES_HELD: ReadonlySet<string> = new Set([
+  ...WORKBOOK_PROPERTY_FLAGS.map(flag => flag.attribute),
+  ...WORKBOOK_PROPERTY_CHOICES.map(choice => choice.attribute),
+  "defaultThemeVersion",
+  "codeName"
+]);
 
 /** `dwThemeVersion`, verbatim from Excel's output. */
 const THEME_VERSION = 0x000280ab;
@@ -74,18 +177,10 @@ const THEME_VERSION = 0x000280ab;
  * that looks like a plausible date rather than an error.
  *
  * Defined once. There were two copies, in this file and in `binary.ts`, and the second had no callers — so
- * the two were free to disagree about which bit this is, with nothing to notice. The reader imports this one.
+ * the two were free to disagree about which bit this is, with nothing to notice. The writer and the reader
+ * ({@link readWorkbookProperties}) both use this one.
  */
-export const WORKBOOK_FLAG_1904 = 0x0001;
-
-/**
- * The remaining `BrtWbProp` flags, verbatim from Excel.
- *
- * `date.xlsb` carries `20 00 01 00`; the low word is 0x0020 with the epoch bit clear. Written as
- * Excel writes it rather than decomposed, because this library interprets none of the other bits and
- * naming them would imply otherwise.
- */
-const WORKBOOK_FLAGS_DEFAULT = 0x00010020;
+const WORKBOOK_FLAG_1904 = 0x0001;
 
 /**
  * `BrtBookView` — MS-XLSB 2.4.313.
@@ -278,11 +373,24 @@ function clampWindow(value: number | undefined, fallback: number): number {
  * evaluate displayed its placeholder zero until something was edited.
  */
 export function calculationProperties(properties: CalcPropertiesLike = {}): Uint8Array {
-  // Excel's default: `fRefA1`, `fFullPrec`, `fSaveRecalc`, `fMTREnabled` — 0x6a. Assembling rather than
-  // writing that literal is what lets `fIter` and `fFullCalcOnLoad` be set from the model.
-  let flags = (1 << 1) | (1 << 3) | (1 << 5) | (1 << 6);
+  // The rest of the flag word, the calculation mode and the thread count are `<calcPr>` attributes the model gives no
+  // field, kept as read from an XLSX (`@excel/core/kept-attributes`); where a workbook states none they are Excel's
+  // defaults — `fRefA1`, `fFullPrec`, `fSaveRecalc`, `fMTREnabled`, automatic, one thread.
+  const kept = properties.kept;
+  let flags = 0;
+  for (const { attribute, bit, inverted } of CALC_PROPERTY_FLAGS) {
+    const value =
+      kept?.[attribute] === undefined
+        ? defaultFlag(attribute)
+        : readFlag(attribute, kept[attribute]);
+    flags |= value !== inverted ? 1 << bit : 0;
+  }
   flags |= properties.fullCalcOnLoad === true ? 1 << 0 : 0;
   flags |= properties.iterate === true ? 1 << 2 : 0;
+  const threads = Number(kept?.concurrentManualCount);
+  const userThreads = Number.isInteger(threads) && threads > 0;
+  flags |= userThreads ? 1 << USER_THREAD_COUNT_BIT : 0;
+  const mode = CALC_MODES.indexOf(kept?.calcMode ?? "auto");
   return (
     new BinaryWriter()
       // **`recalcID` is deliberately 0, and it is load-bearing — do not copy Excel's value here.** The
@@ -294,14 +402,55 @@ export function calculationProperties(properties: CalcPropertiesLike = {}): Uint
       // file this was checked against) because its cached results are genuine. Matching that number to close
       // the byte diff would make every uncalculated formula display 0.
       .writeUint32(0) // recalcID
-      .writeUint32(1) // fAutoRecalc: automatic
+      .writeUint32(mode < 0 ? 1 : mode) // fAutoRecalc
       .writeUint32(properties.iterateCount ?? 100) // cCalcCount
       .writeFloat64(properties.iterateDelta ?? 0.001) // xnumDelta
-      .writeInt32(1) // cUserThreadCount
+      .writeInt32(userThreads ? threads : 1) // cUserThreadCount
       .writeUint16(flags)
       .toUint8Array()
   );
 }
+
+/** `fAutoRecalc`'s codes, as `<calcPr calcMode>` spells them. */
+const CALC_MODES: readonly string[] = ["manual", "auto", "autoNoTable"];
+
+/** `fUserSetThreadCount`: `cUserThreadCount` is the user's, which XLSX states as `concurrentManualCount`. */
+const USER_THREAD_COUNT_BIT = 7;
+
+/**
+ * `BrtCalcProp`'s flags (MS-XLSB 2.4.304) that are `<calcPr>` attributes kept as read, `inverted` where the bit says
+ * the opposite (`fSomeUncalced` is `calcCompleted="0"`). `refMode` is a flag here because it has two values: `fRefA1`
+ * is `A1`. Excel for Mac agrees with each: an XLSX stating them off their defaults, saved by Excel as XLSB, set
+ * exactly these.
+ */
+const CALC_PROPERTY_FLAGS: readonly {
+  readonly attribute: string;
+  readonly bit: number;
+  readonly inverted: boolean;
+}[] = [
+  { attribute: "refMode", bit: 1, inverted: false },
+  { attribute: "fullPrecision", bit: 3, inverted: false },
+  { attribute: "calcCompleted", bit: 4, inverted: true },
+  { attribute: "calcOnSave", bit: 5, inverted: false },
+  { attribute: "concurrentCalc", bit: 6, inverted: false },
+  { attribute: "forceFullCalc", bit: 8, inverted: false }
+];
+
+function readFlag(attribute: string, value: string): boolean {
+  return attribute === "refMode" ? value !== "R1C1" : parseXsdBoolean(value) === true;
+}
+
+function defaultFlag(attribute: string): boolean {
+  const fallback = KEPT_ATTRIBUTE_DEFAULTS.calcPr[attribute];
+  return fallback !== undefined && readFlag(attribute, fallback);
+}
+
+/** The `<calcPr>` attributes `BrtCalcProp` holds, which an XLSB write therefore does not report as lost. */
+export const CALC_PROPERTIES_HELD: ReadonlySet<string> = new Set([
+  ...CALC_PROPERTY_FLAGS.map(flag => flag.attribute),
+  "calcMode",
+  "concurrentManualCount"
+]);
 
 /** Read a `BrtCalcProp`, or `undefined` when it is short. */
 export function readCalculationProperties(
@@ -311,26 +460,42 @@ export function readCalculationProperties(
   try {
     const reader = new XlsbReader(payload, 0, part);
     reader.readUint32(); // recalcID
-    reader.readUint32(); // fAutoRecalc
+    const mode = reader.readUint32();
     const iterateCount = reader.readUint32();
     const iterateDelta = reader.readFloat64();
-    reader.readInt32(); // cUserThreadCount
+    const threads = reader.readInt32();
     const flags = reader.readUint16();
     const iterate = (flags & (1 << 2)) !== 0;
+    const attributes: Record<string, string> = {};
+    for (const { attribute, bit, inverted } of CALC_PROPERTY_FLAGS) {
+      const set = ((flags & (1 << bit)) !== 0) !== inverted;
+      // An attribute with no schema default (`forceFullCalc`) is stated only when set: absent, it says off.
+      if (set || KEPT_ATTRIBUTE_DEFAULTS.calcPr[attribute] !== undefined) {
+        attributes[attribute] = attribute === "refMode" ? (set ? "A1" : "R1C1") : set ? "1" : "0";
+      }
+    }
+    if (CALC_MODES[mode] !== undefined) {
+      attributes.calcMode = CALC_MODES[mode];
+    }
+    if ((flags & (1 << USER_THREAD_COUNT_BIT)) !== 0) {
+      attributes.concurrentManualCount = String(threads);
+    }
     return {
       ...((flags & 1) !== 0 ? { fullCalcOnLoad: true } : {}),
       // The count and the delta only mean anything when iteration is on — the specification says so of
       // both — so reporting them for a workbook that does not iterate would present Excel's own defaults
       // as settings a caller made.
-      ...(iterate ? { iterate, iterateCount, iterateDelta } : {})
+      ...(iterate ? { iterate, iterateCount, iterateDelta } : {}),
+      kept: keepAttributes(attributes, new Set(), KEPT_ATTRIBUTE_DEFAULTS.calcPr) ?? {}
     };
   } catch {
     return undefined;
   }
 }
 
-/** The calculation fields the model carries. */
 export interface CalcPropertiesLike {
+  /** The `<calcPr>` attributes kept as read (`@excel/core/kept-attributes`), which this record holds in part. */
+  readonly kept?: KeptAttributes;
   readonly fullCalcOnLoad?: boolean;
   readonly iterate?: boolean;
   readonly iterateCount?: number;
@@ -370,16 +535,19 @@ export function worksheetView(view?: WorksheetViewLike, workbookViewIndex = 0): 
   // `0x039c` — gridlines, headings, zeros, ruler, outline symbols and the default gridline colour — and
   // asserting that this assembles to exactly that value is how the bit order is pinned.
   let flags = 0;
+  flags |= view?.windowProtection === true ? 1 << 0 : 0; // fWnProt
+  flags |= view?.showFormulas === true ? 1 << 1 : 0; // fDspFmla
   flags |= view?.showGridLines === false ? 0 : 1 << 2; // fDspGrid
   flags |= view?.showRowColHeaders === false ? 0 : 1 << 3; // fDspRwCol
-  flags |= 1 << 4; // fDspZeros: the model has no field for it, and Excel's default is to show zeros
+  flags |= view?.showZeros === false ? 0 : 1 << 4; // fDspZeros
   flags |= view?.rightToLeft === true ? 1 << 5 : 0; // fRightToLeft
   // `fSelected` — this sheet is the selected one in its workbook view. Excel sets it on the active sheet of
   // every workbook it writes; nothing set it here, so a workbook opened with no sheet tab highlighted.
   flags |= view?.tabSelected === true ? 1 << 6 : 0;
   flags |= view?.showRuler === false ? 0 : 1 << 7; // fDspRuler
-  flags |= 1 << 8; // fDspGuts: outline symbols, shown by default
+  flags |= view?.showOutlineSymbols === false ? 0 : 1 << 8; // fDspGuts
   flags |= 1 << 9; // fDefaultHdr: use the automatic gridline colour
+  flags |= view?.showWhiteSpace === false ? 1 << 10 : 0; // fWhitespaceHidden
   const zoom = clampZoom(view?.zoomScale);
   return (
     new BinaryWriter()
@@ -423,7 +591,12 @@ export function readWorksheetView(
     return {
       // Only the departures from the default are reported, so a plain sheet does not come back with six
       // explicit settings a caller never made.
+      ...((flags & (1 << 0)) !== 0 ? { windowProtection: true } : {}),
+      ...((flags & (1 << 1)) !== 0 ? { showFormulas: true } : {}),
       ...((flags & (1 << 2)) === 0 ? { showGridLines: false } : {}),
+      ...((flags & (1 << 4)) === 0 ? { showZeros: false } : {}),
+      ...((flags & (1 << 8)) === 0 ? { showOutlineSymbols: false } : {}),
+      ...((flags & (1 << 10)) !== 0 ? { showWhiteSpace: false } : {}),
       ...((flags & (1 << 3)) === 0 ? { showRowColHeaders: false } : {}),
       ...((flags & (1 << 5)) !== 0 ? { rightToLeft: true } : {}),
       ...((flags & (1 << 7)) === 0 ? { showRuler: false } : {}),
@@ -439,6 +612,11 @@ export function readWorksheetView(
 /** The view fields this record carries, as the model names them. */
 export interface WorksheetViewLike {
   readonly showGridLines?: boolean;
+  readonly showZeros?: boolean;
+  readonly showFormulas?: boolean;
+  readonly showOutlineSymbols?: boolean;
+  readonly showWhiteSpace?: boolean;
+  readonly windowProtection?: boolean;
   readonly showRowColHeaders?: boolean;
   readonly showRuler?: boolean;
   readonly rightToLeft?: boolean;

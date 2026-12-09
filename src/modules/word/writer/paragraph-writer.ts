@@ -174,8 +174,6 @@ export function renderParagraphProperties(
 
   const onOff = (name: string, value: boolean | undefined): OrderedChild =>
     value !== undefined && [name, () => xml.leafNode(name, !value ? { "w:val": "0" } : undefined)];
-  const flag = (name: string, value: boolean | undefined): OrderedChild =>
-    !!value && [name, () => xml.leafNode(name)];
 
   const alignment = writtenToken(pPr, "alignment", WRITTEN.alignment, "alignment");
   const textAlignment = writtenToken(pPr, "textAlignment", WRITTEN.textAlignment, "textAlignment");
@@ -184,9 +182,9 @@ export function renderParagraphProperties(
 
   emitInSchemaOrder("w:CT_PPr", [
     !!pPr.style && ["w:pStyle", () => xml.leafNode("w:pStyle", { "w:val": pPr.style! })],
-    flag("w:keepNext", pPr.keepNext),
-    flag("w:keepLines", pPr.keepLines),
-    flag("w:pageBreakBefore", pPr.pageBreakBefore),
+    onOff("w:keepNext", pPr.keepNext),
+    onOff("w:keepLines", pPr.keepLines),
+    onOff("w:pageBreakBefore", pPr.pageBreakBefore),
     !!pPr.frame && ["w:framePr", () => within("frame", () => renderFrame(xml, pPr.frame!))],
     onOff("w:widowControl", pPr.widowControl),
     !!pPr.numbering && [
@@ -198,7 +196,7 @@ export function renderParagraphProperties(
         xml.closeNode();
       }
     ],
-    flag("w:suppressLineNumbers", pPr.suppressLineNumbers),
+    onOff("w:suppressLineNumbers", pPr.suppressLineNumbers),
     !!pPr.borders && [
       "w:pBdr",
       () => within("borders", () => renderParagraphBorders(xml, pPr.borders!))
@@ -224,19 +222,19 @@ export function renderParagraphProperties(
     !!pPr.shading && ["w:shd", () => within("shading", () => renderShading(xml, pPr.shading!))],
     !!pPr.tabs &&
       pPr.tabs.length > 0 && ["w:tabs", () => within("tabs", () => renderTabs(xml, pPr.tabs!))],
-    flag("w:suppressAutoHyphens", pPr.suppressAutoHyphens),
+    onOff("w:suppressAutoHyphens", pPr.suppressAutoHyphens),
     onOff("w:kinsoku", pPr.kinsoku),
     onOff("w:wordWrap", pPr.wordWrap),
     onOff("w:overflowPunct", pPr.overflowPunctuation),
     onOff("w:topLinePunct", pPr.topLinePunctuation),
     onOff("w:autoSpaceDE", pPr.autoSpaceEastAsianText),
     onOff("w:autoSpaceDN", pPr.autoSpaceEastAsianDigit),
-    flag("w:bidi", pPr.bidi),
+    onOff("w:bidi", pPr.bidi),
     onOff("w:snapToGrid", pPr.snapToGrid),
     !!pPr.spacing && ["w:spacing", () => renderSpacing(xml, pPr.spacing!)],
     !!pPr.indent && ["w:ind", () => renderIndent(xml, pPr.indent!)],
-    flag("w:contextualSpacing", pPr.contextualSpacing),
-    flag("w:mirrorIndents", pPr.mirrorIndents),
+    onOff("w:contextualSpacing", pPr.contextualSpacing),
+    onOff("w:mirrorIndents", pPr.mirrorIndents),
     alignment !== undefined && ["w:jc", () => xml.leafNode("w:jc", { "w:val": alignment })],
     textDirection !== undefined && [
       "w:textDirection",

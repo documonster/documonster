@@ -8,7 +8,7 @@ import {
 import {
   decodeCellFormula,
   decodeFormula,
-  transcodeBiff8Rgce,
+  transcodeRgce,
   type XlsFormulaContext
 } from "@excel/xls/formula/ptg-decode";
 import { describe, expect, it } from "vitest";
@@ -336,7 +336,7 @@ describe("BIFF8 formula tokens", () => {
   });
 
   it("re-measures a PtgMemFunc's cce for BIFF12's wider tokens", () => {
-    const { rgce } = transcodeBiff8Rgce(
+    const { rgce } = transcodeRgce(
       Uint8Array.of(0x29, 5, 0, 0x24, 0, 0, 0, 0xc0),
       new Uint8Array(0),
       context,

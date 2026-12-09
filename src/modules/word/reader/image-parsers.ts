@@ -5,6 +5,7 @@
  * These are pure parsers that don't depend on ReaderContext.
  */
 
+import { parseXsdBoolean } from "@utils/xsd-boolean";
 import { WRITTEN, readToken } from "@word/core/argument-checks";
 import type { Mutable } from "@word/core/internal-utils";
 import { frameFieldsOf, readDrawingFrame } from "@word/reader/drawing-frame";
@@ -130,16 +131,16 @@ function parseFloatingImage(anchorEl: XmlElement): FloatingImage | undefined {
   };
 
   // Attributes
-  if (anchorEl.attributes["behindDoc"] === "1") {
+  if (parseXsdBoolean(anchorEl.attributes["behindDoc"])) {
     img.behindDoc = true;
   }
-  if (anchorEl.attributes["locked"] === "1") {
+  if (parseXsdBoolean(anchorEl.attributes["locked"])) {
     img.lockAnchor = true;
   }
-  if (anchorEl.attributes["layoutInCell"] === "0") {
+  if (parseXsdBoolean(anchorEl.attributes["layoutInCell"]) === false) {
     img.layoutInCell = false;
   }
-  if (anchorEl.attributes["allowOverlap"] === "0") {
+  if (parseXsdBoolean(anchorEl.attributes["allowOverlap"]) === false) {
     img.allowOverlap = false;
   }
   const rh = anchorEl.attributes["relativeHeight"];
@@ -182,7 +183,7 @@ function parseFloatingImage(anchorEl: XmlElement): FloatingImage | undefined {
   }
 
   // Simple positioning
-  if (anchorEl.attributes["simplePos"] === "1") {
+  if (parseXsdBoolean(anchorEl.attributes["simplePos"])) {
     const sposEl = findChild(anchorEl, "wp:simplePos");
     if (sposEl) {
       const x = safeParseInt(sposEl.attributes["x"], 0);

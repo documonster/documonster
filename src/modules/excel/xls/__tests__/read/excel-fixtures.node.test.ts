@@ -139,7 +139,21 @@ describe("reading the .xls Microsoft Excel saved", () => {
         DataValidation.find(sourceWs, address)
       );
     }
-    expect(Cell.getNote(ws, "B17")).toBe("A note");
+    // Excel puts a new note's box a few pixels from where this library writes an unplaced one, by the rows' heights,
+    // so the box is read where Excel put it — and written back there.
+    const note = Cell.getNote(ws, "B17") as {
+      texts: unknown;
+      left: number;
+      top: number;
+      width: number;
+    };
+    expect(note).toMatchObject({ texts: [{ text: "A note" }], left: 51.8, top: -0.7, height: 62 });
+    const again = await Workbook.read(await Workbook.toBuffer(read, { format: "xls" }));
+    expect(Cell.getNote(Workbook.getWorksheet(again, "Data")!, "B17")).toMatchObject({
+      left: expect.closeTo(note.left, 0),
+      top: expect.closeTo(note.top, 0),
+      width: expect.closeTo(note.width, 0)
+    });
     expect(Cell.getNote(ws, "C25")).toMatchObject({
       texts: [{ text: "Bold note", font: { bold: true } }]
     });
@@ -172,11 +186,58 @@ describe("reading the .xls Microsoft Excel saved", () => {
     const { diagnostics } = await parseXlsWorkbook(data("excel-features.xls"), undefined, {});
     expect(diagnostics.lost).toEqual([
       // Excel's own: it read the source's `Other:'Hidden Sheet'!A1` as a name `Other`, which it then defined as nothing.
-      "Other: defined name with no definition",
-      // The source XLSX had no `_xlnm._FilterDatabase` name, so Excel wrote the filter without its range.
-      "Filtered: autofilter whose range (the sheet's _FilterDatabase name) is missing"
+      "Other: defined name with no definition"
     ]);
     expect(diagnostics.unknownRecords.size).toBe(0);
+  });
+
+  it("reads a filter whose range the workbook does not name over its arrows' row, as Excel does", async () => {
+    // The source XLSX had no `_xlnm._FilterDatabase` name, so Excel wrote the filter without one; Excel 16 reads the file
+    // back with the filter over `A1:B1`, the cells its drop-down arrows stand on.
+    const read = await readXlsInto(Workbook.create(), data("excel-features.xls"), undefined, {});
+    expect(Workbook.getWorksheet(read, "Filtered")!.autoFilter).toBe("A1:B1");
+  });
+
+  it("reads the other workbooks its formulas name, with their cached values, as Excel does", async () => {
+    const links = async (file: string): Promise<unknown> =>
+      (await Workbook.read(data(file))).externalLinks.map(
+        ({ rId: _rId, preserved: _kept, ...link }) => link
+      );
+    expect(await links("excel-external-links.xls")).toEqual(
+      await links("excel-external-links.excel.xlsx")
+    );
+    const read = await Workbook.readWithDiagnostics(data("excel-external-links.xls"));
+    expect(read.lost).toEqual([]);
+    expect(Cell.getFormula(Workbook.getWorksheet(read.workbook, "Main")!, "A4")).toBe(
+      "'[2]Sheet One'!A1*2"
+    );
+  });
+
+  it("reads EMF and WMF pictures, the files and their cells as Excel reads them", async () => {
+    // Excel 16 keeps both metafiles in the drawing's BLIP store, DEFLATE-compressed, and saves them back unchanged —
+    // naming the WMF `.emf`, which this reader names for what it is.
+    const pictures = async (file: string): Promise<unknown> => {
+      const wb = await Workbook.read(data(file));
+      const ws = Workbook.getWorksheet(wb, "P")!;
+      return Image.list(ws).map(placement => {
+        const model = Image.getModel(placement) as unknown as {
+          imageId: number;
+          range: { tl: object; br: object; editAs?: string };
+        };
+        const medium = wb.media[model.imageId]!;
+        return {
+          bytes: Array.from(medium.buffer!),
+          tl: model.range.tl,
+          br: model.range.br,
+          editAs: model.range.editAs
+        };
+      });
+    };
+    expect(await pictures("excel-metafiles.xls")).toEqual(
+      await pictures("excel-metafiles.excel.xlsx")
+    );
+    const read = await Workbook.read(data("excel-metafiles.xls"));
+    expect(read.media.map(medium => medium.extension)).toEqual(["emf", "wmf"]);
   });
 
   it("decrypts the workbook Excel saved with a password to open", async () => {

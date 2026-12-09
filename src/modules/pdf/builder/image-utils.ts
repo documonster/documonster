@@ -6,9 +6,12 @@
  * share a single implementation.
  */
 
+import { pngHeaderProblem as ihdrProblem } from "@archive/png-decode";
 import { PdfDict, pdfRef, pdfNumber } from "@pdf/core/pdf-object";
 import type { PdfWriter } from "@pdf/core/pdf-writer";
 import { PdfArgumentError, PdfRenderError } from "@pdf/errors";
+import type { MetafilePicture } from "@pdf/render/metafile/picture";
+import { readMetafile } from "@pdf/render/metafile/read";
 import { decodePng } from "@pdf/render/png-decoder";
 
 // =============================================================================
@@ -156,14 +159,25 @@ export function readJpegInfo(data: Uint8Array): JpegInfo | undefined {
  * as `"jpeg"` used to be written as a `DCTDecode` stream no viewer can decode, and a PNG that
  * could not be decoded failed `toBuffer` with a plain `Error`.
  *
- * For PNG this reads the header (`IHDR`): the decoder takes 8-bit, non-interlaced images.
+ * For PNG this reads the header (`IHDR`), whose depth, colour type and methods must be ones PNG has. A metafile is
+ * read whole, and the picture it draws is returned, so a caller drawing it need not read it again.
  */
 export function checkImageData(
   where: string,
   field: string,
   data: Uint8Array,
-  format: "jpeg" | "png"
-): void {
+  format: "jpeg" | "png" | "emf" | "wmf"
+): MetafilePicture | undefined {
+  if (format === "emf" || format === "wmf") {
+    const picture = readMetafile(data, format);
+    if (picture === undefined) {
+      throw new PdfArgumentError(
+        field,
+        `${where}: ${field} is not ${format === "emf" ? "an EMF" : "a WMF"} picture this writer can draw`
+      );
+    }
+    return picture;
+  }
   if (format === "jpeg") {
     if (readJpegInfo(data) === undefined) {
       throw new PdfArgumentError(
@@ -197,16 +211,7 @@ function pngHeaderProblem(data: Uint8Array): string | undefined {
   if (width === 0 || height === 0) {
     return `its size is ${width}x${height}`;
   }
-  if (data[24] !== 8) {
-    return `bit depth ${data[24]} is not supported (only 8-bit PNGs are)`;
-  }
-  if (![0, 2, 3, 4, 6].includes(data[25])) {
-    return `colour type ${data[25]} does not exist`;
-  }
-  if (data[28] !== 0) {
-    return "interlaced PNGs are not supported";
-  }
-  return undefined;
+  return ihdrProblem(data[24]!, data[25]!, data[26]!, data[27]!, data[28]!);
 }
 
 // =============================================================================

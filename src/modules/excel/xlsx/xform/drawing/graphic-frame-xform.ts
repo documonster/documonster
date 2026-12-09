@@ -1,3 +1,4 @@
+import { keepAttributes, keptAttributesOf, withKeptAttributes } from "@excel/core/kept-attributes";
 /**
  * GraphicFrameXform — handles `xdr:graphicFrame` elements in drawing XML.
  *
@@ -20,7 +21,6 @@
  *     </a:graphic>
  *   </xdr:graphicFrame>
  */
-
 import { BaseXform } from "@excel/xlsx/xform/base-xform";
 import { FragmentNamespaces } from "@excel/xlsx/xform/fragment-namespaces";
 import { newGuid } from "@utils/uuid";
@@ -59,6 +59,11 @@ function startTag(node: ParseOpenTag): string {
   return s;
 }
 
+/** `macro`, which the writer states as Excel does; the rest — `fPublished` — is kept as read. */
+const MODELLED_FRAME = new Set(["macro"]);
+const MODELLED_C_NV_PR = new Set(["id", "name"]);
+const NONE: ReadonlySet<string> = new Set();
+
 class GraphicFrameXform extends BaseXform {
   declare public model: GraphicFrameModel;
   declare public parser?: BaseXform;
@@ -86,7 +91,7 @@ class GraphicFrameXform extends BaseXform {
   }
 
   render(xmlStream: XmlSink, model: GraphicFrameModel): void {
-    xmlStream.openNode(this.tag, { macro: "" });
+    xmlStream.openNode(this.tag, { macro: "", ...keptAttributesOf(model, "graphicFrame") });
 
     // Non-visual properties
     xmlStream.openNode("xdr:nvGraphicFramePr");
@@ -98,10 +103,13 @@ class GraphicFrameXform extends BaseXform {
     // carried at parse time via `model.index`.
     const cNvPrId = model.index ?? 2;
     const cNvPrName = model.name ?? `Chart ${cNvPrId}`;
+    // Its alternative text, `hidden` and the rest as read.
+    const cNvPrKept = keptAttributesOf(model, "cNvPr");
     if (model.cNvPrExtLst) {
       xmlStream.openNode("xdr:cNvPr", {
         id: cNvPrId,
-        name: cNvPrName
+        name: cNvPrName,
+        ...cNvPrKept
       });
       xmlStream.writeRaw(model.cNvPrExtLst);
       xmlStream.closeNode(); // xdr:cNvPr
@@ -118,7 +126,8 @@ class GraphicFrameXform extends BaseXform {
       // address.
       xmlStream.openNode("xdr:cNvPr", {
         id: cNvPrId,
-        name: cNvPrName
+        name: cNvPrName,
+        ...cNvPrKept
       });
       xmlStream.openNode("a:extLst");
       xmlStream.openNode("a:ext", { uri: CREATION_ID_EXT_URI });
@@ -132,14 +141,15 @@ class GraphicFrameXform extends BaseXform {
     } else {
       xmlStream.leafNode("xdr:cNvPr", {
         id: cNvPrId,
-        name: cNvPrName
+        name: cNvPrName,
+        ...cNvPrKept
       });
     }
     xmlStream.leafNode("xdr:cNvGraphicFramePr");
     xmlStream.closeNode(); // xdr:nvGraphicFramePr
 
     // Transform (position/size handled by anchor, so use zeros)
-    xmlStream.openNode("xdr:xfrm");
+    xmlStream.openNode("xdr:xfrm", keptAttributesOf(model, "xfrm"));
     xmlStream.leafNode("a:off", { x: 0, y: 0 });
     xmlStream.leafNode("a:ext", { cx: 0, cy: 0 });
     xmlStream.closeNode(); // xdr:xfrm
@@ -186,13 +196,34 @@ class GraphicFrameXform extends BaseXform {
     switch (node.name) {
       case this.tag:
         this.reset();
-        this.model = {} as GraphicFrameModel;
+        this.model = withKeptAttributes(
+          {} as GraphicFrameModel,
+          "graphicFrame",
+          keepAttributes(node.attributes, MODELLED_FRAME, { fPublished: "false" })
+        );
         this._extLstCapture = null;
         break;
       case "xdr:cNvPr":
         this._inNvPr = true;
         this.model.index = parseInt(node.attributes.id, 10) || undefined;
         this.model.name = node.attributes.name;
+        withKeptAttributes(
+          this.model,
+          "cNvPr",
+          keepAttributes(node.attributes, MODELLED_C_NV_PR, {
+            hidden: "false",
+            descr: "",
+            title: ""
+          })
+        );
+        break;
+      case "xdr:xfrm":
+        // Its position and size come from the anchor; a rotation or a flip is kept as read.
+        withKeptAttributes(
+          this.model,
+          "xfrm",
+          keepAttributes(node.attributes, NONE, { rot: "0", flipH: "false", flipV: "false" })
+        );
         break;
       case "a:extLst":
         if (this._inNvPr) {

@@ -88,6 +88,8 @@ class RichTextXform extends BaseXform<RichTextModel> {
       case "r":
         return false;
       case "t":
+        // `TextXform` decodes the run's `_xHHHH_` escapes when it closes.
+        this.parser!.parseClose(name);
         this.model!.text = this.parser!.model as string;
         this.parser = undefined;
         return true;

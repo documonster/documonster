@@ -7,6 +7,7 @@
  * this reader does not need is skipped; a stream that is not a property set reads as having no properties.
  */
 
+import { codePageText } from "@excel/xls/biff/code-page";
 import {
   DOCUMENT_SUMMARY_FIELDS,
   fileTimeToDate,
@@ -19,26 +20,6 @@ import {
   VT_LPWSTR,
   type XlsDocumentProperties
 } from "@excel/xls/biff/property-set";
-
-/** Code pages a property set may name, as the WHATWG encoding labels `TextDecoder` takes. */
-const CODE_PAGE_LABELS: ReadonlyMap<number, string> = new Map([
-  [65001, "utf-8"],
-  [874, "windows-874"],
-  [932, "shift_jis"],
-  [936, "gbk"],
-  [949, "euc-kr"],
-  [950, "big5"],
-  [1250, "windows-1250"],
-  [1251, "windows-1251"],
-  [1252, "windows-1252"],
-  [1253, "windows-1253"],
-  [1254, "windows-1254"],
-  [1255, "windows-1255"],
-  [1256, "windows-1256"],
-  [1257, "windows-1257"],
-  [1258, "windows-1258"],
-  [10000, "macintosh"]
-]);
 
 /** The properties of both streams, either of which may be absent. */
 export function readDocumentProperties(
@@ -122,11 +103,7 @@ function readValue(
     const size = view.getUint32(body, true);
     const length = type === VT_LPWSTR ? size * 2 : size;
     const bytes = stream.subarray(body + 4, Math.min(stream.length, body + 4 + length));
-    const label =
-      type === VT_LPWSTR || codePage === 1200
-        ? "utf-16le"
-        : (CODE_PAGE_LABELS.get(codePage) ?? "windows-1252");
-    const text = new TextDecoder(label).decode(bytes);
+    const text = codePageText(type === VT_LPWSTR ? 1200 : codePage).decode(bytes);
     let end = text.length;
     while (end > 0 && text.charCodeAt(end - 1) === 0) {
       end--;

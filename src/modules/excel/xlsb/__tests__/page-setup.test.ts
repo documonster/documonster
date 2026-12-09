@@ -102,14 +102,21 @@ describe("BrtPageSetup", () => {
 
 describe("BrtWsFmtInfo", () => {
   it("reads 300 twips as 15 points, which is Excel's default row height", () => {
-    // Verbatim from `any_sheets.xlsb`. `dxGCol` is 0xFFFFFFFF — unset — so the width comes from
-    // the character count.
+    // Verbatim from `any_sheets.xlsb`. `dxGCol` is 0xFFFFFFFF — unset — so the sheet has no default width of its
+    // own, and a count of 8 is the default base width.
     const real = "ff ff ff ff 08 00 2c 01 00 00 00 00";
+    expect(readSheetFormatInfo(hexBytes(real), "sheet")).toEqual({ defaultRowHeight: 15 });
+    expect(toHex(encodeSheetFormatInfo({ defaultRowHeight: 15 }))).toBe(real);
+  });
+
+  it("reads the character count as the base width, which is what Excel writes it for", () => {
+    // `formula-edges.excel.xlsb`, whose XLSX twin says `baseColWidth="10"` and no `defaultColWidth`.
+    const real = "ff ff ff ff 0a 00 40 01 00 00 00 00";
     expect(readSheetFormatInfo(hexBytes(real), "sheet")).toEqual({
-      defaultRowHeight: 15,
-      defaultColWidth: 8
+      defaultRowHeight: 16,
+      baseColWidth: 10
     });
-    expect(toHex(encodeSheetFormatInfo({ defaultRowHeight: 15, defaultColWidth: 8 }))).toBe(real);
+    expect(toHex(encodeSheetFormatInfo({ defaultRowHeight: 16, baseColWidth: 10 }))).toBe(real);
   });
 
   it("prefers dxGCol, which carries a width the character count cannot", () => {

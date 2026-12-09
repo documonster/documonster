@@ -1,3 +1,9 @@
+import {
+  keepAttributes,
+  keptAttributesOf,
+  withKeptAttributes,
+  type KeptAttributes
+} from "@excel/core/kept-attributes";
 import type { DataValidationRule, DataValidationWithFormulae } from "@excel/types";
 import { colCache } from "@excel/utils/col-cache";
 import { fromFileFormula, toFileFormula } from "@excel/utils/future-functions";
@@ -8,7 +14,14 @@ import {
   validationAnchor
 } from "@excel/utils/validation-anchor";
 import { BaseXform } from "@excel/xlsx/xform/base-xform";
-import { parseBoolean, dateToExcel, excelToDate, parseOoxmlDate } from "@utils/utils";
+import { KEPT_ATTRIBUTE_DEFAULTS } from "@excel/xlsx/xform/kept-attribute-defaults";
+import {
+  formatXstringAttribute,
+  formatXstringText,
+  parseXsdBoolean,
+  parseXstring
+} from "@excel/xlsx/xform/xsd-values";
+import { dateToExcel, excelToDate, parseOoxmlDate } from "@utils/utils";
 import type { ParseOpenTag, XmlSink } from "@xml/types";
 
 /** A validation stored in the model, optionally with a serialised range key. */
@@ -24,6 +37,18 @@ type StoredValidation = DataValidationRule;
 type DataValidationModel = Record<string, StoredValidation | undefined>;
 /** A validation ready to render: the validation plus the sqref it applies to. */
 type RenderedValidation = DataValidationRule & { sqref: string };
+
+/** An `ST_Xstring` attribute (a prompt or an error message), its `_xHHHH_` escapes decoded. */
+function assignXstring(
+  target: Record<string, unknown>,
+  attributes: Record<string, string>,
+  name: string
+): void {
+  const value = parseXstring(attributes[name]);
+  if (value !== undefined) {
+    target[name] = value;
+  }
+}
 
 function assign(
   target: Record<string, unknown>,
@@ -47,7 +72,7 @@ function assignBool(
 ): void {
   const value = attributes[name];
   if (value !== undefined) {
-    target[name] = parseBoolean(value);
+    target[name] = parseXsdBoolean(value) ?? false;
   } else if (defaultValue !== undefined) {
     target[name] = defaultValue;
   }
@@ -283,7 +308,28 @@ function writeDateFormula(formula: string | number | Date, date1904: boolean): s
   return String(dateToExcel(when, date1904));
 }
 
+/** What a `<dataValidation>`'s model holds; the rest — `imeMode`, … — is kept as read. */
+const MODELLED = new Set([
+  "type",
+  "operator",
+  "allowBlank",
+  "showInputMessage",
+  "showErrorMessage",
+  "showDropDown",
+  "promptTitle",
+  "prompt",
+  "errorStyle",
+  "errorTitle",
+  "error",
+  "sqref"
+]);
+
+/** The container's `count` is written anew; the rest — `disablePrompts`, `xWindow`, `yWindow` — is kept as read. */
+const CONTAINER_MODELLED = new Set(["count"]);
+
 class DataValidationsXform extends BaseXform<DataValidationModel> {
+  /** What the `<dataValidations>` element itself had that the model does not hold, for the sheet to keep. */
+  declare public containerKept: KeptAttributes | undefined;
   declare private _address: string | undefined;
   // Undefined outside a readable `<dataValidation>`: a damaged one (a mangled open tag, no `sqref`) is skipped.
   declare private _dataValidation: DataValidationRule | undefined;
@@ -322,10 +368,15 @@ class DataValidationsXform extends BaseXform<DataValidationModel> {
    * workbook mutated the caller's model, and the stray field then took part in the `deepEqual` that merges
    * identical validations into one range. A serialiser's plumbing does not belong in the domain model.
    */
-  render(xmlStream: XmlSink, model?: DataValidationModel, date1904 = false): void {
+  render(
+    xmlStream: XmlSink,
+    model?: DataValidationModel,
+    date1904 = false,
+    containerKept?: KeptAttributes
+  ): void {
     const optimizedModel = optimiseDataValidations(model);
     if (optimizedModel.length) {
-      xmlStream.openNode("dataValidations", { count: optimizedModel.length });
+      xmlStream.openNode("dataValidations", { count: optimizedModel.length, ...containerKept });
 
       optimizedModel.forEach(value => {
         xmlStream.openNode("dataValidation");
@@ -336,30 +387,40 @@ class DataValidationsXform extends BaseXform<DataValidationModel> {
           if (value.operator && value.type !== "list" && value.operator !== "between") {
             xmlStream.addAttribute("operator", value.operator);
           }
-          if (value.allowBlank) {
-            xmlStream.addAttribute("allowBlank", "1");
-          }
+        }
+        // Whatever the type: Excel writes it on a rule that only shows an input message, and XLSB keeps it there too.
+        if (value.allowBlank) {
+          xmlStream.addAttribute("allowBlank", "1");
         }
         if (value.showInputMessage) {
           xmlStream.addAttribute("showInputMessage", "1");
         }
         if (value.promptTitle) {
-          xmlStream.addAttribute("promptTitle", value.promptTitle);
+          xmlStream.addAttribute("promptTitle", formatXstringAttribute(value.promptTitle)!);
         }
         if (value.prompt) {
-          xmlStream.addAttribute("prompt", value.prompt);
+          xmlStream.addAttribute("prompt", formatXstringAttribute(value.prompt)!);
         }
         if (value.showErrorMessage) {
           xmlStream.addAttribute("showErrorMessage", "1");
+        }
+        // Inverted, despite the name: `1` hides a list rule's in-cell drop-down.
+        if ((value as { showDropDown?: boolean }).showDropDown) {
+          xmlStream.addAttribute("showDropDown", "1");
         }
         if (value.errorStyle) {
           xmlStream.addAttribute("errorStyle", value.errorStyle);
         }
         if (value.errorTitle) {
-          xmlStream.addAttribute("errorTitle", value.errorTitle);
+          xmlStream.addAttribute("errorTitle", formatXstringAttribute(value.errorTitle)!);
         }
         if (value.error) {
-          xmlStream.addAttribute("error", value.error);
+          xmlStream.addAttribute("error", formatXstringAttribute(value.error)!);
+        }
+        for (const [name, kept] of Object.entries(
+          keptAttributesOf(value, "dataValidation") ?? {}
+        )) {
+          xmlStream.addAttribute(name, kept);
         }
         xmlStream.addAttribute("sqref", value.sqref);
         const formulae = value.type !== "any" ? (value.formulae ?? []) : [];
@@ -369,7 +430,9 @@ class DataValidationsXform extends BaseXform<DataValidationModel> {
             xmlStream.writeText(writeDateFormula(formula, date1904));
           } else {
             xmlStream.writeText(
-              typeof formula === "string" ? toFileFormula(formula) : String(formula)
+              typeof formula === "string"
+                ? formatXstringText(toFileFormula(formula))!
+                : String(formula)
             );
           }
           xmlStream.closeNode();
@@ -384,6 +447,11 @@ class DataValidationsXform extends BaseXform<DataValidationModel> {
     switch (node.name) {
       case "dataValidations":
         this.model = {};
+        this.containerKept = keepAttributes(
+          node.attributes,
+          CONTAINER_MODELLED,
+          KEPT_ATTRIBUTE_DEFAULTS.dataValidations
+        );
         return true;
 
       case "dataValidation": {
@@ -392,16 +460,22 @@ class DataValidationsXform extends BaseXform<DataValidationModel> {
           this._dataValidation = undefined;
           return true;
         }
-        const dataValidation: Record<string, unknown> = {
-          type: node.attributes.type ?? "any",
-          formulae: []
-        };
+        // `none`, the schema's default, is what this model calls `any`: a rule that spells it out is one that does not.
+        const type =
+          node.attributes.type === undefined || node.attributes.type === "none"
+            ? "any"
+            : node.attributes.type;
+        const dataValidation: Record<string, unknown> = { type, formulae: [] };
 
-        if (node.attributes.type) {
-          assignBool(dataValidation, node.attributes, "allowBlank");
-        }
+        assignBool(dataValidation, node.attributes, "allowBlank");
         assignBool(dataValidation, node.attributes, "showInputMessage");
         assignBool(dataValidation, node.attributes, "showErrorMessage");
+        assignBool(dataValidation, node.attributes, "showDropDown");
+        withKeptAttributes(
+          dataValidation,
+          "dataValidation",
+          keepAttributes(node.attributes, MODELLED, KEPT_ATTRIBUTE_DEFAULTS.dataValidation)
+        );
 
         switch (dataValidation.type) {
           case "any":
@@ -412,11 +486,11 @@ class DataValidationsXform extends BaseXform<DataValidationModel> {
             assign(dataValidation, node.attributes, "operator", "between");
             break;
         }
-        assign(dataValidation, node.attributes, "promptTitle");
-        assign(dataValidation, node.attributes, "prompt");
+        assignXstring(dataValidation, node.attributes, "promptTitle");
+        assignXstring(dataValidation, node.attributes, "prompt");
         assign(dataValidation, node.attributes, "errorStyle");
-        assign(dataValidation, node.attributes, "errorTitle");
-        assign(dataValidation, node.attributes, "error");
+        assignXstring(dataValidation, node.attributes, "errorTitle");
+        assignXstring(dataValidation, node.attributes, "error");
 
         this._dataValidation = dataValidation as unknown as DataValidationRule;
         return true;
@@ -483,7 +557,9 @@ class DataValidationsXform extends BaseXform<DataValidationModel> {
       case "formula2": {
         const dv = this._dataValidation as DataValidationWithFormulae | undefined;
         if (dv !== undefined && this._formula !== undefined) {
-          dv.formulae.push(readFormula(fromFileFormula(this._formula.join("")), dv.type));
+          dv.formulae.push(
+            readFormula(fromFileFormula(parseXstring(this._formula.join(""))!), dv.type)
+          );
         }
         this._formula = undefined;
         return true;

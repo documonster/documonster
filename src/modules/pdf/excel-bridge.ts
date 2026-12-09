@@ -112,6 +112,7 @@ import type { ExcelDisplayLocale } from "@excel/utils/display-locale";
 import { PdfDocumentBuilder } from "@pdf/builder/document-builder";
 import { at } from "@pdf/core/arguments";
 import { PdfArgumentError } from "@pdf/errors";
+import { embeddableImage, hasPageForm } from "@pdf/render/embeddable-image";
 import { exportPdf } from "@pdf/render/pdf-exporter";
 import type {
   PdfWorkbook,
@@ -666,7 +667,7 @@ async function convertSheet(
   // flag, so this stays a pure optimization.
   const comments = collectComments(ws);
   const draftQuality = options?.draft ?? ws.pageSetup?.draft ?? false;
-  const images = draftQuality ? undefined : collectImages(ws, workbook);
+  const images = draftQuality ? undefined : collectImages(ws, workbook, options?.onWarning);
   const charts = draftQuality ? undefined : await collectCharts(ws);
   const sparklineCharts = draftQuality ? undefined : collectSparklineCharts(ws);
 
@@ -746,7 +747,7 @@ async function convertSheet(
     rows,
     merges,
     pageSetup,
-    headerFooter: convertHeaderFooter(ws, workbook, draftQuality),
+    headerFooter: convertHeaderFooter(ws, workbook, draftQuality, options?.onWarning),
     rowBreaks,
     colBreaks,
     images,
@@ -859,7 +860,8 @@ interface HeaderFooterStyle {
 function convertHeaderFooter(
   ws: Worksheet,
   workbook: Workbook,
-  draftQuality = false
+  draftQuality = false,
+  warn?: (message: string) => void
 ): PdfHeaderFooterData | undefined {
   const source = ws.headerFooter;
   const fields = [
@@ -872,7 +874,7 @@ function convertHeaderFooter(
   ];
   // Draft quality prints no graphics, header pictures included, so skip
   // collecting them rather than embedding XObjects nothing will draw.
-  const images = draftQuality ? [] : convertHeaderFooterImages(ws, workbook);
+  const images = draftQuality ? [] : convertHeaderFooterImages(ws, workbook, warn);
   if (!fields.some(Boolean) && images.length === 0) {
     return undefined;
   }
@@ -928,7 +930,8 @@ function convertHeaderFooterModel(
 
 function convertHeaderFooterImages(
   ws: Worksheet,
-  workbook: Workbook
+  workbook: Workbook,
+  warn?: (message: string) => void
 ): PdfHeaderFooterData["images"] {
   const headerImages = getSheetModel(ws).media.filter(image => image.type === "headerImage");
   const watermark = getWatermark(ws);
@@ -950,13 +953,21 @@ function convertHeaderFooterImages(
         : media?.base64
           ? base64ToUint8Array(media.base64)
           : undefined;
-    if (!data?.length || (format !== "png" && format !== "jpeg")) {
+    if (!data?.length) {
       return [];
+    }
+    const embedded = embeddableImage(data, format);
+    if (embedded === undefined) {
+      warn?.(`${getSheetName(ws)}: header or footer ${unrenderedImage(format ?? "an unknown")}`);
+      return [];
+    }
+    for (const item of embedded.skipped ?? []) {
+      warn?.(`${getSheetName(ws)}: header or footer ${format} picture: ${item}`);
     }
     return [
       {
-        data,
-        format,
+        data: embedded.data,
+        format: embedded.format,
         width: image.headerWidth ?? 467.25,
         height: image.headerHeight ?? 311.25,
         position: image.position ?? "CH"
@@ -1414,7 +1425,18 @@ function convertAlignment(alignment: Partial<Alignment>): Partial<PdfAlignmentDa
 // Image Collection
 // =============================================================================
 
-function collectImages(ws: Worksheet, workbook: Workbook): PdfSheetImage[] | undefined {
+/** What a warning says of an image a PDF page cannot draw: a format it has no form for, or data that does not decode. */
+function unrenderedImage(format: string): string {
+  return hasPageForm(format)
+    ? `image in ${format} format whose data does not decode, left out`
+    : `image in ${format} format, which a PDF page cannot draw, left out`;
+}
+
+function collectImages(
+  ws: Worksheet,
+  workbook: Workbook,
+  warn?: (message: string) => void
+): PdfSheetImage[] | undefined {
   const wsImages = getImages(ws);
   if (!wsImages || !Array.isArray(wsImages) || wsImages.length === 0) {
     return undefined;
@@ -1445,13 +1467,18 @@ function collectImages(ws: Worksheet, workbook: Workbook): PdfSheetImage[] | und
     }
 
     const format = mediaItem.extension as string;
-    if (format !== "jpeg" && format !== "png") {
+    const embedded = embeddableImage(data, format);
+    if (embedded === undefined) {
+      warn?.(`${getSheetName(ws)}: ${unrenderedImage(format)}`);
       continue;
+    }
+    for (const item of embedded.skipped ?? []) {
+      warn?.(`${getSheetName(ws)}: ${format} picture: ${item}`);
     }
 
     images.push({
-      data,
-      format: format as "jpeg" | "png",
+      data: embedded.data,
+      format: embedded.format,
       range: {
         tl: {
           col: anchorCol(wsImage.range.tl),
@@ -2040,14 +2067,21 @@ async function convertChartsheet(
     pageSetup,
     headerFooter: convertHeaderFooterModel(
       chartsheetModel(cs).headerFooter,
-      draftQuality ? [] : convertChartsheetHeaderImages(chartsheetModel(cs).headerImages, workbook)
+      draftQuality
+        ? []
+        : convertChartsheetHeaderImages(
+            chartsheetModel(cs).headerImages,
+            workbook,
+            (message: string) => options?.onWarning?.(`${chartsheetName(cs)}: ${message}`)
+          )
     )
   };
 }
 
 function convertChartsheetHeaderImages(
   images: ReturnType<typeof chartsheetModel>["headerImages"],
-  workbook: Workbook
+  workbook: Workbook,
+  warn?: (message: string) => void
 ): PdfHeaderFooterData["images"] {
   return (images ?? []).flatMap(image => {
     const media = getImage(workbook, image.imageId);
@@ -2058,11 +2092,18 @@ function convertChartsheetHeaderImages(
         : media?.base64
           ? base64ToUint8Array(media.base64)
           : undefined;
-    return data?.length && (format === "png" || format === "jpeg")
+    const embedded = data?.length ? embeddableImage(data, format) : undefined;
+    if (data?.length && embedded === undefined) {
+      warn?.(`header or footer ${unrenderedImage(format ?? "an unknown")}`);
+    }
+    for (const item of embedded?.skipped ?? []) {
+      warn?.(`header or footer ${format} picture: ${item}`);
+    }
+    return embedded !== undefined
       ? [
           {
-            data,
-            format,
+            data: embedded.data,
+            format: embedded.format,
             width: image.width ?? 467.25,
             height: image.height ?? 311.25,
             position: image.position

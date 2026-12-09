@@ -1,5 +1,6 @@
 /**
- * BIFF8 record identifiers ([MS-XLS] 2.3), for the records the `.xls` reader and writer act on.
+ * BIFF8 record identifiers ([MS-XLS] 2.3), for the records the `.xls` reader and writer act on. BIFF5 uses the same
+ * identifiers for the records it shares, laid out its own way where its reader says so.
  *
  * Shared by both directions so a record is named once; a record neither side handles has no entry here.
  */
@@ -7,6 +8,7 @@ export const BiffId = {
   Formula: 0x0006,
   Eof: 0x000a,
   CalcCount: 0x000c,
+  ExternCount: 0x0016,
   CalcMode: 0x000d,
   Precision: 0x000e,
   RefMode: 0x000f,
@@ -49,6 +51,7 @@ export const BiffId = {
   FileSharing: 0x005b,
   WriteAccess: 0x005c,
   Obj: 0x005d,
+  ImData: 0x007f,
   Uncalced: 0x005e,
   CalcSaveRecalc: 0x005f,
   Template: 0x0060,
@@ -75,6 +78,7 @@ export const BiffId = {
   AutoFilterInfo: 0x009d,
   AutoFilter: 0x009e,
   Scl: 0x00a0,
+  Gcw: 0x00ab,
   Setup: 0x00a1,
   ScenMan: 0x00ae,
   SxView: 0x00b0,
@@ -140,14 +144,17 @@ export const BiffId = {
   BookExt: 0x0863,
   StyleExt: 0x0892,
   Theme: 0x0896,
+  ContinueFrt: 0x087f,
   CondFmt12: 0x0879,
   CF12: 0x087a,
   CFEx: 0x087b,
   XFCRC: 0x087c,
   XFExt: 0x087d,
   Compat12: 0x088c,
+  CompressPictures: 0x089b,
   MTRSettings: 0x089a,
   ForceFullCalculation: 0x08a3,
+  HFPicture: 0x0866,
   FeatHdr: 0x0867,
   Feat: 0x0868,
   PLV: 0x088b
@@ -165,6 +172,9 @@ export const BofType = {
 
 /** BIFF8's `vers` in a BOF record. */
 export const BIFF8_VERSION = 0x0600;
+
+/** BIFF5's — Excel 5.0 and Excel 95, whose BIFF7 says the same. */
+export const BIFF5_VERSION = 0x0500;
 
 /** The largest record payload BIFF8 allows; longer data is split across `Continue` records. */
 export const MAX_RECORD_DATA = 8224;

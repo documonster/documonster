@@ -75,7 +75,9 @@ describe("the default cell format", () => {
     const ws = Workbook.getWorksheet(wb, "S")!;
     expect(Workbook.getDefaultStyle(wb)).toEqual({ numFmt: "0.00", font: ARIAL });
     expect(Cell.findStyle(ws, "A1")).toEqual({});
-    expect(Cell.findStyle(ws, "B1")).toMatchObject({ numFmt: "0.00", font: ARIAL });
+    // `s` defaults to 0, so a cell that names the default format has it as a cell that names none does.
+    expect(Cell.findStyle(ws, "B1")).toEqual({});
+    expect(Cell.getDisplayText(ws, "B1")).toBe("2.50");
     expect(Cell.findStyle(ws, "C1")).toMatchObject({
       numFmt: "General",
       font: { size: 11, name: "Calibri" }
@@ -193,7 +195,7 @@ describe("the default cell format", () => {
     const ws = Workbook.getWorksheet(back, "S")!;
     expect(Workbook.getDefaultStyle(back)).toEqual({ numFmt: "0.00", font: ARIAL });
     expect(Cell.findStyle(ws, "A1")).toEqual({});
-    expect(Cell.findStyle(ws, "B1")).toMatchObject({ numFmt: "0.00", font: ARIAL });
+    expect(Cell.findStyle(ws, "B1")).toEqual({});
     expect(Cell.findStyle(ws, "C1")).toMatchObject({ numFmt: "General" });
     const out = await written(await Workbook.toBuffer(back));
     expect(out.defaultXf).toBe("2/Arial");
@@ -218,12 +220,11 @@ describe("the default cell format", () => {
       '<cellXfs count="4"><xf numFmtId="100"'
     );
     const wb = await Workbook.read(await workbookWith(styles, CELLS));
-    // B1 names `cellXfs[0]` with `s="0"`, and so has the format as its own.
+    // B1 names `cellXfs[0]` with `s="0"`, which is the default format: it has no format of its own to report.
     expect(Workbook.listUnrecognizedValues(wb)).toEqual([
-      { path: "defaultStyle.numFmt", value: "100" },
-      { sheet: "S", path: "B1.style.numFmt", value: "100" }
+      { path: "defaultStyle.numFmt", value: "100" }
     ]);
-    expect(Workbook.discardUnrecognizedValues(wb)).toBe(2);
+    expect(Workbook.discardUnrecognizedValues(wb)).toBe(1);
     expect(Workbook.getDefaultStyle(wb)).toEqual({ font: ARIAL });
     Cell.setValue(Workbook.getWorksheet(wb, "S")!, "E1", 9);
     const bytes = await Workbook.toBuffer(wb);
@@ -234,15 +235,16 @@ describe("the default cell format", () => {
   it.each(["xlsx", "xlsb"] as const)(
     "states General where an unknown id is dropped from a format the default would give one, through %s",
     async format => {
+      // D1's own format names the unknown id too, on the Normal style, whose number format is `0.00`.
       const styles = CHANGED_DEFAULT.replace(
         '<cellXfs count="4"><xf numFmtId="2"',
         '<cellXfs count="4"><xf numFmtId="100"'
-      );
+      ).replace('<xf numFmtId="164"', '<xf numFmtId="100"');
       const wb = await Workbook.read(await workbookWith(styles, CELLS));
-      Workbook.discardUnrecognizedValues(wb, { filter: v => v.path === "B1.style.numFmt" });
-      expect(Cell.getNumFmt(Workbook.getWorksheet(wb, "S")!, "B1")).toBe("General");
+      Workbook.discardUnrecognizedValues(wb, { filter: v => v.path === "D1.style.numFmt" });
+      expect(Cell.getNumFmt(Workbook.getWorksheet(wb, "S")!, "D1")).toBe("General");
       const back = await Workbook.read(await Workbook.toBuffer(wb, { format }), { format });
-      expect(Cell.getNumFmt(Workbook.getWorksheet(back, "S")!, "B1")).toBe("General");
+      expect(Cell.getNumFmt(Workbook.getWorksheet(back, "S")!, "D1")).toBe("General");
       expect(Workbook.listUnrecognizedValues(back)).toEqual([
         { path: "defaultStyle.numFmt", value: "100" }
       ]);

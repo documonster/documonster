@@ -31,7 +31,13 @@
  * to report it. `writeStyles` now applies it at font index 0.
  */
 import type { WorkbookModel } from "@excel/core/workbook.browser";
-import { addCountedLoss, addKeptSheetSettingLosses } from "@excel/utils/write-losses";
+import {
+  addCountedLoss,
+  addKeptAttributeLosses,
+  addKeptSheetSettingLosses,
+  addWorkbookKeptAttributeLosses
+} from "@excel/utils/write-losses";
+import { CALC_PROPERTIES_HELD, WORKBOOK_PROPERTIES_HELD } from "@excel/xlsb/defaults";
 import { filterCriteriaRecords } from "@excel/xlsb/filter-criteria";
 import type { CellLike } from "@excel/xlsb/write/types";
 
@@ -159,6 +165,7 @@ export function worksheetLosses(worksheet: unknown): readonly string[] {
     }
   }
   addKeptSheetSettingLosses(losses, worksheet as object);
+  addKeptAttributeLosses(losses, worksheet as object, { pictures: false });
   return losses;
 }
 
@@ -173,5 +180,9 @@ export function workbookLosses(model: WorkbookModel): readonly string[] {
     "additional workbook view",
     Math.max(0, ((book.views as readonly unknown[] | undefined)?.length ?? 0) - 1)
   );
+  addWorkbookKeptAttributeLosses(losses, model, {
+    workbookPr: WORKBOOK_PROPERTIES_HELD,
+    calcPr: CALC_PROPERTIES_HELD
+  });
   return losses;
 }

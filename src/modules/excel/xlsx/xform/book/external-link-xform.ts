@@ -51,6 +51,12 @@ import type { ExternalLinkCachedSheet, ExternalLinkModel } from "@excel/core/wor
 import { BaseXform } from "@excel/xlsx/xform/base-xform";
 import type { WriterNamespaces } from "@excel/xlsx/xform/fragment-namespaces";
 import { PreservedSubtreeXform } from "@excel/xlsx/xform/preserved-xml-xform";
+import {
+  formatXstringAttribute,
+  formatXstringText,
+  parseXsdBoolean,
+  parseXstring
+} from "@excel/xlsx/xform/xsd-values";
 import type { ParseOpenTag, XmlSink } from "@xml/types";
 import { StdDocAttributes } from "@xml/writer";
 
@@ -78,6 +84,8 @@ export interface ParsedExternalLink {
     bookChildren: { xml: string; after: string }[];
     /** Unmodelled children of `<externalLink>` (an `extLst`), as XML. */
     linkChildren: string[];
+    /** The sheets, by index, whose `<sheetData>` says Excel could not refresh them (`refreshError`). */
+    refreshErrorSheets?: number[];
   };
 }
 
@@ -108,6 +116,7 @@ class ExternalLinkXform extends BaseXform<ParsedExternalLink> {
   private rootAttributes: Record<string, string> = {};
   private bookChildren: { xml: string; after: string }[] = [];
   private linkChildren: string[] = [];
+  private refreshErrorSheets: number[] = [];
 
   get tag(): string {
     return "externalLink";
@@ -136,6 +145,7 @@ class ExternalLinkXform extends BaseXform<ParsedExternalLink> {
     this.rootAttributes = {};
     this.bookChildren = [];
     this.linkChildren = [];
+    this.refreshErrorSheets = [];
   }
 
   // ==========================================================================
@@ -162,7 +172,7 @@ class ExternalLinkXform extends BaseXform<ParsedExternalLink> {
     if (model.sheetNames.length > 0) {
       xmlStream.openNode("sheetNames");
       for (const name of model.sheetNames) {
-        xmlStream.leafNode("sheetName", { val: name });
+        xmlStream.leafNode("sheetName", { val: formatXstringAttribute(name) });
       }
       xmlStream.closeNode();
     }
@@ -183,10 +193,11 @@ class ExternalLinkXform extends BaseXform<ParsedExternalLink> {
     for (let i = 0; i < model.sheetNames.length; i++) {
       const sheetName = model.sheetNames[i];
       const cells = hasAnyCache ? cache[sheetName] : undefined;
+      const refreshError = preserved?.refreshErrorSheets?.includes(i) === true ? "1" : undefined;
       if (cells && Object.keys(cells).length > 0) {
-        renderSheetData(xmlStream, i, cells);
+        renderSheetData(xmlStream, i, cells, refreshError);
       } else {
-        xmlStream.leafNode("sheetData", { sheetId: String(i) });
+        xmlStream.leafNode("sheetData", { sheetId: String(i), refreshError });
       }
     }
     xmlStream.closeNode();
@@ -257,7 +268,7 @@ class ExternalLinkXform extends BaseXform<ParsedExternalLink> {
 
       case "sheetName":
         if (this.model) {
-          const val = node.attributes.val ?? "";
+          const val = parseXstring(node.attributes.val ?? "");
           this.model.sheetNames.push(val);
           this.sheetNamesByIndex.push(val);
         }
@@ -270,6 +281,9 @@ class ExternalLinkXform extends BaseXform<ParsedExternalLink> {
           ? (this.sheetNamesByIndex[sheetId] ?? null)
           : null;
         this.currentSheetCells = this.currentSheetName ? {} : null;
+        if (Number.isFinite(sheetId) && parseXsdBoolean(node.attributes.refreshError) === true) {
+          this.refreshErrorSheets.push(sheetId);
+        }
         return true;
       }
 
@@ -320,9 +334,10 @@ class ExternalLinkXform extends BaseXform<ParsedExternalLink> {
 
       case "cell":
         if (this.model && this.currentSheetCells && this.currentCellAddress) {
+          // `<v>` is an `ST_Xstring`, its `_xHHHH_` escapes decoded before it is typed.
           this.currentSheetCells[this.currentCellAddress.toUpperCase()] = decodePrimitive(
             this.currentCellType,
-            this.currentCellValue
+            this.currentCellValue === null ? null : parseXstring(this.currentCellValue)
           );
         }
         this.currentCellAddress = null;
@@ -345,11 +360,19 @@ class ExternalLinkXform extends BaseXform<ParsedExternalLink> {
 
       case "externalLink":
         // Document root closed — stop parsing
-        if (this.model && (this.bookChildren.length > 0 || this.linkChildren.length > 0)) {
+        if (
+          this.model &&
+          (this.bookChildren.length > 0 ||
+            this.linkChildren.length > 0 ||
+            this.refreshErrorSheets.length > 0)
+        ) {
           this.model.unmodelled = {
             rootAttributes: this.rootAttributes,
             bookChildren: this.bookChildren,
-            linkChildren: this.linkChildren
+            linkChildren: this.linkChildren,
+            ...(this.refreshErrorSheets.length > 0
+              ? { refreshErrorSheets: this.refreshErrorSheets }
+              : {})
           };
         }
         return false;
@@ -367,13 +390,14 @@ class ExternalLinkXform extends BaseXform<ParsedExternalLink> {
 function renderSheetData(
   xmlStream: XmlSink,
   sheetIdx: number,
-  cells: ExternalLinkCachedSheet
+  cells: ExternalLinkCachedSheet,
+  refreshError: string | undefined
 ): void {
   // Group cells by row so the XML tree is well-formed. Excel tolerates any
   // ordering, but grouping by row matches the schema contract and keeps the
   // output stable for diffing.
   const rows = groupByRow(cells);
-  xmlStream.openNode("sheetData", { sheetId: sheetIdx });
+  xmlStream.openNode("sheetData", { sheetId: sheetIdx, refreshError });
   for (const row of rows) {
     xmlStream.openNode("row", { r: row.rowNum });
     for (const { address, value } of row.cells) {
@@ -458,7 +482,7 @@ function renderCell(
 
   // String — emit t="str" with the text inside <v>.
   xmlStream.openNode("cell", { r: address, t: "str" });
-  xmlStream.leafNode("v", undefined, value);
+  xmlStream.leafNode("v", undefined, formatXstringText(value));
   xmlStream.closeNode();
 }
 

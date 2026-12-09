@@ -61,6 +61,7 @@ import {
   addRow,
   checkSharedFormulaRows,
   checkWorksheetAttached,
+  coverFormattedColumns,
   eachRow,
   findRow,
   getRow,
@@ -203,6 +204,18 @@ function editRow(
 function editRowCells(ws: WorksheetData | StreamWorksheet, where: string, row: number): RowData {
   const r = editRow(ws, where, row);
   settleStyledBlankRow(r);
+  return r;
+}
+
+/**
+ * Row `row` for a change to its format: {@link editRowCells}, with a cell made wherever it meets a formatted column,
+ * which Excel makes too — see `coverFormattedColumns`. A streaming writer holds no such column cells to make.
+ */
+function editRowFormat(ws: WorksheetData | StreamWorksheet, where: string, row: number): RowData {
+  const r = editRowCells(ws, where, row);
+  if (!asStreamWorksheet(ws)) {
+    coverFormattedColumns(r);
+  }
   return r;
 }
 
@@ -738,7 +751,7 @@ export function setStyle(
   style: Partial<Style>
 ): void {
   checkStyle("Row.setStyle", style);
-  rowSetStyle(editRowCells(ws, "Row.setStyle", row), style);
+  rowSetStyle(editRowFormat(ws, "Row.setStyle", row), style);
 }
 
 /**
@@ -843,7 +856,7 @@ export function setNumFmt(
   value: string | NumFmt | undefined
 ): void {
   checkStyleFacet("Row.setNumFmt", "numFmt", value, "value");
-  rowSetNumFmt(editRowCells(ws, "Row.setNumFmt", row), value);
+  rowSetNumFmt(editRowFormat(ws, "Row.setNumFmt", row), value);
 }
 /** Set the font of the row and of every cell it already has; `undefined` clears it. See {@link setNumFmt}. */
 export function setFont(
@@ -852,7 +865,7 @@ export function setFont(
   value: Partial<Font> | undefined
 ): void {
   checkStyleFacet("Row.setFont", "font", value, "value");
-  rowSetFont(editRowCells(ws, "Row.setFont", row), value);
+  rowSetFont(editRowFormat(ws, "Row.setFont", row), value);
 }
 /** Set the alignment of the row and of every cell it already has; `undefined` clears it. See {@link setNumFmt}. */
 export function setAlignment(
@@ -861,7 +874,7 @@ export function setAlignment(
   value: Partial<Alignment> | undefined
 ): void {
   checkStyleFacet("Row.setAlignment", "alignment", value, "value");
-  rowSetAlignment(editRowCells(ws, "Row.setAlignment", row), value);
+  rowSetAlignment(editRowFormat(ws, "Row.setAlignment", row), value);
 }
 /** Set the borders of the row and of every cell it already has; `undefined` clears it. See {@link setNumFmt}. */
 export function setBorder(
@@ -870,7 +883,7 @@ export function setBorder(
   value: Partial<Borders> | undefined
 ): void {
   checkStyleFacet("Row.setBorder", "border", value, "value");
-  rowSetBorder(editRowCells(ws, "Row.setBorder", row), value);
+  rowSetBorder(editRowFormat(ws, "Row.setBorder", row), value);
 }
 /** Set the fill of the row and of every cell it already has; `undefined` clears it. See {@link setNumFmt}. */
 export function setFill(
@@ -879,7 +892,7 @@ export function setFill(
   value: Fill | undefined
 ): void {
   checkStyleFacet("Row.setFill", "fill", value, "value");
-  rowSetFill(editRowCells(ws, "Row.setFill", row), value);
+  rowSetFill(editRowFormat(ws, "Row.setFill", row), value);
 }
 /** Set the protection of the row and of every cell it already has; `undefined` clears it. See {@link setNumFmt}. */
 export function setProtection(
@@ -888,7 +901,7 @@ export function setProtection(
   value: Partial<Protection> | undefined
 ): void {
   checkStyleFacet("Row.setProtection", "protection", value, "value");
-  rowSetProtection(editRowCells(ws, "Row.setProtection", row), value);
+  rowSetProtection(editRowFormat(ws, "Row.setProtection", row), value);
 }
 
 /** A copy of one facet of row `row`'s own style. Creates nothing and shares nothing. */

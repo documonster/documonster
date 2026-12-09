@@ -130,6 +130,12 @@ export interface WorkbookModel {
   cellStyles?: NamedStyleEntry[];
   /** Differential formats (`<dxfs>`) as read, in index order — see `WorkbookCore._dxfs`. */
   dxfs?: (Partial<Style> | undefined)[];
+  /**
+   * The `<tableStyles>` an XLSX was read with — its custom table and pivot styles — as XML; see
+   * `WorkbookCore._tableStylesXml`.
+   * @internal
+   */
+  tableStylesXml?: string;
   /** Chart entries indexed by 1-based chart number */
   chartEntries?: Record<number, ChartEntry>;
   /** Chart rels indexed by chart number — preserved for round-trip */
@@ -320,6 +326,8 @@ export interface ExternalLinkPreserved {
   readonly bookChildren: readonly { readonly xml: string; readonly after: string }[];
   /** Children of `<externalLink>` after the book (`extLst`), as XML. */
   readonly linkChildren: readonly string[];
+  /** The sheets, by index into `sheetNames`, Excel could not refresh (`<sheetData refreshError="1">`). */
+  readonly refreshErrorSheets?: readonly number[];
 }
 
 export function getWorkbookModel(wb: WorkbookData): WorkbookModel {
@@ -414,6 +422,7 @@ function buildWorkbookModel(
     droppedWhenRead: wb._droppedWhenRead,
     cellStyles: wb._cellStyles ? [...wb._cellStyles.values()] : undefined,
     dxfs: wb._dxfs,
+    tableStylesXml: wb._tableStylesXml,
     externalLinks: wb.externalLinks,
     chartEntries: wb._chartEntries,
     chartRels: wb._chartRels,

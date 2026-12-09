@@ -1,6 +1,7 @@
 import type { Color } from "@excel/types";
 import { opaqueArgb } from "@excel/utils/argb";
 import { BaseXform } from "@excel/xlsx/xform/base-xform";
+import { parseXsdFloat } from "@excel/xlsx/xform/xsd-values";
 import type { ParseOpenTag, XmlSink } from "@xml/types";
 
 // Color encapsulates translation from color model to/from xlsx
@@ -45,8 +46,10 @@ class ColorXform extends BaseXform<Partial<Color>> {
         this.model = { argb: node.attributes.rgb };
       } else if (node.attributes.theme) {
         this.model = { theme: parseInt(node.attributes.theme, 10) };
-        if (node.attributes.tint) {
-          this.model.tint = parseFloat(node.attributes.tint);
+        // `tint` defaults to 0, which is no tint: a file that spells it out says what one that leaves it out does.
+        const tint = parseXsdFloat(node.attributes.tint);
+        if (tint !== undefined && tint !== 0) {
+          this.model.tint = tint;
         }
       } else if (node.attributes.indexed) {
         this.model = { indexed: parseInt(node.attributes.indexed, 10) };

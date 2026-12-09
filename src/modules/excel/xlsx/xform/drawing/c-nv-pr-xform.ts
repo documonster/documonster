@@ -1,3 +1,9 @@
+import {
+  keepAttributes,
+  keptAttributesOf,
+  mergeKeptAttributes,
+  withKeptAttributes
+} from "@excel/core/kept-attributes";
 import { BaseXform } from "@excel/xlsx/xform/base-xform";
 import { ExtLstXform } from "@excel/xlsx/xform/drawing/ext-lst-xform";
 import { HLinkClickXform } from "@excel/xlsx/xform/drawing/hlink-click-xform";
@@ -7,9 +13,14 @@ interface CNvPrModel {
   index: number;
 }
 
+/** What a picture's `<xdr:cNvPr>` model holds — its `id`, which the writer numbers anew. The rest is kept. */
+const MODELLED = new Set(["id"]);
+const DEFAULTS = { hidden: "false", descr: "", title: "" };
+
 class CNvPrXform extends BaseXform<CNvPrModel> {
   declare public map: Record<string, BaseXform>;
   declare public parser?: BaseXform;
+  declare private cNvPrKept?: Readonly<Record<string, string>>;
 
   constructor() {
     super();
@@ -25,9 +36,12 @@ class CNvPrXform extends BaseXform<CNvPrModel> {
   }
 
   render(xmlStream: XmlSink, model: CNvPrModel): void {
+    // Its name, alternative text, `hidden` and the rest as read; a picture placed through the API is numbered.
+    const kept = keptAttributesOf(model, "cNvPr");
     xmlStream.openNode(this.tag, {
       id: model.index,
-      name: `Picture ${model.index}`
+      ...kept,
+      name: kept?.name ?? `Picture ${model.index}`
     });
     this.map["a:hlinkClick"].render(xmlStream, model);
     this.map["a:extLst"].render(xmlStream, model);
@@ -43,6 +57,7 @@ class CNvPrXform extends BaseXform<CNvPrModel> {
     switch (node.name) {
       case this.tag:
         this.reset();
+        this.cNvPrKept = keepAttributes(node.attributes, MODELLED, DEFAULTS) ?? {};
         break;
       default:
         this.parser = this.map[node.name];
@@ -65,7 +80,15 @@ class CNvPrXform extends BaseXform<CNvPrModel> {
     }
     switch (name) {
       case this.tag:
-        this.model = this.map["a:hlinkClick"].model;
+        // The hyperlink's model, with what this element and the hyperlink kept; a copy, as the parser is shared.
+        this.model = withKeptAttributes(
+          mergeKeptAttributes(
+            { ...this.map["a:hlinkClick"].model } as CNvPrModel,
+            this.map["a:hlinkClick"].model
+          ),
+          "cNvPr",
+          this.cNvPrKept
+        );
         return false;
       default:
         return true;

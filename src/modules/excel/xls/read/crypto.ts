@@ -13,16 +13,22 @@
  *
  * A workbook saved with "protect workbook" but no password to open is still encrypted, with the password Excel
  * assumes when none is given: `VelvetSweatshop` ([MS-OFFCRYPTO] 2.3.7.1). It is tried after any password the read
- * gives, so such a file opens with or without one. XOR obfuscation — Excel 95's scheme, which a few later writers still produce — is refused.
+ * gives, so such a file opens with or without one.
+ *
+ * XOR obfuscation ([MS-OFFCRYPTO] 2.3.7) is read too: Excel 5.0/95's scheme, the only one a BIFF5 workbook has, and one a
+ * few later writers still put in a BIFF8 file (`wEncryptionType` 0). See `xls/biff/xor-obfuscation.ts`.
  */
 
-import {
-  ExcelDecryptionError,
-  ExcelEncryptedError,
-  ExcelUnsupportedFeatureError
-} from "@excel/errors";
+import { ExcelDecryptionError, ExcelEncryptedError } from "@excel/errors";
 import { cryptoApiBlockKey, transformWorkbookStream } from "@excel/xls/biff/rc4";
 import type { Rc4BlockKey } from "@excel/xls/biff/rc4";
+import {
+  deobfuscateWorkbookStream,
+  xorArray,
+  xorKey,
+  xorPasswordCandidates,
+  xorPasswordVerifier
+} from "@excel/xls/biff/xor-obfuscation";
 import { concatUint8Arrays, stringToUtf16Le, uint8ArrayEquals, writeUint32LE } from "@utils/binary";
 import { hash, md5, rc4 } from "@utils/crypto";
 
@@ -34,24 +40,36 @@ const DEFAULT_XLS_PASSWORD = "VelvetSweatshop";
  *
  * @throws {ExcelEncryptedError} when the workbook needs a password and none was given.
  * @throws {ExcelDecryptionError} when the password is wrong (`"password"`) or the header is damaged (`"malformed"`).
- * @throws {ExcelUnsupportedFeatureError} for XOR obfuscation or an encryption version this reader does not know.
+ * @throws {ExcelDecryptionError} for an encryption version this reader does not know (`"unsupported"`).
  */
 export function decryptWorkbookStream(
   stream: Uint8Array,
   filePass: Uint8Array,
   password: string | undefined,
-  source: string
+  source: string,
+  version: 5 | 8
 ): Uint8Array {
   const view = new DataView(filePass.buffer, filePass.byteOffset, filePass.byteLength);
   if (filePass.length < 2) {
     throw new ExcelDecryptionError(source, "malformed", "the FilePass record is empty");
   }
-  const type = view.getUint16(0, true);
+  // BIFF5's `FilePass` is the XOR key and verifier alone: XOR is the only scheme it has, so it names none.
+  const type = version === 5 ? 0 : view.getUint16(0, true);
   if (type === 0) {
-    throw new ExcelUnsupportedFeatureError(
-      "Read XLS",
-      "the workbook is protected with XOR obfuscation, which this reader does not decrypt. " +
-        "Save it in Excel with RC4 encryption, or without a password."
+    const at = version === 5 ? 0 : 2;
+    if (filePass.length < at + 4) {
+      throw new ExcelDecryptionError(
+        source,
+        "malformed",
+        "the XOR obfuscation header is truncated"
+      );
+    }
+    return deobfuscate(
+      stream,
+      view.getUint16(at, true),
+      view.getUint16(at + 2, true),
+      password,
+      source
     );
   }
   if (type !== 1 || filePass.length < 6) {
@@ -152,6 +170,24 @@ function rc4CryptoApi(
     const plain = rc4(keyFor(0), concatUint8Arrays([verifier, verifierHash]));
     if (uint8ArrayEquals(hash("sha1", plain.subarray(0, 16)), plain.subarray(16, 16 + 20))) {
       return keyFor;
+    }
+  }
+  return refuse(password, source);
+}
+
+/** XOR obfuscation: the first candidate password whose key and verifier are the header's decrypts the stream. */
+function deobfuscate(
+  stream: Uint8Array,
+  key: number,
+  verifier: number,
+  password: string | undefined,
+  source: string
+): Uint8Array {
+  for (const candidate of candidates(password)) {
+    for (const bytes of xorPasswordCandidates(candidate)) {
+      if (xorKey(bytes) === key && xorPasswordVerifier(bytes) === verifier) {
+        return deobfuscateWorkbookStream(stream, xorArray(bytes));
+      }
     }
   }
   return refuse(password, source);

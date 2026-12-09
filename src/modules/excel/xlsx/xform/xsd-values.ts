@@ -16,34 +16,10 @@
  * call site (element-specific, so the parser shouldn't bake one in).
  */
 
-/**
- * Parse an OOXML boolean attribute (`xsd:boolean`).
- *
- * Accepts the four canonical forms — `"1"`, `"0"`, `"true"`, `"false"` —
- * per the XSD 1.1 spec. Leading / trailing whitespace is stripped
- * first because XML 1.0 §3.3.3 attribute-value normalisation isn't
- * guaranteed by every parser, and third-party writers legitimately
- * emit `" 1 "` / `"0\n"` / etc. Without the trim, those values would
- * silently downgrade to the schema default (typically `false`),
- * losing state on round-trip.
- *
- * Returns `undefined` for any other value so call sites can
- * distinguish "attribute absent / unrecognised" from "explicit false"
- * and apply the element's schema default via `?? true` / `?? false`.
- */
-export function parseXsdBoolean(value: string | undefined): boolean | undefined {
-  if (value === undefined) {
-    return undefined;
-  }
-  const trimmed = value.trim();
-  if (trimmed === "1" || trimmed === "true") {
-    return true;
-  }
-  if (trimmed === "0" || trimmed === "false") {
-    return false;
-  }
-  return undefined;
-}
+import { decodeOoxmlEscape, encodeOoxmlAttr, encodeOoxmlEscape } from "@utils/utils";
+
+// `xsd:boolean` is read in more than one module, so it lives below them; it is re-exported for the xforms.
+export { parseXsdBoolean } from "@utils/xsd-boolean";
 
 /**
  * Parse an OOXML integer attribute (`xsd:int`, bounded at ±2^31-1 per
@@ -134,4 +110,29 @@ export function parseXsdIntOrText(value: string | undefined): number | string | 
 /** {@link parseXsdIntOrText} for `xsd:double`. */
 export function parseXsdFloatOrText(value: string | undefined): number | string | undefined {
   return parseXsdFloat(value) ?? value;
+}
+
+/**
+ * An `ST_Xstring` attribute or element text as the model holds it: every `_xHHHH_` escape decoded (ECMA-376 Part 1,
+ * §22.9.2.19). Excel writes this escape wherever the schema types a string `ST_Xstring` — a sheet name, a tooltip, a
+ * header, a number format code, a formula — for a character XML cannot hold and for one an attribute would normalise
+ * (tab, line feed, carriage return), and an underscore that would otherwise start an escape as `_x005F_`.
+ */
+export function parseXstring(value: string): string;
+export function parseXstring(value: string | undefined): string | undefined;
+export function parseXstring(value: string | undefined): string | undefined {
+  return value === undefined || !value.includes("_x") ? value : decodeOoxmlEscape(value);
+}
+
+/**
+ * {@link parseXstring}'s inverse for an attribute. A value that is not a string — a number a model holds where the
+ * attribute takes text — is written as it is, as the XML writer writes any attribute.
+ */
+export function formatXstringAttribute<T>(value: T): T | string {
+  return typeof value === "string" ? encodeOoxmlAttr(value) : value;
+}
+
+/** {@link parseXstring}'s inverse for element text, passing a value that is not a string through likewise. */
+export function formatXstringText<T>(value: T): T | string {
+  return typeof value === "string" ? encodeOoxmlEscape(value) : value;
 }

@@ -1,6 +1,12 @@
+import { keepAttributes, keptAttributesOf, withKeptAttributes } from "@excel/core/kept-attributes";
 import { colCache } from "@excel/utils/col-cache";
 import { BaseXform } from "@excel/xlsx/xform/base-xform";
-import { parseXsdFloatOrText, parseXsdIntOrText } from "@excel/xlsx/xform/xsd-values";
+import { KEPT_ATTRIBUTE_DEFAULTS } from "@excel/xlsx/xform/kept-attribute-defaults";
+import {
+  parseXsdBoolean,
+  parseXsdFloatOrText,
+  parseXsdIntOrText
+} from "@excel/xlsx/xform/xsd-values";
 import type { ParseOpenTag, XmlAttributes, XmlSink } from "@xml/types";
 
 const VIEW_STATES: { [key: string]: string } = {
@@ -9,8 +15,38 @@ const VIEW_STATES: { [key: string]: string } = {
   split: "split"
 };
 
+/**
+ * What a `<sheetView>`'s model holds. The rest — `defaultGridColor`, `colorId`, `topLeftCell`, the page-layout
+ * zooms, … — is kept as read (`@excel/core/kept-attributes`).
+ */
+const MODELLED = new Set([
+  "workbookViewId",
+  "rightToLeft",
+  "tabSelected",
+  "showRuler",
+  "showRowColHeaders",
+  "showGridLines",
+  "showZeros",
+  "showFormulas",
+  "showOutlineSymbols",
+  "showWhiteSpace",
+  "windowProtection",
+  "zoomScale",
+  "zoomScaleNormal",
+  "view"
+]);
+
+/** The view flags that default to true, and the ones that default to false: written only where they differ. */
+const ON_BY_DEFAULT = ["showZeros", "showOutlineSymbols", "showWhiteSpace"] as const;
+const OFF_BY_DEFAULT = ["showFormulas", "windowProtection"] as const;
+
 interface SheetViewModel {
   workbookViewId?: number;
+  showZeros?: boolean;
+  showFormulas?: boolean;
+  showOutlineSymbols?: boolean;
+  showWhiteSpace?: boolean;
+  windowProtection?: boolean;
   rightToLeft?: boolean;
   tabSelected?: boolean;
   showRuler?: boolean;
@@ -30,6 +66,8 @@ interface SheetViewModel {
 class SheetViewXform extends BaseXform<SheetViewModel> {
   declare private sheetView:
     | {
+        flags: Partial<Record<(typeof ON_BY_DEFAULT | typeof OFF_BY_DEFAULT)[number], boolean>>;
+        kept?: Readonly<Record<string, string>>;
         workbookViewId: number;
         rightToLeft: boolean;
         tabSelected: boolean;
@@ -97,6 +135,15 @@ class SheetViewXform extends BaseXform<SheetViewModel> {
       model.zoomScaleNormal !== undefined && model.zoomScaleNormal !== 100
     );
     add("view", model.style, model.style);
+    for (const flag of ON_BY_DEFAULT) {
+      add(flag, "0", model[flag] === false);
+    }
+    for (const flag of OFF_BY_DEFAULT) {
+      add(flag, "1", model[flag] === true);
+    }
+    for (const [name, value] of Object.entries(keptAttributesOf(model, "sheetView") ?? {})) {
+      add(name, value, true);
+    }
 
     let topLeftCell;
     let xSplit;
@@ -160,13 +207,20 @@ class SheetViewXform extends BaseXform<SheetViewModel> {
     switch (node.name) {
       case "sheetView":
         this.sheetView = {
+          flags: Object.fromEntries(
+            [...ON_BY_DEFAULT, ...OFF_BY_DEFAULT].flatMap(flag => {
+              const value = parseXsdBoolean(node.attributes[flag]);
+              return value === undefined ? [] : [[flag, value]];
+            })
+          ),
+          kept: keepAttributes(node.attributes, MODELLED, KEPT_ATTRIBUTE_DEFAULTS.sheetView),
           // A number that is not one keeps its text, for the reader to set aside (`sheet-settings-checks`).
           workbookViewId: parseXsdIntOrText(node.attributes.workbookViewId) as number,
-          rightToLeft: node.attributes.rightToLeft === "1",
-          tabSelected: node.attributes.tabSelected === "1",
-          showRuler: !(node.attributes.showRuler === "0"),
-          showRowColHeaders: !(node.attributes.showRowColHeaders === "0"),
-          showGridLines: !(node.attributes.showGridLines === "0"),
+          rightToLeft: parseXsdBoolean(node.attributes.rightToLeft) ?? false,
+          tabSelected: parseXsdBoolean(node.attributes.tabSelected) ?? false,
+          showRuler: parseXsdBoolean(node.attributes.showRuler) ?? true,
+          showRowColHeaders: parseXsdBoolean(node.attributes.showRowColHeaders) ?? true,
+          showGridLines: parseXsdBoolean(node.attributes.showGridLines) ?? true,
           zoomScale: (parseXsdIntOrText(node.attributes.zoomScale) ?? 100) as number,
           zoomScaleNormal: (parseXsdIntOrText(node.attributes.zoomScaleNormal) ?? 100) as number,
           style: node.attributes.view
@@ -255,6 +309,8 @@ class SheetViewXform extends BaseXform<SheetViewModel> {
             model.style = sheetView.style;
           }
         }
+        Object.assign(model, this.sheetView!.flags);
+        withKeptAttributes(model, "sheetView", this.sheetView!.kept);
         return false;
       default:
         return true;

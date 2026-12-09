@@ -1,3 +1,4 @@
+import { mergeKeptAttributes } from "@excel/core/kept-attributes";
 import type { BaseXform } from "@excel/xlsx/xform/base-xform";
 import {
   CHART_EX_REQUIRES,
@@ -13,6 +14,7 @@ import {
 } from "@excel/xlsx/xform/drawing/base-cell-anchor-xform";
 import { CellPositionXform } from "@excel/xlsx/xform/drawing/cell-position-xform";
 import type { PositionModel } from "@excel/xlsx/xform/drawing/cell-position-xform";
+import { ClientDataXform } from "@excel/xlsx/xform/drawing/client-data-xform";
 import type { EchoNode } from "@excel/xlsx/xform/drawing/generic-echo-xform";
 import { GraphicFrameXform } from "@excel/xlsx/xform/drawing/graphic-frame-xform";
 import type { GraphicFrameModel } from "@excel/xlsx/xform/drawing/graphic-frame-xform";
@@ -22,7 +24,6 @@ import { ShapeXform } from "@excel/xlsx/xform/drawing/shape-xform";
 import type { ShapeRenderModel } from "@excel/xlsx/xform/drawing/shape-xform";
 import { SpXform } from "@excel/xlsx/xform/drawing/sp-xform";
 import { PreservedSubtreeXform } from "@excel/xlsx/xform/preserved-xml-xform";
-import { StaticXform } from "@excel/xlsx/xform/static-xform";
 import type { ParseOpenTag, XmlSink } from "@xml/types";
 
 interface TwoCellModel {
@@ -76,7 +77,7 @@ class TwoCellAnchorXform extends BaseCellAnchorXform {
       ...preservedObjectXforms(),
       "xdr:userShape": new ShapeXform(),
       "xdr:graphicFrame": new GraphicFrameXform(),
-      "xdr:clientData": new StaticXform({ tag: "xdr:clientData" })
+      "xdr:clientData": new ClientDataXform()
     };
   }
 
@@ -193,7 +194,7 @@ class TwoCellAnchorXform extends BaseCellAnchorXform {
     } else {
       this.renderContent(xmlStream, model);
     }
-    this.map["xdr:clientData"].render(xmlStream, {});
+    this.map["xdr:clientData"].render(xmlStream, model);
 
     xmlStream.closeNode(); // xdr:twoCellAnchor
 
@@ -484,6 +485,9 @@ class TwoCellAnchorXform extends BaseCellAnchorXform {
       case this.tag:
         this.model.range.tl = this.map["xdr:from"].model;
         this.model.range.br = this.map["xdr:to"].model;
+        // The parser is shared by every anchor of the drawing: what it read is taken, and it is reset for the next.
+        mergeKeptAttributes(this.model, this.map["xdr:clientData"].model);
+        this.map["xdr:clientData"].reset();
         // Only pull a child model in if THIS anchor actually parsed that tag,
         // and reset the child xform immediately afterwards. These child xform
         // instances are shared across every anchor in the drawing, so leaving

@@ -1,11 +1,26 @@
+import {
+  addKeptAttributes,
+  hasKeptAttributes,
+  keepAttributes,
+  withKeptAttributes
+} from "@excel/core/kept-attributes";
 import type { Color } from "@excel/types";
 import { BaseXform } from "@excel/xlsx/xform/base-xform";
+import { KEPT_ATTRIBUTE_DEFAULTS } from "@excel/xlsx/xform/kept-attribute-defaults";
 import { OutlinePropertiesXform } from "@excel/xlsx/xform/sheet/outline-properties-xform";
 import { PageSetupPropertiesXform } from "@excel/xlsx/xform/sheet/page-setup-properties-xform";
 import { ColorXform } from "@excel/xlsx/xform/style/color-xform";
 import type { ParseOpenTag, XmlSink } from "@xml/types";
 
+/**
+ * What a `<sheetPr>`'s model holds; the rest — `filterMode`, `published`, `syncHorizontal`, … — is kept as read
+ * (`@excel/core/kept-attributes`).
+ */
+const MODELLED = new Set(["codeName"]);
+
 interface SheetPropertiesModel {
+  /** The sheet's VBA code name (`codeName`). */
+  codeName?: string;
   tabColor?: Partial<Color>;
   pageSetup?: { fitToPage?: boolean };
   outlineProperties?: { summaryBelow?: boolean; summaryRight?: boolean };
@@ -16,6 +31,8 @@ class SheetPropertiesXform extends BaseXform<SheetPropertiesModel> {
   declare public parser?: BaseXform;
   /** The `<tabColor>` attributes as read, for the numbers the colour parser could not read. */
   declare private tabColorAttributes?: Record<string, string>;
+  /** The `<sheetPr>` element's own attributes, as read. */
+  declare private sheetPrAttributes?: Record<string, string>;
 
   constructor() {
     super();
@@ -44,8 +61,17 @@ class SheetPropertiesXform extends BaseXform<SheetPropertiesModel> {
       (model.outlineProperties.summaryBelow !== undefined ||
         model.outlineProperties.summaryRight !== undefined);
 
-    if (hasTabColor || hasPageSetup || hasOutline) {
-      xmlStream.openNode("sheetPr");
+    const codeName = model.codeName;
+    if (
+      hasTabColor ||
+      hasPageSetup ||
+      hasOutline ||
+      codeName !== undefined ||
+      hasKeptAttributes(model, "sheetPr") ||
+      hasKeptAttributes(model.outlineProperties, "outlinePr") ||
+      hasKeptAttributes(model.pageSetup, "pageSetUpPr")
+    ) {
+      xmlStream.openNode("sheetPr", addKeptAttributes({ codeName }, model, "sheetPr"));
       // CT_SheetPr is a sequence: tabColor, outlinePr, pageSetUpPr. Excel repairs a part with them out of order.
       this.map.tabColor.render(xmlStream, model.tabColor);
       this.map.outlinePr.render(xmlStream, model.outlineProperties);
@@ -61,6 +87,7 @@ class SheetPropertiesXform extends BaseXform<SheetPropertiesModel> {
     }
     if (node.name === this.tag) {
       this.reset();
+      this.sheetPrAttributes = node.attributes;
       return true;
     }
     if (this.map[node.name]) {
@@ -89,8 +116,20 @@ class SheetPropertiesXform extends BaseXform<SheetPropertiesModel> {
       }
       return true;
     }
-    if (this.map.tabColor.model || this.map.pageSetUpPr.model || this.map.outlinePr.model) {
-      this.model = {};
+    const attributes = this.sheetPrAttributes;
+    const kept = keepAttributes(attributes, MODELLED, KEPT_ATTRIBUTE_DEFAULTS.sheetPr);
+    if (
+      this.map.tabColor.model ||
+      this.map.pageSetUpPr.model ||
+      this.map.outlinePr.model ||
+      attributes?.codeName !== undefined ||
+      kept !== undefined
+    ) {
+      this.model = withKeptAttributes(
+        attributes?.codeName === undefined ? {} : { codeName: attributes.codeName },
+        "sheetPr",
+        kept
+      );
       if (this.map.tabColor.model) {
         // A number that is not one keeps its text, for the reader to set aside (`sheet-settings-checks`), rather
         // than reaching the model as `NaN`.

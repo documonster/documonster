@@ -138,7 +138,7 @@ widened.`
 - reading a password-protected document
 - PDF → Word, or any conversion with a PDF as the source
 - OCR: a scanned PDF page yields no text, and a scanned form has no fields
-- legacy binary .doc (a legacy .xls *is* read and written: BIFF8, HTML and Excel 2003 XML)
+- legacy binary .doc (a legacy .xls *is* read and written: BIFF8, HTML and Excel 2003 XML; an Excel 5.0/95 .xls is read)
 - pivot tables (the library supports them; no tool does yet)
 - an image in a Word **header or footer** placeholder — the template engine
   substitutes images in the body only

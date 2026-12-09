@@ -20,6 +20,7 @@
 import { ZipArchive } from "@archive/zip";
 import { fitZipModTime } from "@archive/zip-spec/timestamps";
 import type { LegacyControlModel } from "@excel/core/form-control";
+import { keptAttributesOf } from "@excel/core/kept-attributes";
 import {
   imageContentTypeFor,
   isForeignContainerPart,
@@ -58,7 +59,15 @@ import {
   type ShapeLike
 } from "@excel/utils/drawing-utils";
 import { isLambdaParameter } from "@excel/utils/future-functions";
+import { headerImagePages, headerImageShapeName } from "@excel/utils/header-image-section";
 import { MediaReferenceTracker } from "@excel/utils/media-references";
+import {
+  OOXML_SHEET_LIMITS,
+  modelSheetPixels,
+  noteBoxSize,
+  notePosition,
+  noteVmlAnchor
+} from "@excel/utils/note-geometry";
 import {
   drawingPath,
   drawingRelTargetFromWorksheet,
@@ -85,6 +94,7 @@ import {
   type SheetConditionalFormatting
 } from "@excel/xlsb/conditional-format";
 import type { BookProtectionLike, WorkbookViewLike } from "@excel/xlsb/defaults";
+import { encodeExternalLinkPart } from "@excel/xlsb/external-links";
 import { encodeFormula, encodeParsedFormula, type PtgContext } from "@excel/xlsb/formula/ptg";
 import { writeDynamicArrayMetadata } from "@excel/xlsb/metadata";
 import {
@@ -174,6 +184,10 @@ const CHARTSHEET_REL =
  * content type" turns up.
  */
 const COMMENTS_CONTENT_TYPE = "application/vnd.ms-excel.comments";
+
+/** An external link part and its content type, read off the parts Excel writes. */
+const EXTERNAL_LINK_PART = /^xl\/externalLinks\/externalLink\d+\.bin$/;
+const EXTERNAL_LINK_CONTENT_TYPE = "application/vnd.ms-excel.externalLink";
 /** The table part's type, from MS-XLSB 2.1.7.51. */
 const TABLE_CONTENT_TYPE = "application/vnd.ms-excel.table";
 
@@ -486,7 +500,20 @@ export async function writeXlsbPackage(
     // appends one; the worksheets are serialised before the workbook part, so an entry added while a
     // formula is being encoded still reaches the file. Freezing this would mean narrowing such a
     // reference to its first sheet, which is what it used to do.
-    externSheets: withSheetExternSheets(options?.streamed?.externSheets ?? [], tabOrderNames.length)
+    externSheets: withSheetExternSheets(
+      options?.streamed?.externSheets ?? [],
+      tabOrderNames.length
+    ),
+    // This workbook, then each other workbook its formulas read, in the order the externals block lists them — a
+    // formula names one by its ordinal, `[1]Sheet1!A1`, and its sheets by the link's names.
+    supportingLinks: [
+      { kind: "self" as const },
+      ...(model.externalLinks ?? []).map(link => ({
+        kind: "external" as const,
+        ordinal: link.index,
+        sheetNames: link.sheetNames
+      }))
+    ]
   } satisfies PtgContext;
 
   // ctrlProp part numbers are workbook-wide for the same reason table ids are.
@@ -638,7 +665,15 @@ export async function writeXlsbPackage(
         media.usable.has(Number(medium.imageId))
     );
     const background = otherMedia.find(medium => medium.type === "background");
-    const headerImages = otherMedia.filter(medium => medium.type !== "background");
+    // One shape for each page set a header picture is on, named for its section and pages (`LH`, `LHEVEN`).
+    const headerImages = otherMedia.flatMap(medium =>
+      medium.type === "headerImage"
+        ? headerImagePages(medium.applyTo, worksheet.headerFooter).map(pages => ({
+            medium,
+            shapeName: headerImageShapeName(medium.position ?? "CH", pages)
+          }))
+        : []
+    );
     const backgroundRel =
       background === undefined ? undefined : wasStreamed ? STREAMED_BACKGROUND_REL_ID : nextRelId();
     const headerFooterRel =
@@ -805,7 +840,9 @@ export async function writeXlsbPackage(
       hyperlinks: links,
       tables,
       ...(drawing === undefined ? {} : { drawing }),
-      ...(commentRels === undefined ? {} : { comments, commentRels }),
+      ...(commentRels === undefined
+        ? {}
+        : { comments, commentRels, notePixels: modelSheetPixels(worksheet) }),
       ...(background === undefined || backgroundRel === undefined
         ? {}
         : { background: { medium: background, rId: backgroundRel } }),
@@ -814,11 +851,9 @@ export async function writeXlsbPackage(
         : {
             headerImages,
             headerFooterRel,
-            // One shape per section — the VML writer keeps the last image declared for each.
+            // One shape per name — the VML writer keeps the last image declared for each.
             headerImageShapeIds: allocateVmlShapeIds(vmlShapeIds, {
-              count: new Set(
-                headerImages.map(medium => (medium as { position?: string }).position ?? "CH")
-              ).size
+              count: new Set(headerImages.map(image => image.shapeName)).size
             }).free
           }),
       ...(commentRels === undefined && formControlRels.length === 0 && legacyControls.length === 0
@@ -1212,6 +1247,26 @@ export async function writeXlsbPackage(
     });
     return { cacheId: plan.cacheId, relationshipId: id };
   });
+  // Each external workbook's link part, which the externals block's `BrtSupBookSrc` names by relationship, and which
+  // names the workbook by a relationship of its own.
+  const externalLinkRelIds = (model.externalLinks ?? []).map((link, position) => {
+    const id = `rId${workbookRels.length + 1}`;
+    const path = `xl/externalLinks/externalLink${position + 1}.bin`;
+    workbookRels.push({ Id: id, Type: RelType.ExternalLink, Target: path.replace(/^xl\//, "") });
+    addPart(path, encodeExternalLinkPart("rId1", link.sheetNames, link.cachedValues));
+    addPart(
+      `xl/externalLinks/_rels/externalLink${position + 1}.bin.rels`,
+      relationships([
+        {
+          Id: "rId1",
+          Type: RelType.ExternalLinkPath,
+          Target: link.target,
+          ...(link.targetMode === "Internal" ? {} : { TargetMode: "External" })
+        }
+      ])
+    );
+    return id;
+  });
   if (sharedStrings) {
     workbookRels.push({
       Id: `rId${workbookRels.length + 1}`,
@@ -1377,7 +1432,16 @@ export async function writeXlsbPackage(
       pivotCaches: pivotCacheBindings,
       formulaContext,
       externSheets: formulaContext.externSheets,
-      ...(model.calcProperties === undefined ? {} : { calcProperties: model.calcProperties }),
+      externalLinkRelIds,
+      ...(model.calcProperties === undefined
+        ? {}
+        : {
+            calcProperties: {
+              ...model.calcProperties,
+              kept: keptAttributesOf(model.calcProperties, "calcPr")
+            }
+          }),
+      workbookProperties: keptAttributesOf(model.properties, "workbookPr"),
       // Read through one cast rather than four: the model's `views` and `protection` are typed loosely
       // here on purpose, because this writer takes only the fields the two records carry.
       ...(book.views === undefined ? {} : { views: book.views }),
@@ -1527,7 +1591,7 @@ export async function writeXlsbPackage(
       new VmlDrawingXform().render(vmlWriter, {
         comments: [],
         formControls: [],
-        headerImages: part.headerImages.map((medium, position) => {
+        headerImages: part.headerImages.map(({ medium, shapeName }, position) => {
           const relationshipId = `rId${position + 1}`;
           const target = mediaTarget(medium.imageId, media.named);
           if (target !== undefined) {
@@ -1535,10 +1599,10 @@ export async function writeXlsbPackage(
           }
           return {
             imageRelId: relationshipId,
-            width: (medium as { headerWidth?: number }).headerWidth,
-            height: (medium as { headerHeight?: number }).headerHeight,
-            position: (medium as { position?: string }).position,
-            shape: (medium as { vmlShape?: unknown }).vmlShape
+            width: medium.headerWidth,
+            height: medium.headerHeight,
+            position: shapeName,
+            shape: medium.vmlShape
           };
         }),
         shapeIds: part.headerImageShapeIds
@@ -1587,6 +1651,15 @@ export async function writeXlsbPackage(
             // the cell's *coordinates*, and it reads them from here rather than parsing the reference
             // itself. The XLSX writer attaches it for the same reason.
             refAddress: { row: cell.r + 1, col: cell.c + 1 },
+            vmlAnchor:
+              comment.vmlAnchor ??
+              noteVmlAnchor(
+                { row: cell.r, col: cell.c },
+                noteBoxSize(comment.note),
+                part.notePixels!,
+                OOXML_SHEET_LIMITS,
+                notePosition(comment.note)
+              ),
             // The note as the model holds it, defaults included. `note.texts` is the same array as
             // `comment.texts`; both are named because the VML renderer reads the former.
             note: comment.note ?? { texts: comment.texts }
@@ -2039,6 +2112,10 @@ function contentTypes(
   //
   // Note this is invisible to a "does every part have a content type?" check — `Default xml` answers yes for all
   // three. Having *a* content type is not the same as having the right one.
+  // An external link part, `.bin` like the workbook, needs an `Override` of its own, as Excel declares one.
+  for (const part of allPartPaths.filter(path => EXTERNAL_LINK_PART.test(path))) {
+    writer.leafNode("Override", { PartName: `/${part}`, ContentType: EXTERNAL_LINK_CONTENT_TYPE });
+  }
   for (const part of allPartPaths) {
     const contentType = CHART_EX_CONTENT_TYPES.find(entry => entry.test.test(part))?.type;
     if (contentType !== undefined) {

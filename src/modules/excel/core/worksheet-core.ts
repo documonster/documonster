@@ -1,5 +1,3 @@
-// Type-only imports for the WorksheetData record shape. These are erased at
-// compile time and never create a runtime dependency.
 import type { AnchorData } from "@excel/core/anchor";
 /**
  * worksheet-core — the low-level Worksheet container layer.
@@ -45,7 +43,8 @@ import {
   cellType,
   ownerSetStyle,
   setFacet,
-  setFacetShared
+  setFacetShared,
+  styleHasFormat
 } from "@excel/core/cell";
 import type { ColumnData, ColumnDefn, ColumnHeaderValue, ColumnModel } from "@excel/core/column";
 import { columnHeaders } from "@excel/core/column";
@@ -54,6 +53,9 @@ import { Enums } from "@excel/core/enums";
 import type { FormCheckboxData, LegacyControlModel } from "@excel/core/form-control";
 import type { SheetHyperlink } from "@excel/core/hyperlink";
 import type { WorksheetImage } from "@excel/core/image";
+// Type-only imports for the WorksheetData record shape. These are erased at
+// compile time and never create a runtime dependency.
+import { KEPT_ATTRIBUTES_KEY, type KeptAttributesByTag } from "@excel/core/kept-attributes";
 import type { OpaqueRelationship } from "@excel/core/opaque-part";
 import type { PivotTable } from "@excel/core/pivot-table";
 import type { RangeData } from "@excel/core/range";
@@ -63,6 +65,8 @@ import {
   rowCreate,
   rowFindCell,
   rowHasValues,
+  rowSetSettings,
+  rowSetStyle,
   rowValues,
   resolveColumnKeyValue
 } from "@excel/core/row";
@@ -108,7 +112,6 @@ import type {
 } from "@excel/types";
 import { colCache } from "@excel/utils/col-cache";
 import { copyStyle } from "@excel/utils/copy-style";
-import { numFmtIdOf } from "@excel/utils/num-fmt-id";
 import { listOffset } from "@excel/utils/numbered-values";
 import { excelNameKey, sheetNameKey } from "@utils/name-key";
 import { isRecordArgument } from "@utils/object";
@@ -315,6 +318,11 @@ export interface WorksheetData {
   _worksheetMcIgnorable?: string;
   /** @deprecated Internal state, not part of the API. Removed from the published type in 1.0. */
   _sortStateAutoFilterRef?: string;
+  /**
+   * See `WorksheetModel.keptAttributes`.
+   * @internal
+   */
+  _keptAttributes?: KeptAttributesByTag;
   /** @deprecated Internal state, not part of the API. Removed from the published type in 1.0. */
   _media: WorksheetImage[];
   /** @deprecated Internal state, not part of the API. Removed from the published type in 1.0. */
@@ -341,10 +349,11 @@ export interface WorksheetData {
   /** @deprecated Internal state, not part of the API. Removed from the published type in 1.0. */
   _watermark: WatermarkOptions | null;
   /**
-   * The exact media entry created by the watermark API, for precise removal.
+   * The exact media entry created by the watermark API in overlay mode, for precise removal.
    * @deprecated Internal state, not part of the API. Removed from the published type in 1.0.
    */
   _watermarkMedia: WorksheetImage | null;
+
   /**
    * Optional streaming-writer hook. Present on streaming worksheet writers,
    * absent on plain record worksheets; `_commitRow` dispatches to it when set.
@@ -797,14 +806,82 @@ export function inheritedNumFmt(
     return blank.style.numFmt;
   }
   const rowStyle = rowAt(ws, row)?.style;
-  if (rowStyle?.numFmt) {
-    return rowStyle.numFmt;
-  }
-  // A row's built-in id is its format as much as a code is, and the column's does not reach past it.
-  if (numFmtIdOf(rowStyle) !== undefined) {
-    return undefined;
+  // A formatted row's format is the cell's whole, its number format included: the column's does not reach past it.
+  if (styleHasFormat(rowStyle)) {
+    return rowStyle!.numFmt || undefined;
   }
   return ws._columns[col - 1]?.style.numFmt || undefined;
+}
+
+/**
+ * Give row `row` the format a file states for it. Unlike formatting it through `Row.setStyle`, no cell is made where it
+ * meets a formatted column ({@link coverFormattedColumns}): the file holds the cells it has, and one it does not hold
+ * shows the row's format, as Excel shows it. The readers of every format set a row's format through this.
+ */
+export function setRowFormatAsRead(ws: WorksheetData, row: number, style: Partial<Style>): void {
+  const r = getRow(ws, row);
+  settleStyledBlankRow(r);
+  rowSetStyle(r, style);
+}
+
+/** {@link setRowFormatAsRead}, for a column. */
+export function setColumnFormatAsRead(ws: WorksheetData, col: number, style: Partial<Style>): void {
+  columnSetStyle(getColumn(ws, col), style);
+}
+
+/**
+ * Give row `r` a cell wherever it meets a formatted column and has none, before the row is formatted. A cell the
+ * sheet does not hold shows its row's format whole when the row has one (`mergeCellStyle`), so formatting the row
+ * would otherwise hide the column's format there; Excel creates the cell, in the column's format, and formats it with
+ * the row. Each such cell is a blank in the column's format, as Excel's is.
+ */
+export function coverFormattedColumns(r: RowData): void {
+  const ws = r.worksheet as WorksheetData;
+  ws._columns.forEach((column, index) => {
+    if (column && r.cells[index] === undefined && styleHasFormat(column.style)) {
+      rowGetCell(r, index + 1);
+    }
+  });
+}
+
+/** {@link coverFormattedColumns}, for a column about to be formatted and the formatted rows it meets. */
+export function coverFormattedRows(c: ColumnData): void {
+  const ws = c.worksheet as WorksheetData;
+  ws._rows.forEach(row => {
+    if (row && row.cells[c.number - 1] === undefined && styleHasFormat(row.style)) {
+      rowGetCell(row, c.number);
+    }
+  });
+}
+
+/**
+ * Every cell column `c` holds, whether or not its row has values: {@link columnEachCell} visits only the rows with
+ * values, and creates the cell in each, while formatting the column has to reach a blank of its own in an empty row
+ * too — one {@link coverFormattedRows} made, among them.
+ */
+function columnEachFormattedCell(c: ColumnData, visit: (cell: CellData) => void): void {
+  const ws = c.worksheet as WorksheetData;
+  // A collapsed styled blank in the column is a cell too: its row is given its cells back first, as an edit of the
+  // row would.
+  const extent = ws._styledBlanks?.extent();
+  if (extent !== undefined) {
+    for (let row = 0; row <= extent.lastRow; row++) {
+      if (ws._styledBlanks?.at(row, c.number - 1) !== undefined) {
+        settleStyledBlankRow(getRow(ws, row + 1));
+      }
+    }
+  }
+  ws._rows.forEach(row => {
+    if (!row) {
+      return;
+    }
+    const held = row.cells[c.number - 1];
+    if (held !== undefined) {
+      visit(held);
+    } else if (rowHasValues(row)) {
+      visit(rowGetCell(row, c.number));
+    }
+  });
 }
 
 /**
@@ -1377,6 +1454,10 @@ export function columnFromModel(worksheet: WorksheetData, cols: ColumnModel[]): 
       if (col.customWidth !== undefined) {
         column.customWidth = col.customWidth;
       }
+      column._collapsed = col.collapsed;
+      column._keptAttributes = (col as { [KEPT_ATTRIBUTES_KEY]?: KeptAttributesByTag })[
+        KEPT_ATTRIBUTES_KEY
+      ];
       columns.push(column);
     }
   }
@@ -1390,7 +1471,7 @@ export function columnFromModel(worksheet: WorksheetData, cols: ColumnModel[]): 
 
 export function columnSetNumFmt(c: ColumnData, value: string | NumFmt | undefined): void {
   setFacet(c.style, "numFmt", value);
-  columnEachCell(c, cell => {
+  columnEachFormattedCell(c, cell => {
     cellSetNumFmt(cell, value);
   });
 }
@@ -1400,7 +1481,7 @@ export function columnSetFont(c: ColumnData, value: Partial<Font> | undefined): 
   invalidateSharedCellStyle(c.style);
   // One snapshot for the whole column, shared by every cell — see `style-sharing.ts`.
   const shared = sharedCellFacet(c.style, "font");
-  columnEachCell(c, cell => {
+  columnEachFormattedCell(c, cell => {
     setFacetShared(cell, "font", shared);
   });
 }
@@ -1410,7 +1491,7 @@ export function columnSetAlignment(c: ColumnData, value: Partial<Alignment> | un
   invalidateSharedCellStyle(c.style);
   // One snapshot for the whole column, shared by every cell — see `style-sharing.ts`.
   const shared = sharedCellFacet(c.style, "alignment");
-  columnEachCell(c, cell => {
+  columnEachFormattedCell(c, cell => {
     setFacetShared(cell, "alignment", shared);
   });
 }
@@ -1420,7 +1501,7 @@ export function columnSetProtection(c: ColumnData, value: Partial<Protection> | 
   invalidateSharedCellStyle(c.style);
   // One snapshot for the whole column, shared by every cell — see `style-sharing.ts`.
   const shared = sharedCellFacet(c.style, "protection");
-  columnEachCell(c, cell => {
+  columnEachFormattedCell(c, cell => {
     setFacetShared(cell, "protection", shared);
   });
 }
@@ -1430,7 +1511,7 @@ export function columnSetBorder(c: ColumnData, value: Partial<Borders> | undefin
   invalidateSharedCellStyle(c.style);
   // One snapshot for the whole column, shared by every cell — see `style-sharing.ts`.
   const shared = sharedCellFacet(c.style, "border");
-  columnEachCell(c, cell => {
+  columnEachFormattedCell(c, cell => {
     setFacetShared(cell, "border", shared);
   });
 }
@@ -1440,7 +1521,7 @@ export function columnSetFill(c: ColumnData, value: Fill | undefined): void {
   invalidateSharedCellStyle(c.style);
   // One snapshot for the whole column, shared by every cell — see `style-sharing.ts`.
   const shared = sharedCellFacet(c.style, "fill");
-  columnEachCell(c, cell => {
+  columnEachFormattedCell(c, cell => {
     setFacetShared(cell, "fill", shared);
   });
 }
@@ -1450,7 +1531,7 @@ export function columnSetFill(c: ColumnData, value: Fill | undefined): void {
  * {@link ownerSetStyle}. Only what `style` states is applied; omitted facets are left untouched.
  */
 export function columnSetStyle(c: ColumnData, style: Partial<Style>): void {
-  ownerSetStyle(c.style, style, visit => columnEachCell(c, visit));
+  ownerSetStyle(c.style, style, visit => columnEachFormattedCell(c, visit));
 }
 
 // =============================================================================
@@ -1499,20 +1580,7 @@ export function rowSetModel(r: RowData, value: RowModel): void {
     }
   });
 
-  if (value.height != null) {
-    r.height = value.height;
-  } else {
-    r.height = undefined;
-  }
-  if (value.customHeight != null) {
-    r.customHeight = value.customHeight;
-  } else {
-    r.customHeight = undefined;
-  }
-  r.hidden = value.hidden;
-  r.outlineLevel = value.outlineLevel ?? 0;
-  r.dyDescent = value.dyDescent;
-  r.style = value.style ? structuredClone(value.style) : {};
+  rowSetSettings(r, value);
 }
 
 export function rowEachCell(

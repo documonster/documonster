@@ -1,5 +1,8 @@
+import { addKeptAttributes, keepAttributes, withKeptAttributes } from "@excel/core/kept-attributes";
 import type { Cfvo } from "@excel/types";
 import { BaseXform } from "@excel/xlsx/xform/base-xform";
+import { KEPT_ATTRIBUTE_DEFAULTS } from "@excel/xlsx/xform/kept-attribute-defaults";
+import { formatXstringAttribute, parseXstring } from "@excel/xlsx/xform/xsd-values";
 import type { ParseOpenTag, XmlSink } from "@xml/types";
 
 /**
@@ -13,8 +16,11 @@ function cfvoValue(val: string | undefined): number | string | undefined {
   }
   const trimmed = val.trim();
   const number = trimmed === "" ? Number.NaN : Number(trimmed);
-  return Number.isFinite(number) ? number : val;
+  // Otherwise a formula, an `ST_Xstring` whose `_xHHHH_` escapes are decoded.
+  return Number.isFinite(number) ? number : parseXstring(val);
 }
+
+const MODELLED = new Set(["type", "val"]);
 
 class CfvoXform extends BaseXform<Cfvo> {
   get tag(): string {
@@ -22,17 +28,23 @@ class CfvoXform extends BaseXform<Cfvo> {
   }
 
   render(xmlStream: XmlSink, model?: Cfvo): void {
-    xmlStream.leafNode(this.tag, {
-      type: model?.type,
-      val: model?.value
-    });
+    xmlStream.leafNode(
+      this.tag,
+      addKeptAttributes(
+        { type: model?.type, val: formatXstringAttribute(model?.value) },
+        model,
+        "cfvo"
+      )
+    );
   }
 
   parseOpen(node: ParseOpenTag): void {
-    this.model = {
-      type: node.attributes.type as Cfvo["type"],
-      value: cfvoValue(node.attributes.val)
-    };
+    this.model = withKeptAttributes(
+      { type: node.attributes.type as Cfvo["type"], value: cfvoValue(node.attributes.val) },
+      "cfvo",
+      // `gte` — whether a threshold includes its own value — is kept as read.
+      keepAttributes(node.attributes, MODELLED, KEPT_ATTRIBUTE_DEFAULTS.cfvo)
+    );
   }
 
   parseClose(name: string): boolean {

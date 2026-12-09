@@ -61,6 +61,11 @@ export interface SheetComment {
    * and the part. Rendering without it throws rather than producing a box with defaults.
    */
   readonly note?: Record<string, unknown>;
+  /**
+   * The box's VML `x:Anchor`, where a streaming writer placed it as the rows it spans were written — the package is
+   * written after those rows are gone, so it could not be placed then. Absent where the sheet's rows are at hand.
+   */
+  vmlAnchor?: readonly number[];
 }
 
 /** Excel's placeholder when a comment carries no author. */

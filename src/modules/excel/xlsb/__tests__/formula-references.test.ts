@@ -465,10 +465,32 @@ describe("references into another workbook", () => {
     expect("sharedRow" in decoded ? undefined : printAst(decoded)).toBe("[1]ab!$C$1");
   });
 
-  it("refuses an external writing it cannot express, rather than writing #REF! in its place", () => {
-    expect(() => encodePtg(parse(tokenize("[1]Sheet1!A1+1")), external, "t")).toThrow(
-      /another workbook \[1\]Sheet1!A1/
-    );
+  it.each([
+    "[1]Sheet1!A1+1",
+    "SUM('[1]My Sheet'!$A$1:B2)",
+    "SUM([1]Sheet1:Sheet2!A1)",
+    "[1]Sheet1!A:A",
+    "'[1]My Sheet'!3:3"
+  ])("writes %s through the link's own extern-sheet entry, and reads it back", formula => {
+    const context: PtgContext = {
+      ...external,
+      externSheets: external.externSheets!.map(entry => ({ ...entry })),
+      supportingLinks: [
+        { kind: "self" },
+        { kind: "external", ordinal: 1, sheetNames: ["Sheet1", "Sheet2", "My Sheet"] }
+      ]
+    };
+    const encoded = encodePtg(parse(tokenize(formula)), context, "t");
+    const decoded = decodePtg(encoded, context, "t");
+    expect("sharedRow" in decoded ? undefined : printAst(decoded)).toBe(formula);
+  });
+
+  it.each([
+    ["[3]Sheet1!A1", /whose link the workbook does not hold/],
+    ["[1]Missing!A1", /whose link does not name its sheet/],
+    ["[1]Sheet1!Total", /another workbook \[1\]Sheet1!Total/]
+  ])("refuses %s, rather than writing #REF! in its place", (formula, message) => {
+    expect(() => encodePtg(parse(tokenize(formula)), external, "t")).toThrow(message);
   });
 });
 

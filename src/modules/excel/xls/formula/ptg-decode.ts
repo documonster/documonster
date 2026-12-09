@@ -1,8 +1,8 @@
 /**
- * BIFF8 formulas ([MS-XLS] 2.5.198, `Rgce` and `RgbExtra`) back to the text Excel shows for them.
+ * BIFF8 and BIFF5 formulas ([MS-XLS] 2.5.198, `Rgce` and `RgbExtra`) back to the text Excel shows for them.
  *
  * BIFF8 is BIFF12's ancestor: the token ids, the reverse-Polish order and the meaning of every token are the same, and
- * only the widths differ. So a BIFF8 stream is re-laid as BIFF12 ({@link transcodeBiff8Rgce}) and decoded by the XLSB
+ * only the widths differ. So a BIFF8 stream is re-laid as BIFF12 ({@link transcodeRgce}) and decoded by the XLSB
  * decoder (`@excel/xlsb/formula/ptg`) — the mirror of the writer, which encodes through XLSB and re-lays the result
  * as BIFF8. One decoder means one reading of whitespace, implicit intersection, `_xlfn.` names and the spill operator,
  * so an `.xls` gives the text the `.xlsb` and `.xlsx` of the same workbook give.
@@ -14,9 +14,20 @@
  * token are byte counts, re-measured for the new widths. A relative token (`PtgRefN`/`PtgAreaN`, and a `PtgRef3d`
  * in a shared formula, a name or a rule) wraps round BIFF8's grid; it is resolved against the anchor here so the
  * BIFF12 offset lands on the same cell.
+ *
+ * BIFF5 (Excel 5.0/95) is BIFF8's ancestor in the same way, and is re-laid by the same pass. Its differences are all
+ * in how a token is read: a row is 14 bits with the two relative flags above it and a column is 8 bits; the grid is
+ * 16,384 rows; a name token carries twelve unused bytes and an external name twenty; a string is bytes in the
+ * workbook's code page; an array constant states its size without the minus one. And a 3D reference names its sheets
+ * itself rather than through a table of sheet pairs: `ixals` is negative for this workbook, whose sheets are then
+ * `itabFirst` to `itabLast`, and otherwise the `ExternSheet` entry of another workbook's first sheet, with `itabLast`
+ * the entry of its last. A pair no entry holds is added to the table for that formula alone (`externSheets` in the
+ * result). [MS-XLS] documents none of this; the layouts are xlrd's and LibreOffice's, checked against what Excel 16
+ * reads from the BIFF5 files it writes.
  */
 
 import { ExcelUnsupportedFeatureError, XlsbParseError, XlsParseError } from "@excel/errors";
+import type { CodePageText } from "@excel/xls/biff/code-page";
 import { BiffCursor, readXlUnicodeString } from "@excel/xls/biff/reader";
 import type { FormulaRole } from "@excel/xlsb/formula/operand-classes";
 import {
@@ -75,6 +86,17 @@ export interface XlsFormulaContext {
   readonly origin?: { readonly row: number; readonly col: number };
   /** What the formula is for, as the XLSB decoder takes it. Defaults to `cell`. */
   readonly role?: FormulaRole;
+  /**
+   * Set for a BIFF5 formula. `externSheets` then holds one entry per `ExternSheet` record of the formula's substream, in
+   * order — the table a token's `ixals` indexes — and `supBooks` the workbooks those entries name.
+   */
+  readonly biff5?: XlsBiff5Formula;
+}
+
+/** What a BIFF5 formula needs beyond what a BIFF8 one does. */
+export interface XlsBiff5Formula {
+  /** The workbook's code page, which a string token and an array constant's strings are in. */
+  readonly text: CodePageText;
 }
 
 /** A decoded cell formula. */
@@ -85,10 +107,14 @@ export type XlsDecodedFormula =
   /** A `PtgTbl`: the cell belongs to a what-if data table, which the model does not hold. */
   | { readonly kind: "table" };
 
-/** BIFF8's last row and column. */
-const BIFF8_LAST_ROW = 0xffff;
-const BIFF8_LAST_COL = 0xff;
-/** BIFF12's, which a whole-column or whole-row area spans. */
+/** The rows and columns of a version's grid; relative offsets wrap round it. */
+interface Grid {
+  readonly rows: number;
+  readonly cols: number;
+}
+const BIFF8_GRID: Grid = { rows: 0x10000, cols: 0x100 };
+const BIFF5_GRID: Grid = { rows: 0x4000, cols: 0x100 };
+/** BIFF12's last row and column, which a whole-column or whole-row area spans. */
 const BIFF12_LAST_ROW = 0xfffff;
 const BIFF12_LAST_COL = 0x3fff;
 const BIFF12_ROW_MASK = 0xfffff;
@@ -129,10 +155,15 @@ export function decodeFormula(
   context: XlsFormulaContext,
   where: string
 ): string {
-  const biff12 = transcodeBiff8Rgce(rgce, extra, context, where);
+  const biff12 = transcodeRgce(rgce, extra, context, where);
   let decoded;
   try {
-    decoded = decodeXlsbFormula(biff12.rgce, ptgContextOf(context), where, biff12.extra);
+    decoded = decodeXlsbFormula(
+      biff12.rgce,
+      ptgContextOf(context, biff12.externSheets),
+      where,
+      biff12.extra
+    );
   } catch (error) {
     // The decoder's own malformed-stream error, as this reader's; an unsupported feature passes through as it is.
     if (error instanceof XlsbParseError) {
@@ -197,7 +228,14 @@ const BASE_CONTEXTS = new WeakMap<
   { readonly source: XlsFormulaContext; readonly context: PtgContext }
 >();
 
-function ptgContextOf(context: XlsFormulaContext): PtgContext {
+/**
+ * The XLSB decoder's context for `context`, with `externSheets` — when a BIFF5 formula added entries to its table — in
+ * place of the substream's own. Only the substream's table is cached: a formula's additions are its own.
+ */
+function ptgContextOf(
+  context: XlsFormulaContext,
+  externSheets: readonly XlsExternSheet[] | undefined
+): PtgContext {
   const key = context.names;
   const cached = BASE_CONTEXTS.get(key);
   let base: PtgContext;
@@ -209,11 +247,7 @@ function ptgContextOf(context: XlsFormulaContext): PtgContext {
   ) {
     base = {
       sheetNames: context.sheetNames,
-      externSheets: context.externSheets.map(xti => ({
-        first: sheetIndexOf(xti.firstSheet),
-        last: sheetIndexOf(xti.lastSheet),
-        supportingLink: xti.supBook
-      })),
+      externSheets: externSheetsOf(context.externSheets),
       supportingLinks: context.supBooks.map((book): SupportingLink =>
         book.kind === "self"
           ? { kind: "self" }
@@ -233,12 +267,21 @@ function ptgContextOf(context: XlsFormulaContext): PtgContext {
   }
   return {
     ...base,
+    ...(externSheets === undefined ? {} : { externSheets: externSheetsOf(externSheets) }),
     ...(context.sheetIndex === undefined ? {} : { sheetIndex: context.sheetIndex }),
     ...(context.origin === undefined
       ? {}
       : { origin: { row: context.origin.row, column: context.origin.col } }),
     ...(context.role === undefined ? {} : { role: context.role })
   };
+}
+
+function externSheetsOf(table: readonly XlsExternSheet[]): PtgContext["externSheets"] {
+  return table.map(xti => ({
+    first: sheetIndexOf(xti.firstSheet),
+    last: sheetIndexOf(xti.lastSheet),
+    supportingLink: xti.supBook
+  }));
 }
 
 /** An `XTI` sheet field as BIFF12's signed one: 0xFFFE is workbook level (-2), 0xFFFF a deleted sheet (-1). */
@@ -255,21 +298,39 @@ interface Token {
   readonly fix?: (out: DataView, newPosition: (old: number) => number, newStart: number) => void;
 }
 
+/** A cell reference's row and its column field as BIFF8 lays them out: the relative flags in the column field. */
+interface CellField {
+  row: number;
+  colField: number;
+}
+
 /**
- * Re-lay a BIFF8 `Rgce`/`RgbExtra` pair as BIFF12 — see the module comment.
+ * Re-lay a BIFF8 or BIFF5 `Rgce`/`RgbExtra` pair as BIFF12 — see the module comment. `externSheets` is the formula's
+ * `ExternSheet` table when a BIFF5 token needed an entry the substream's table does not hold.
  *
  * @throws {XlsParseError} when a token is unknown or the stream ends inside one.
  */
-export function transcodeBiff8Rgce(
+export function transcodeRgce(
   rgce: Uint8Array,
   extra: Uint8Array,
-  context: Pick<XlsFormulaContext, "externSheets" | "supBooks" | "origin" | "role" | "sheetIndex">,
+  context: Pick<
+    XlsFormulaContext,
+    "externSheets" | "supBooks" | "origin" | "role" | "sheetIndex" | "biff5"
+  >,
   where: string
-): { readonly rgce: Uint8Array; readonly extra: Uint8Array } {
+): {
+  readonly rgce: Uint8Array;
+  readonly extra: Uint8Array;
+  readonly externSheets?: readonly XlsExternSheet[];
+} {
   const view = new DataView(rgce.buffer, rgce.byteOffset, rgce.byteLength);
   const tokens: Token[] = [];
   const extraKinds: ("array" | "mem")[] = [];
   const origin = context.origin;
+  const biff5 = context.biff5;
+  const grid = biff5 === undefined ? BIFF8_GRID : BIFF5_GRID;
+  /** The `ExternSheet` table once a BIFF5 token has added an entry to it. */
+  let externSheets: XlsExternSheet[] | undefined;
   let at = 0;
   const need = (count: number): void => {
     if (at + count > rgce.length) {
@@ -277,6 +338,32 @@ export function transcodeBiff8Rgce(
     }
   };
   const u16 = (offset: number): number => view.getUint16(offset, true);
+  const i16 = (offset: number): number => view.getInt16(offset, true);
+  /** A BIFF8 cell field at `offset`: a 16-bit row, then the column with its flags. */
+  const cell8 = (offset: number): CellField => ({ row: u16(offset), colField: u16(offset + 2) });
+  /** A BIFF5 row field at `offset` (14 bits of row, the flags above them) with its 8-bit column at `col`. */
+  const cell5 = (offset: number, col: number): CellField => ({
+    row: u16(offset) & 0x3fff,
+    colField: (u16(offset) & 0xc000) | rgce[col]!
+  });
+  /** The version's cell field at `offset`. */
+  const cellAt = (offset: number): CellField =>
+    biff5 === undefined ? cell8(offset) : cell5(offset, offset + 2);
+  /** The version's `RgceArea` at `offset`: two rows, then two columns. */
+  const areaAt = (offset: number): [CellField, CellField] =>
+    biff5 === undefined
+      ? [
+          { row: u16(offset), colField: u16(offset + 4) },
+          { row: u16(offset + 2), colField: u16(offset + 6) }
+        ]
+      : [cell5(offset, offset + 4), cell5(offset + 2, offset + 5)];
+  const stringToken = (text: string): Uint8Array => {
+    const writer = new BinaryWriter().writeUint8(0x17).writeUint16(text.length);
+    for (let index = 0; index < text.length; index++) {
+      writer.writeUint16(text.charCodeAt(index));
+    }
+    return writer.toUint8Array();
+  };
 
   while (at < rgce.length) {
     const start = at;
@@ -309,16 +396,20 @@ export function transcodeBiff8Rgce(
         case 0x02:
           throw new XlsParseError(where, "a shared, array or table reference inside an expression");
         case 0x17: {
-          // `ShortXLUnicodeString` → a 16-bit count and UTF-16LE.
-          need(2);
-          const cursor = BiffCursor.of(rgce.subarray(at), where);
-          const text = readXlUnicodeString(cursor, 1);
-          at += cursor.offset();
-          const writer = new BinaryWriter().writeUint8(0x17).writeUint16(text.length);
-          for (let index = 0; index < text.length; index++) {
-            writer.writeUint16(text.charCodeAt(index));
+          // BIFF8's `ShortXLUnicodeString`, or BIFF5's counted bytes → a 16-bit count and UTF-16LE.
+          need(1);
+          if (biff5 === undefined) {
+            need(2);
+            const cursor = BiffCursor.of(rgce.subarray(at), where);
+            const text = readXlUnicodeString(cursor, 1);
+            at += cursor.offset();
+            push(stringToken(text));
+          } else {
+            const count = rgce[at]!;
+            need(1 + count);
+            push(stringToken(biff5.text.decode(rgce.subarray(at + 1, at + 1 + count))));
+            at += 1 + count;
           }
-          push(writer.toUint8Array());
           break;
         }
         case 0x19:
@@ -348,7 +439,7 @@ export function transcodeBiff8Rgce(
     }
     const base = raw & 0x1f;
     switch (base) {
-      case 0x00: // PtgArray: seven unused bytes in BIFF8, fourteen in BIFF12.
+      case 0x00: // PtgArray: seven unused bytes in BIFF5 and BIFF8, fourteen in BIFF12.
         need(7);
         at += 7;
         extraKinds.push("array");
@@ -361,22 +452,33 @@ export function transcodeBiff8Rgce(
         copy(3);
         break;
       case 0x03: {
-        // PtgName: a 16-bit index and a reserved word → a 32-bit index.
-        need(4);
+        // PtgName: a 16-bit index, then a reserved word (BIFF8) or twelve unused bytes (BIFF5) → a 32-bit index.
+        const size = biff5 === undefined ? 4 : 14;
+        need(size);
         push(new BinaryWriter().writeUint8(raw).writeUint32(u16(at)).toUint8Array());
-        at += 4;
+        at += size;
         break;
       }
       case 0x04: // PtgRef
-        need(4);
-        push(concatUint8Arrays([Uint8Array.of(raw), cell(u16(at), u16(at + 2), undefined)]));
-        at += 4;
+      case 0x0c: {
+        // PtgRefN
+        const size = biff5 === undefined ? 4 : 3;
+        need(size);
+        const mode = base === 0x0c ? "offset" : undefined;
+        push(concatUint8Arrays([Uint8Array.of(raw), cell(cellAt(at), mode)]));
+        at += size;
         break;
+      }
       case 0x05: // PtgArea
-        need(8);
-        push(concatUint8Arrays([Uint8Array.of(raw), area(at, undefined)]));
-        at += 8;
+      case 0x0d: {
+        // PtgAreaN
+        const size = biff5 === undefined ? 8 : 6;
+        need(size);
+        const mode = base === 0x0d ? "offset" : undefined;
+        push(concatUint8Arrays([Uint8Array.of(raw), area(areaAt(at), mode)]));
+        at += size;
         break;
+      }
       case 0x06: // PtgMemArea: unused u32, cce u16; its areas are in RgbExtra.
         extraKinds.push("mem");
         memToken(6);
@@ -388,80 +490,100 @@ export function transcodeBiff8Rgce(
       case 0x09: // PtgMemFunc
         memToken(2);
         break;
-      case 0x0a: // PtgRefErr: four unused bytes, six in BIFF12.
-        need(4);
-        at += 4;
+      case 0x0a: {
+        // PtgRefErr: four unused bytes (BIFF5: three), six in BIFF12.
+        const size = biff5 === undefined ? 4 : 3;
+        need(size);
+        at += size;
         push(concatUint8Arrays([Uint8Array.of(raw), new Uint8Array(6)]));
         break;
-      case 0x0b: // PtgAreaErr: eight, twelve.
-        need(8);
-        at += 8;
+      }
+      case 0x0b: {
+        // PtgAreaErr: eight (BIFF5: six), twelve.
+        const size = biff5 === undefined ? 8 : 6;
+        need(size);
+        at += size;
         push(concatUint8Arrays([Uint8Array.of(raw), new Uint8Array(12)]));
         break;
-      case 0x0c: // PtgRefN
-        need(4);
-        push(concatUint8Arrays([Uint8Array.of(raw), cell(u16(at), u16(at + 2), "offset")]));
-        at += 4;
-        break;
-      case 0x0d: // PtgAreaN
-        need(8);
-        push(concatUint8Arrays([Uint8Array.of(raw), area(at, "offset")]));
-        at += 8;
-        break;
+      }
       case 0x19: {
-        // PtgNameX: ixti u16, name index u16, reserved u16 → ixti u16, name index u32.
-        need(6);
+        // PtgNameX → ixti u16, name index u32. BIFF8: ixti u16, name index u16, reserved u16. BIFF5: `ixals` (the
+        // `ExternSheet` entry, its sign saying nothing a name needs), eight unused bytes, the index, twelve unused.
+        const size = biff5 === undefined ? 6 : 24;
+        need(size);
+        const ixti = biff5 === undefined ? u16(at) : Math.abs(i16(at)) - 1;
+        const index = biff5 === undefined ? u16(at + 2) : u16(at + 10);
+        requireEntry(ixti);
         push(
-          new BinaryWriter()
-            .writeUint8(raw)
-            .writeUint16(u16(at))
-            .writeUint32(u16(at + 2))
-            .toUint8Array()
+          new BinaryWriter().writeUint8(raw).writeUint16(ixti).writeUint32(index).toUint8Array()
         );
-        at += 6;
+        at += size;
         break;
       }
       case 0x1a: {
-        // PtgRef3d
-        need(6);
-        const ixti = u16(at);
-        const corner = cell(u16(at + 2), u16(at + 4), "position");
+        // PtgRef3d: the sheets (`ixti`, or BIFF5's fourteen bytes), then the cell.
+        const sheets = biff5 === undefined ? 2 : 14;
+        need(sheets + (biff5 === undefined ? 4 : 3));
+        const ixti = biff5 === undefined ? u16(at) : biff5Sheets(at);
+        const corner = cell(cellAt(at + sheets), "position");
         requireEntry(ixti);
-        push(
-          ownSheet(ixti)
-            ? concatUint8Arrays([Uint8Array.of(raw - 0x16), corner])
-            : concatUint8Arrays([Uint8Array.of(raw), rgce.slice(at, at + 2), corner])
-        );
-        at += 6;
+        push(threeD(raw, ixti, corner));
+        at += sheets + (biff5 === undefined ? 4 : 3);
         break;
       }
       case 0x1b: {
         // PtgArea3d
-        need(10);
-        const ixti = u16(at);
-        const span = area(at + 2, "position");
+        const sheets = biff5 === undefined ? 2 : 14;
+        need(sheets + (biff5 === undefined ? 8 : 6));
+        const ixti = biff5 === undefined ? u16(at) : biff5Sheets(at);
+        const span = area(areaAt(at + sheets), "position");
         requireEntry(ixti);
-        push(
-          ownSheet(ixti)
-            ? concatUint8Arrays([Uint8Array.of(raw - 0x16), span])
-            : concatUint8Arrays([Uint8Array.of(raw), rgce.slice(at, at + 2), span])
-        );
-        at += 10;
+        push(threeD(raw, ixti, span));
+        at += sheets + (biff5 === undefined ? 8 : 6);
         break;
       }
-      case 0x1c: // PtgRefErr3d
-        need(6);
-        push(concatUint8Arrays([Uint8Array.of(raw), rgce.slice(at, at + 2), new Uint8Array(6)]));
-        at += 6;
+      case 0x1c: {
+        // PtgRefErr3d
+        need(biff5 === undefined ? 6 : 17);
+        const ixti = biff5 === undefined ? u16(at) : biff5Sheets(at);
+        push(
+          concatUint8Arrays([
+            Uint8Array.of(raw),
+            new BinaryWriter().writeUint16(ixti).toUint8Array(),
+            new Uint8Array(6)
+          ])
+        );
+        at += biff5 === undefined ? 6 : 17;
         break;
-      case 0x1d: // PtgAreaErr3d
-        need(10);
-        push(concatUint8Arrays([Uint8Array.of(raw), rgce.slice(at, at + 2), new Uint8Array(12)]));
-        at += 10;
+      }
+      case 0x1d: {
+        // PtgAreaErr3d
+        need(biff5 === undefined ? 10 : 20);
+        const ixti = biff5 === undefined ? u16(at) : biff5Sheets(at);
+        push(
+          concatUint8Arrays([
+            Uint8Array.of(raw),
+            new BinaryWriter().writeUint16(ixti).toUint8Array(),
+            new Uint8Array(12)
+          ])
+        );
+        at += biff5 === undefined ? 10 : 20;
         break;
+      }
       default:
         throw new XlsParseError(where, `unknown token 0x${raw.toString(16)}`);
     }
+  }
+
+  /** A 3D token, or the plain one a rule's reference to its own sheet is (see {@link ownSheet}). */
+  function threeD(raw: number, ixti: number, body: Uint8Array): Uint8Array {
+    return ownSheet(ixti)
+      ? concatUint8Arrays([Uint8Array.of(raw - 0x16), body])
+      : concatUint8Arrays([
+          Uint8Array.of(raw),
+          new BinaryWriter().writeUint16(ixti).toUint8Array(),
+          body
+        ]);
   }
 
   function attribute(): void {
@@ -528,9 +650,65 @@ export function transcodeBiff8Rgce(
    * BIFF12 decoder reads it as `#REF!A1`, the reference Excel shows, with the coordinates the token still holds.
    */
   function requireEntry(ixti: number): void {
-    if (context.externSheets[ixti] === undefined) {
+    if ((externSheets ?? context.externSheets)[ixti] === undefined) {
       throw new XlsParseError(where, `ExternSheet entry ${ixti} does not exist`);
     }
+  }
+
+  /**
+   * The entry a BIFF5 3D token at `offset` names: `ixals`, eight unused bytes, `itabFirst`, `itabLast`. See the module
+   * comment. An entry for this workbook's sheets is found or added; a deleted sheet is 0xFFFF there, as in BIFF8.
+   */
+  function biff5Sheets(offset: number): number {
+    const ixals = i16(offset);
+    const itabFirst = u16(offset + 10);
+    const itabLast = u16(offset + 12);
+    if (ixals < 0) {
+      const self = context.supBooks.findIndex(book => book.kind === "self");
+      if (self < 0) {
+        throw new XlsParseError(
+          where,
+          "a reference into this workbook, which no ExternSheet names"
+        );
+      }
+      return entryFor({ supBook: self, firstSheet: itabFirst, lastSheet: itabLast });
+    }
+    const first = context.externSheets[ixals - 1];
+    if (first === undefined) {
+      throw new XlsParseError(where, `ExternSheet entry ${ixals} does not exist`);
+    }
+    if (itabLast === ixals || itabLast === 0) {
+      return ixals - 1;
+    }
+    const last = context.externSheets[itabLast - 1];
+    if (last === undefined || last.supBook !== first.supBook) {
+      throw new XlsParseError(
+        where,
+        `a 3D reference from ExternSheet entry ${ixals} to entry ${itabLast}, which are not sheets of one workbook`
+      );
+    }
+    return entryFor({
+      supBook: first.supBook,
+      firstSheet: first.firstSheet,
+      lastSheet: last.lastSheet
+    });
+  }
+
+  /** The index of an entry equal to `entry`, added to this formula's table when the substream's has none. */
+  function entryFor(entry: XlsExternSheet): number {
+    const table = externSheets ?? context.externSheets;
+    const found = table.findIndex(
+      candidate =>
+        candidate.supBook === entry.supBook &&
+        candidate.firstSheet === entry.firstSheet &&
+        candidate.lastSheet === entry.lastSheet
+    );
+    if (found >= 0) {
+      return found;
+    }
+    externSheets ??= [...context.externSheets];
+    externSheets.push(entry);
+    return externSheets.length - 1;
   }
 
   /**
@@ -543,7 +721,7 @@ export function transcodeBiff8Rgce(
     if (role !== "conditional" && role !== "validation" && role !== "list") {
       return false;
     }
-    const xti = context.externSheets[ixti];
+    const xti = (externSheets ?? context.externSheets)[ixti];
     return (
       xti !== undefined &&
       context.supBooks[xti.supBook]?.kind === "self" &&
@@ -553,29 +731,29 @@ export function transcodeBiff8Rgce(
   }
 
   /**
-   * One BIFF8 row and `ColRelU` resolved to BIFF8 positions: a relative axis of an `offset` or `position` token, with
-   * an anchor, is an offset that wraps round BIFF8's grid ([MS-XLS] 2.5.200 `RgceLocRel`).
+   * One row and `ColRelU` resolved to positions on the version's grid: a relative axis of an `offset` or `position`
+   * token, with an anchor, is an offset that wraps round the grid ([MS-XLS] 2.5.200 `RgceLocRel`).
    */
   function resolve(
-    row: number,
-    colField: number,
+    { row, colField }: CellField,
     mode: "offset" | "position" | undefined
   ): { row: number; col: number; flags: number } {
     const flags = colField & 0xc000;
+    const signedRow = row >= grid.rows / 2 ? row - grid.rows : row;
     let resolvedRow = row;
     let col = colField & 0x3fff;
     if (mode !== undefined && origin !== undefined) {
       if ((flags & 0x8000) !== 0) {
-        resolvedRow = (origin.row + (row >= 0x8000 ? row - 0x10000 : row) + 0x10000) % 0x10000;
+        resolvedRow = (origin.row + signedRow + grid.rows) % grid.rows;
       }
       if ((flags & 0x4000) !== 0) {
         const low = colField & 0xff;
-        col = (origin.col + (low >= 0x80 ? low - 0x100 : low) + 0x100) % 0x100;
+        col = (origin.col + (low >= 0x80 ? low - 0x100 : low) + grid.cols) % grid.cols;
       }
     } else if (mode === "offset") {
       // No anchor: the offsets are carried over as BIFF12 offsets, and the decoder reports the missing anchor.
       if ((flags & 0x8000) !== 0) {
-        resolvedRow = (row >= 0x8000 ? row - 0x10000 : row) & BIFF12_ROW_MASK;
+        resolvedRow = signedRow & BIFF12_ROW_MASK;
       }
       if ((flags & 0x4000) !== 0) {
         const low = colField & 0xff;
@@ -606,19 +784,22 @@ export function transcodeBiff8Rgce(
     };
   }
 
-  function cell(row: number, colField: number, mode: "offset" | "position" | undefined) {
-    const { row: r, colField: c } = corner(resolve(row, colField, mode), mode);
+  function cell(field: CellField, mode: "offset" | "position" | undefined) {
+    const { row: r, colField: c } = corner(resolve(field, mode), mode);
     return new BinaryWriter().writeUint32(r).writeUint16(c).toUint8Array();
   }
 
-  /** `RgceArea`: two rows, then two columns. BIFF8's full extent becomes BIFF12's. */
-  function area(offset: number, mode: "offset" | "position" | undefined): Uint8Array {
-    const first = resolve(u16(offset), u16(offset + 4), mode);
-    const last = resolve(u16(offset + 2), u16(offset + 6), mode);
-    if (first.row === 0 && last.row === BIFF8_LAST_ROW) {
+  /** `RgceArea`: two rows, then two columns. The version's full extent becomes BIFF12's. */
+  function area(
+    [firstField, lastField]: [CellField, CellField],
+    mode: "offset" | "position" | undefined
+  ): Uint8Array {
+    const first = resolve(firstField, mode);
+    const last = resolve(lastField, mode);
+    if (first.row === 0 && last.row === grid.rows - 1) {
       last.row = BIFF12_LAST_ROW;
     }
-    if (first.col === 0 && last.col === BIFF8_LAST_COL) {
+    if (first.col === 0 && last.col === grid.cols - 1) {
       last.col = BIFF12_LAST_COL;
     }
     const a = corner(first, mode);
@@ -653,23 +834,31 @@ export function transcodeBiff8Rgce(
     }
     const token = tokens[low]!;
     // A position inside a token keeps its distance from the token's start: only the function tokens are aimed into
-    // (a `PtgAttrGoto` lands one byte before the end of its call), and those are the same width in both versions.
+    // (a `PtgAttrGoto` lands one byte before the end of its call), and those are the same width in every version.
     return newStarts[low]! + Math.min(old - token.oldStart, token.bytes.length - 1);
   };
   const out = new Uint8Array(size);
   tokens.forEach((token, index) => out.set(token.bytes, newStarts[index]!));
   const outView = new DataView(out.buffer);
   tokens.forEach((token, index) => token.fix?.(outView, newPosition, newStarts[index]!));
-  return { rgce: out, extra: transcodeExtra(extra, extraKinds, where) };
+  return {
+    rgce: out,
+    extra: transcodeExtra(extra, extraKinds, biff5, where),
+    ...(externSheets === undefined ? {} : { externSheets })
+  };
 }
 
 /**
  * The `RgbExtra` structures, in token order: a `PtgExtraArray` ([MS-XLS] 2.5.199 → MS-XLSB 2.5.98.41) for each array
  * constant, a `PtgExtraMem` for each `PtgMemArea`. Anything after them is kept as it is — a `PtgExp`'s column, for one.
+ *
+ * BIFF5 states an array's column and row counts as they are (a column count of 0 meaning 256) where BIFF8 stores them
+ * less one, spells a string element as counted bytes, and gives a `PtgMemArea`'s ranges 8-bit columns.
  */
 function transcodeExtra(
   extra: Uint8Array,
   kinds: readonly ("array" | "mem")[],
+  biff5: XlsBiff5Formula | undefined,
   where: string
 ): Uint8Array {
   if (kinds.length === 0) {
@@ -684,14 +873,16 @@ function transcodeExtra(
       for (let index = 0; index < count; index++) {
         const firstRow = cursor.u16();
         const lastRow = cursor.u16();
-        const firstCol = cursor.u16();
-        const lastCol = cursor.u16();
+        const firstCol = biff5 === undefined ? cursor.u16() : cursor.u8();
+        const lastCol = biff5 === undefined ? cursor.u16() : cursor.u8();
         out.writeUint32(firstRow).writeUint32(lastRow).writeUint32(firstCol).writeUint32(lastCol);
       }
       continue;
     }
-    const columns = cursor.u8() + 1;
-    const rows = cursor.u16() + 1;
+    const columnField = cursor.u8();
+    const rowField = cursor.u16();
+    const columns = biff5 === undefined ? columnField + 1 : columnField === 0 ? 256 : columnField;
+    const rows = biff5 === undefined ? rowField + 1 : rowField;
     out.writeUint32(rows).writeUint32(columns);
     for (let index = 0; index < rows * columns; index++) {
       const type = cursor.u8();
@@ -700,7 +891,10 @@ function transcodeExtra(
           out.writeUint8(0x00).writeFloat64(cursor.f64());
           break;
         case 0x02: {
-          const text = readXlUnicodeString(cursor, 2);
+          const text =
+            biff5 === undefined
+              ? readXlUnicodeString(cursor, 2)
+              : biff5.text.decode(cursor.bytes(cursor.u8()));
           out.writeUint8(0x01).writeUint16(text.length);
           for (let char = 0; char < text.length; char++) {
             out.writeUint16(text.charCodeAt(char));

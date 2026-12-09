@@ -8,6 +8,7 @@
  * - word/fontTable.xml (FontDef[] — embedded font references)
  */
 
+import { parseXsdBoolean } from "@utils/xsd-boolean";
 import type { Mutable } from "@word/core/internal-utils";
 import { attrVal, findChildNs, findChildrenNs } from "@word/reader/parse-utils";
 import { parsePartXml } from "@word/reader/part-xml";
@@ -150,7 +151,7 @@ function parseCustomPropsXml(xmlStr: string, maxDepth?: number): CustomProperty[
       } else if (tn === "vt:r8") {
         value = { type: "number", value: parseFloat(tv) };
       } else if (tn === "vt:bool") {
-        value = { type: "boolean", value: tv === "true" };
+        value = { type: "boolean", value: parseXsdBoolean(tv) ?? false };
       } else if (tn === "vt:filetime") {
         value = { type: "date", value: new Date(tv) };
       }

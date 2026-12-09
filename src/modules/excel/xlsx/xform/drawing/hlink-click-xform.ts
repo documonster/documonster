@@ -1,9 +1,20 @@
+import { addKeptAttributes, keepAttributes, withKeptAttributes } from "@excel/core/kept-attributes";
 import { BaseXform } from "@excel/xlsx/xform/base-xform";
 import type { ParseOpenTag, XmlSink } from "@xml/types";
 
 interface HLinkClickModel {
   hyperlinks?: { rId?: string; tooltip?: string };
 }
+
+const MODELLED = new Set(["tooltip"]);
+const DEFAULTS = {
+  invalidUrl: "",
+  action: "",
+  tgtFrame: "",
+  history: "true",
+  highlightClick: "false",
+  endSnd: "false"
+};
 
 class HLinkClickXform extends BaseXform<HLinkClickModel> {
   constructor() {
@@ -19,22 +30,29 @@ class HLinkClickXform extends BaseXform<HLinkClickModel> {
     if (!(model?.hyperlinks && model.hyperlinks.rId)) {
       return;
     }
-    xmlStream.leafNode(this.tag, {
-      "xmlns:r": "http://schemas.openxmlformats.org/officeDocument/2006/relationships",
-      "r:id": model.hyperlinks.rId,
-      tooltip: model.hyperlinks.tooltip
-    });
+    xmlStream.leafNode(
+      this.tag,
+      addKeptAttributes(
+        {
+          "xmlns:r": "http://schemas.openxmlformats.org/officeDocument/2006/relationships",
+          "r:id": model.hyperlinks.rId,
+          tooltip: model.hyperlinks.tooltip
+        },
+        model,
+        "hlinkClick"
+      )
+    );
   }
 
   parseOpen(node: ParseOpenTag): boolean {
     switch (node.name) {
       case this.tag:
-        this.model = {
-          hyperlinks: {
-            rId: node.attributes["r:id"],
-            tooltip: node.attributes.tooltip
-          }
-        };
+        this.model = withKeptAttributes(
+          { hyperlinks: { rId: node.attributes["r:id"], tooltip: node.attributes.tooltip } },
+          // `history`, `highlightClick`, `endSnd`, `action`, … are kept as read.
+          "hlinkClick",
+          keepAttributes(node.attributes, MODELLED, DEFAULTS)
+        );
         return true;
       default:
         return true;

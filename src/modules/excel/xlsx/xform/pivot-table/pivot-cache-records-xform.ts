@@ -9,8 +9,8 @@ import { isPivotError } from "@excel/core/pivot-table-types";
 import { ExcelPivotTableError } from "@excel/errors";
 import { BaseXform } from "@excel/xlsx/xform/base-xform";
 import { formatDateForExcel } from "@excel/xlsx/xform/pivot-table/cache-field";
-import { parseXsdBoolean } from "@excel/xlsx/xform/xsd-values";
-import { parseOoxmlDate } from "@utils/utils";
+import { parseXsdBoolean, parseXstring } from "@excel/xlsx/xform/xsd-values";
+import { encodeOoxmlAttr, parseOoxmlDate } from "@utils/utils";
 import { xmlEncode } from "@xml/encode";
 import type { ParseOpenTag, XmlSink } from "@xml/types";
 import { StdDocAttributes } from "@xml/writer";
@@ -132,7 +132,7 @@ class PivotCacheRecordsXform extends BaseXform<ParsedCacheRecords | null> {
         }
         return `<n v="${value.value}" />`;
       case "s":
-        return `<s v="${xmlEncode(value.value)}" />`;
+        return `<s v="${xmlEncode(encodeOoxmlAttr(value.value))}" />`;
       case "b":
         return `<b v="${value.value ? "1" : "0"}" />`;
       case "m":
@@ -140,7 +140,7 @@ class PivotCacheRecordsXform extends BaseXform<ParsedCacheRecords | null> {
       case "d":
         return `<d v="${formatDateForExcel(value.value)}" />`;
       case "e":
-        return `<e v="${xmlEncode(value.value)}" />`;
+        return `<e v="${xmlEncode(encodeOoxmlAttr(value.value))}" />`;
       default: {
         const _exhaustive: never = value;
         throw new Error(`Unhandled record value type: ${(_exhaustive as { type?: string }).type}`);
@@ -190,7 +190,7 @@ class PivotCacheRecordsXform extends BaseXform<ParsedCacheRecords | null> {
     // no shared items — render inline by type
     if (sharedItems === null) {
       if (isPivotError(value)) {
-        return `<e v="${xmlEncode(value.code)}" />`;
+        return `<e v="${xmlEncode(encodeOoxmlAttr(value.code))}" />`;
       }
       if (typeof value === "boolean") {
         return `<b v="${value ? "1" : "0"}" />`;
@@ -201,7 +201,7 @@ class PivotCacheRecordsXform extends BaseXform<ParsedCacheRecords | null> {
       if (Number.isFinite(value)) {
         return `<n v="${value}" />`;
       }
-      return `<s v="${xmlEncode(String(value))}" />`;
+      return `<s v="${xmlEncode(encodeOoxmlAttr(String(value)))}" />`;
     }
 
     // shared items — look up index (type-aware for Date)
@@ -271,7 +271,7 @@ class PivotCacheRecordsXform extends BaseXform<ParsedCacheRecords | null> {
         if (this.currentRecord) {
           this.currentRecord.push({
             type: "s",
-            value: attributes.v ?? ""
+            value: parseXstring(attributes.v ?? "")
           });
         }
         break;
@@ -319,7 +319,7 @@ class PivotCacheRecordsXform extends BaseXform<ParsedCacheRecords | null> {
         if (this.currentRecord) {
           this.currentRecord.push({
             type: "e",
-            value: attributes.v ?? ""
+            value: parseXstring(attributes.v ?? "")
           });
         }
         break;

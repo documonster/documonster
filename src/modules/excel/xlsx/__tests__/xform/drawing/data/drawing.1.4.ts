@@ -7,6 +7,11 @@ export const drawing14 = {
         editAs: "oneCell"
       },
       picture: {
+        _keptAttributes: {
+          cNvPicPr: {},
+          cNvPr: { name: "Picture 1" },
+          picLocks: { noChangeAspect: "1" }
+        },
         rId: "rId1",
         hyperlinks: {
           tooltip: "documonster",
@@ -30,6 +35,11 @@ export const drawing14 = {
         editAs: "oneCell"
       },
       picture: {
+        _keptAttributes: {
+          cNvPicPr: {},
+          cNvPr: { name: "Picture 2" },
+          picLocks: { noChangeAspect: "1" }
+        },
         rId: "rId2",
         xfrmOffX: 0,
         xfrmOffY: 0,

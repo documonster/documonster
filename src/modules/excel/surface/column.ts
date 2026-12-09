@@ -14,7 +14,7 @@
  */
 import type { LayCellWrite } from "@excel/core/cell";
 import { cellType, checkCellValue, checkSharedFormulaWrites } from "@excel/core/cell";
-import type { ColumnDefn, ColumnHeaderValue } from "@excel/core/column";
+import type { ColumnData, ColumnDefn, ColumnHeaderValue } from "@excel/core/column";
 import {
   columnAddPageBreak,
   columnDefn,
@@ -52,6 +52,7 @@ import {
   columnValuesAt,
   checkWorksheet,
   checkWorksheetAttached,
+  coverFormattedRows,
   findColumn,
   findColumnNumber,
   getColumn,
@@ -177,6 +178,18 @@ function readColumns(ws: WorksheetData | StreamWorksheet): asserts ws is Workshe
  * written — it only says which property of a row object `addRow` reads into the column — so a `keyOnly` edit stays
  * open until the sheet is committed.
  */
+/**
+ * Column `col` for a change to its format, with a cell made wherever it meets a formatted row, which Excel makes too —
+ * see `coverFormattedRows`. A streaming writer holds no such row cells to make.
+ */
+function formatColumn(ws: WorksheetData | StreamWorksheet, col: string | number): ColumnData {
+  const column = getColumn(ws as WorksheetData, col);
+  if (!asStreamWorksheet(ws)) {
+    coverFormattedRows(column);
+  }
+  return column;
+}
+
 function editColumns(
   ws: WorksheetData | StreamWorksheet,
   operation: string,
@@ -626,7 +639,7 @@ export function setStyle(
 ): void {
   editColumns(ws, "set a column style");
   checkStyle("Column.setStyle", style);
-  columnSetStyle(getColumn(ws, col), style);
+  columnSetStyle(formatColumn(ws, col), style);
 }
 
 /**
@@ -678,7 +691,7 @@ export function setNumFmt(
 ): void {
   editColumns(ws, "set a column number format");
   checkStyleFacet("Column.setNumFmt", "numFmt", value, "value");
-  columnSetNumFmt(getColumn(ws, col), value);
+  columnSetNumFmt(formatColumn(ws, col), value);
 }
 
 /** Set the font of the column and of the cells it applies to; `undefined` clears it. See {@link setNumFmt}. */
@@ -689,7 +702,7 @@ export function setFont(
 ): void {
   editColumns(ws, "set a column font");
   checkStyleFacet("Column.setFont", "font", value, "value");
-  columnSetFont(getColumn(ws, col), value);
+  columnSetFont(formatColumn(ws, col), value);
 }
 /** Set the alignment of the column and of the cells it applies to; `undefined` clears it. See {@link setNumFmt}. */
 export function setAlignment(
@@ -699,7 +712,7 @@ export function setAlignment(
 ): void {
   editColumns(ws, "set a column alignment");
   checkStyleFacet("Column.setAlignment", "alignment", value, "value");
-  columnSetAlignment(getColumn(ws, col), value);
+  columnSetAlignment(formatColumn(ws, col), value);
 }
 /** Set the borders of the column and of the cells it applies to; `undefined` clears it. See {@link setNumFmt}. */
 export function setBorder(
@@ -709,7 +722,7 @@ export function setBorder(
 ): void {
   editColumns(ws, "set a column border");
   checkStyleFacet("Column.setBorder", "border", value, "value");
-  columnSetBorder(getColumn(ws, col), value);
+  columnSetBorder(formatColumn(ws, col), value);
 }
 /** Set the fill of the column and of the cells it applies to; `undefined` clears it. See {@link setNumFmt}. */
 export function setFill(
@@ -719,7 +732,7 @@ export function setFill(
 ): void {
   editColumns(ws, "set a column fill");
   checkStyleFacet("Column.setFill", "fill", value, "value");
-  columnSetFill(getColumn(ws, col), value);
+  columnSetFill(formatColumn(ws, col), value);
 }
 /** Set the protection of the column and of the cells it applies to; `undefined` clears it. See {@link setNumFmt}. */
 export function setProtection(
@@ -729,7 +742,7 @@ export function setProtection(
 ): void {
   editColumns(ws, "set a column protection");
   checkStyleFacet("Column.setProtection", "protection", value, "value");
-  columnSetProtection(getColumn(ws, col), value);
+  columnSetProtection(formatColumn(ws, col), value);
 }
 
 /** A copy of one facet of column `col`'s own style. Creates nothing and shares nothing. */

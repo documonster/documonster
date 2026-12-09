@@ -64,7 +64,7 @@ const ROUTES: Readonly<Record<string, readonly DocFormat[]>> = {
   // Same routes as XLSX, because the two are the same model in different containers — plus the
   // conversion between them, which is the one a caller reaches for when a workbook is too slow to open.
   xlsb: ["csv", "pdf", "xlsx", "xls"],
-  // Excel 97–2003: the same model again, read from BIFF8, HTML or SpreadsheetML and written as BIFF8.
+  // Excel 97–2003: the same model again, read from BIFF8, BIFF5, HTML or SpreadsheetML and written as BIFF8.
   xls: ["csv", "pdf", "xlsx", "xlsb"],
   csv: ["xlsx", "xlsb", "xls"]
 };

@@ -5,18 +5,24 @@
  *
  * Everything the model cannot hold is named in `lost` rather than skipped: an embedded chart (a nested `BOF`), a
  * drawing object other than a note, a picture or a filter's drop-down, an autofilter's column criteria, a data table.
+ *
+ * A BIFF5 sheet (Excel 5.0/95) is read by the same loop. It has no merges, links, validations, conditional formats or
+ * drawing layer — Excel 97 added them — and spells a handful of records its own way, each noted where it is read: its
+ * strings, rich text runs, notes, page breaks, drawing objects, and the `ExternSheet` table its formulas refer through.
  */
 
 import { StyledBlankRuns, type StyledBlankRange } from "@excel/core/styled-blanks";
 import { ExcelLimitExceededError, XlsParseError } from "@excel/errors";
 import type { Color, DataValidationRule } from "@excel/types";
 import { encodeCell, encodeRange } from "@excel/utils/address";
-import { FILE_MONIKER, HyperlinkFlag, URL_MONIKER } from "@excel/xls/biff/hyperlink";
-import type { NoteAnchor } from "@excel/xls/biff/note-geometry";
+import type { NoteAnchor } from "@excel/utils/note-geometry";
+import { readSheetCalcSetting, type XlsSheetCalc } from "@excel/xls/biff/book-settings";
+import type { CodePageText } from "@excel/xls/biff/code-page";
 import {
   BiffCursor,
   type BiffRecord,
   type BiffString,
+  type BiffStrings,
   readXlUnicodeString,
   readXlUnicodeStringNoCch
 } from "@excel/xls/biff/reader";
@@ -29,14 +35,34 @@ import {
   type XlsFormulaContext
 } from "@excel/xls/formula/ptg-decode";
 import {
+  biff5References,
+  readBiff5ExternSheet,
+  type Biff5ExternTable
+} from "@excel/xls/read/biff5-extern-sheets";
+import { type Biff5PictureImage, readBiff5Picture } from "@excel/xls/read/biff5-picture";
+import {
   XlsConditionalFormatReader,
   type XlsReadConditionalFormat
 } from "@excel/xls/read/conditional-formatting";
+import { dibToPng } from "@excel/xls/read/dib";
 import {
+  headerFooterPictureBody,
+  headerFooterPictureKind,
   readDrawingObjectAnchors,
   readDrawingPictures,
+  readHeaderFooterPictures,
+  type XlsHeaderPicture,
   type XlsReadPicture
 } from "@excel/xls/read/drawing";
+import {
+  cachedSheet,
+  externalBook,
+  externalSheet,
+  readCrn,
+  type XlsExternalBook,
+  type XlsExternalBooks
+} from "@excel/xls/read/external-books";
+import { readHyperlinkObject } from "@excel/xls/read/hyperlink-object";
 import { paletteColor } from "@excel/xls/read/styles";
 import { decodeRk } from "@excel/xlsb/binary";
 import {
@@ -45,7 +71,7 @@ import {
   validationTypeOf
 } from "@excel/xlsb/data-validation";
 import { errorTextOf } from "@excel/xlsb/error-values";
-import { concatUint8Arrays, uint8ArrayEquals } from "@utils/binary";
+import { concatUint8Arrays } from "@utils/binary";
 
 /** One cell as the sheet's records give it. Rows and columns are zero-based. */
 export interface XlsReadCell {
@@ -110,8 +136,10 @@ export interface XlsReadNote {
   readonly runs: readonly (readonly [number, number])[];
   /** The cells the note's box spans, from its shape in the sheet's drawing. */
   anchor?: NoteAnchor;
-  /** The `Obj` id the note's shape has, to find its anchor once the drawing is read. */
-  readonly objectId: number;
+  /** The box's size in points, where the file has no shape to measure: a BIFF5 note has none. */
+  size?: { readonly width: number; readonly height: number };
+  /** The `Obj` id the note's shape has, to find its anchor once the drawing is read. A BIFF5 note has no shape. */
+  readonly objectId?: number;
 }
 
 export interface XlsReadView {
@@ -121,6 +149,8 @@ export interface XlsReadView {
   readonly showGridLines?: false;
   readonly showRowColHeaders?: false;
   readonly showZeros?: false;
+  readonly showFormulas?: true;
+  readonly showOutlineSymbols?: false;
   readonly rightToLeft?: true;
   readonly tabSelected?: true;
   readonly zoomScale?: number;
@@ -130,6 +160,10 @@ export interface XlsReadView {
 
 /** What one worksheet substream holds. */
 export interface XlsReadSheet {
+  /** The calculation records, which state the workbook's settings: the first sheet's are read as the workbook's. */
+  readonly calc: XlsSheetCalc;
+  /** `CodeName`: the sheet's name in VBA. */
+  codeName?: string;
   readonly cells: XlsReadCell[];
   readonly columns: XlsReadColumn[];
   readonly rows: XlsReadRow[];
@@ -140,8 +174,25 @@ export interface XlsReadSheet {
   conditionalFormats: readonly XlsReadConditionalFormat[];
   /** Picture shapes of the sheet's drawing, their BLIPs still indexes into the workbook's store. */
   pictures: readonly XlsReadPicture[];
+  /** The header's and footer's pictures, their BLIPs indexes into the workbook's header/footer store. */
+  headerPictures: readonly XlsHeaderPicture[];
+  /** The sheet's background picture (`BkHim`), as a PNG. */
+  background?: Uint8Array;
+  /** BIFF5's pictures, each read from its `ImData`. */
+  readonly biff5Pictures: {
+    image: Biff5PictureImage;
+    /** Its `Obj` anchor, which is read against the sheet's pixels. */
+    anchor: NoteAnchor;
+    editAs?: XlsReadPicture["editAs"];
+  }[];
   /** The sheet has an autofilter (`AutoFilterInfo`); its range is the sheet's `_FilterDatabase` name. */
   autoFilter?: true;
+  /**
+   * The cells of the filter's drop-down arrows, as a range on their row — what Excel reads as the filter's range when
+   * the workbook has no `_FilterDatabase` name for it (Excel shows such a filter over `A1:B1` for arrows on A1 and
+   * B1). Absent when there are no arrows or they are not on one row.
+   */
+  filterArrowRange?: string;
   view?: XlsReadView;
   tabColor?: Partial<Color>;
   defaultColWidth?: number;
@@ -225,6 +276,18 @@ export interface XlsSheetReadOptions {
    * with the sheet as read so far, which holds every `ColInfo` and `Row` record before it.
    */
   readonly onCell?: (cell: XlsReadCell, sheet: XlsReadSheet) => void;
+  /** How the workbook spells its strings. */
+  readonly strings: BiffStrings;
+  /** What reading a BIFF5 sheet needs beyond a BIFF8 one. */
+  readonly biff5?: XlsBiff5SheetOptions;
+}
+
+/** What reading a BIFF5 sheet needs beyond a BIFF8 one. */
+export interface XlsBiff5SheetOptions {
+  /** The workbook's code page. */
+  readonly text: CodePageText;
+  /** The workbook's external books, which the sheet's references are numbered among (and added to). */
+  readonly externalBooks: XlsExternalBooks;
 }
 
 /** Record ids that hold something the model has no place for, with how a loss is named. */
@@ -244,12 +307,7 @@ const IGNORED: ReadonlySet<number> = new Set<number>([
   BiffId.Dimensions,
   BiffId.Index,
   BiffId.DbCell,
-  BiffId.CalcCount,
-  BiffId.CalcMode,
   BiffId.Precision,
-  BiffId.RefMode,
-  BiffId.Delta,
-  BiffId.Iteration,
   BiffId.Uncalced,
   BiffId.Guts,
   BiffId.GridSet,
@@ -259,8 +317,13 @@ const IGNORED: ReadonlySet<number> = new Set<number>([
   BiffId.Continue,
   BiffId.SheetExt,
   BiffId.PLV,
-  BiffId.CalcSaveRecalc,
   BiffId.DVal,
+  BiffId.ExternCount,
+  // BIFF5 repeats in a sheet's substream the window and country the globals hold, and gives it column widths of its
+  // own (`GCW`) that only Excel's own layout uses.
+  BiffId.Window1,
+  BiffId.Country,
+  BiffId.Gcw,
   0x0000
 ]);
 
@@ -277,6 +340,7 @@ export function readWorksheet(
   options: XlsSheetReadOptions
 ): XlsReadSheet {
   const sheet: XlsReadSheet = {
+    calc: {},
     cells: [],
     columns: [],
     rows: [],
@@ -287,6 +351,8 @@ export function readWorksheet(
     validations: [],
     conditionalFormats: [],
     pictures: [],
+    headerPictures: [],
+    biff5Pictures: [],
     rowBreaks: [],
     columnBreaks: [],
     styledBlanks: [],
@@ -309,6 +375,7 @@ export function readWorksheet(
   /** Each pane's active cell, from its `Selection`. */
   const selections = new Map<number, string>();
   let lostObjects = 0;
+  let activeXControls = 0;
   let lostCharts = 0;
   let protect = false;
   let objectProtect = false;
@@ -331,7 +398,41 @@ export function readWorksheet(
   let filterCriteria = 0;
   let standardWidth: number | undefined;
   const drawing: Uint8Array[] = [];
+  const headerFooterDrawing: Uint8Array[] = [];
+  /** What the last `HFPicture` held, which one continuing it may leave unsaid. */
+  let previousHeaderFooterPicture: "drawing" | "group" | undefined;
   let pictureObjects = 0;
+  const { strings, biff5 } = options;
+  /** BIFF5: the sheet's own `ExternSheet` records, which its formulas refer through. */
+  const externTable: Biff5ExternTable = [];
+  /** BIFF5: the external sheet whose `ExternSheet` came last, whose cells `CRN` records fill in. */
+  let cacheTarget: { book: XlsExternalBook; sheet: string } | undefined;
+  let formulaContext = context;
+  let referencesChanged = false;
+  /** The context the sheet's formulas are decoded in: for BIFF5, with the sheet's own references. */
+  const contextNow = (): XlsFormulaContext => {
+    if (referencesChanged && biff5 !== undefined) {
+      formulaContext = {
+        ...context,
+        ...biff5References(externTable, context.sheetNames, context.sheetIndex, biff5.externalBooks)
+      };
+      referencesChanged = false;
+    }
+    return formulaContext;
+  };
+  /** The cells of an autofilter's drop-down arrows: BIFF5's from its `Obj`, BIFF8's from the drawing. */
+  const filterArrows: { row: number; col: number }[] = [];
+  /** BIFF8: the position among the `Obj` records of each filter arrow, whose cell the drawing gives. */
+  const filterArrowObjects: number[] = [];
+  let lastDropDown: "filter" | "validation" | undefined;
+  /** {@link dropDownKind}, remembering which it was. */
+  const generatedDropDown = (cursor: BiffCursor) => (lastDropDown = dropDownKind(cursor));
+  /** BIFF5: the cells of the picture whose `ImData` comes next. */
+  let pendingBiff5Picture: { anchor: NoteAnchor; editAs?: XlsReadPicture["editAs"] } | undefined;
+  /** BIFF5: why each picture that could not be decoded was not. */
+  const biff5PictureLosses: string[] = [];
+  /** BIFF5 notes, their text still bytes: a long one goes on in further `Note` records. */
+  const biff5Notes: { row: number; col: number; parts: Uint8Array[] }[] = [];
 
   const address = (row: number, col: number): string => encodeCell({ r: row, c: col });
   const countCell = (row: number): void => {
@@ -463,19 +564,15 @@ export function readWorksheet(
         const row = cursor.u16();
         const col = cursor.u16();
         const xf = cursor.u16();
-        push({ row, col, xf, value: readXlUnicodeString(cursor, 2) });
+        push({ row, col, xf, value: strings.counted(cursor, 2) });
         continue;
       }
       case BiffId.RString: {
         const row = cursor.u16();
         const col = cursor.u16();
         const xf = cursor.u16();
-        const text = readXlUnicodeString(cursor, 2);
-        const count = cursor.remaining() >= 2 ? cursor.u16() : 0;
-        const runs: [number, number][] = [];
-        for (let index = 0; index < count; index++) {
-          runs.push([cursor.u16(), cursor.u16()]);
-        }
+        const { text, runs } =
+          biff5 === undefined ? readRichString8(cursor) : readRichString5(cursor, biff5.text);
         push({ row, col, xf, value: text, ...(runs.length === 0 ? {} : { runs }) });
         continue;
       }
@@ -497,13 +594,13 @@ export function readWorksheet(
         continue;
       }
       case BiffId.Formula: {
-        lastFormula = readFormulaCell(cursor, at, context, options, sheet, sheetName, address);
+        lastFormula = readFormulaCell(cursor, at, contextNow(), options, sheet, sheetName, address);
         push(lastFormula);
         continue;
       }
       case BiffId.String: {
         if (lastFormula !== undefined) {
-          lastFormula.value = readXlUnicodeString(cursor, 2);
+          lastFormula.value = strings.counted(cursor, 2);
         }
         lastFormula = undefined;
         continue;
@@ -538,7 +635,7 @@ export function readWorksheet(
             rgce,
             extra,
             {
-              ...context,
+              ...contextNow(),
               origin: { row: master.row, col: master.col },
               role: record.id === BiffId.ShrFmla ? "cell" : "array"
             },
@@ -607,6 +704,35 @@ export function readWorksheet(
       case BiffId.MsoDrawing:
         drawing.push(...record.fragments);
         continue;
+      case BiffId.HFPicture: {
+        const kind = headerFooterPictureKind(record.fragments, previousHeaderFooterPicture);
+        previousHeaderFooterPicture = kind;
+        if (kind === "drawing") {
+          headerFooterDrawing.push(headerFooterPictureBody(record.fragments));
+          continue;
+        }
+        break;
+      }
+      case BiffId.BkHim: {
+        // `BkHim` ([MS-XLS] 2.4.19): `cf`, two reserved bytes, `lcb`, then the picture — for `cf` 9 a device-independent
+        // bitmap, which is how Excel stores every background whatever it was given. The other form (`cf` 0x0E,
+        // "native") is not one Excel writes.
+        const format = cursor.u16();
+        cursor.skip(2);
+        const length = cursor.u32();
+        const png =
+          format === 0x0009
+            ? dibToPng(cursor.bytes(Math.min(length, cursor.remaining())))
+            : undefined;
+        if (png === undefined) {
+          sheet.lost.push(
+            `${sheetName}: background picture in a form this reader does not decode (cf ${format})`
+          );
+        } else {
+          sheet.background = png;
+        }
+        continue;
+      }
       case HEADER_FOOTER: {
         cursor.skip(12 + 16);
         const flags = cursor.u16();
@@ -627,6 +753,23 @@ export function readWorksheet(
         };
         continue;
       }
+      case BiffId.CalcMode:
+      case BiffId.CalcCount:
+      case BiffId.RefMode:
+      case BiffId.Iteration:
+      case BiffId.Delta:
+      case BiffId.CalcSaveRecalc:
+        readSheetCalcSetting(record.id, cursor, sheet.calc);
+        continue;
+      case BiffId.CodeName:
+        // BIFF8's, and its string BIFF8's spelling.
+        if (biff5 === undefined) {
+          const codeName = readXlUnicodeString(cursor);
+          if (codeName !== "") {
+            sheet.codeName = codeName;
+          }
+        }
+        continue;
       case STANDARD_WIDTH:
         standardWidth = cursor.u16() / 256;
         sheet.standardWidth = standardWidth;
@@ -747,7 +890,7 @@ export function readWorksheet(
         if (cursor.remaining() === 0) {
           continue;
         }
-        const text = readXlUnicodeString(cursor, 2);
+        const text = strings.counted(cursor, biff5 === undefined ? 2 : 1);
         if (record.id === BiffId.Header) {
           sheet.header = text;
         } else {
@@ -822,8 +965,15 @@ export function readWorksheet(
         const count = cursor.u16();
         for (let index = 0; index < count; index++) {
           const id = cursor.u16();
-          const min = cursor.u16();
-          const max = cursor.u16();
+          // A BIFF5 break spans the whole row or column, which is how Excel 16 reads one: `max` 65,535 for a row
+          // break and 1,048,575 for a column break, as its XLSX of such a sheet writes them.
+          const min = biff5 === undefined ? cursor.u16() : 0;
+          const max =
+            biff5 !== undefined
+              ? record.id === BiffId.HorizontalPageBreaks
+                ? 65535
+                : 1048575
+              : cursor.u16();
           // `min` is left out at its default, 0, as the XLSX reader leaves it out of a break Excel wrote.
           (record.id === BiffId.HorizontalPageBreaks ? sheet.rowBreaks : sheet.columnBreaks).push({
             id,
@@ -835,6 +985,29 @@ export function readWorksheet(
         continue;
       }
       case BiffId.Obj: {
+        if (biff5 !== undefined) {
+          const { type, flags, nameLength, anchor } = readBiff5ObjectHeader(cursor);
+          pendingBiff5Picture = undefined;
+          if (type === 0x08) {
+            pictureObjects++;
+            // Its image is the `ImData` record after it.
+            pendingBiff5Picture = {
+              anchor,
+              // Flag 0x04 moves the picture with its cells and 0x02 sizes it with them, as Excel 16 reads the files
+              // it writes: both for a two-cell anchor, the first alone for `oneCell`, neither for `absolute`.
+              ...((flags & 0x04) === 0
+                ? { editAs: "absolute" as const }
+                : (flags & 0x02) === 0
+                  ? { editAs: "oneCell" as const }
+                  : {})
+            };
+          } else if (type === 0x14 && isBiff5FilterArrow(cursor, nameLength)) {
+            filterArrows.push({ row: anchor.row1, col: anchor.col1 });
+          } else {
+            lostObjects++;
+          }
+          continue;
+        }
         // `FtCmo` comes first: `ft`, `cb`, then the object type and id.
         cursor.u16();
         cursor.u16();
@@ -845,10 +1018,20 @@ export function readWorksheet(
           pendingNoteObject = id;
         } else if (type === 0x08) {
           pendingNoteObject = undefined;
-          pictureObjects++;
-        } else if (type === 0x14 && isGeneratedDropDown(cursor)) {
+          // An ActiveX control is a picture object too, its `FtPioGrbit` marked `fCtl`; its data is in the `Ctls`
+          // stream, and the drawing has no picture for it.
+          if (isActiveXControl(cursor)) {
+            activeXControls++;
+          } else {
+            pictureObjects++;
+          }
+        } else if (type === 0x14 && generatedDropDown(cursor) !== undefined) {
           // The arrow Excel draws for an autofilter column or a list validation: part of that feature, not an object.
+          // A filter's arrows are found in the drawing once it is read, to give the filter a range if it has none.
           pendingNoteObject = undefined;
+          if (lastDropDown === "filter") {
+            filterArrowObjects.push(objectIds.length - 1);
+          }
         } else {
           pendingNoteObject = undefined;
           lostObjects++;
@@ -888,6 +1071,20 @@ export function readWorksheet(
         continue;
       }
       case BiffId.Note: {
+        if (biff5 !== undefined) {
+          // BIFF5's note is the cell, the text's length and as much of it as fits; the rest follows in `Note` records
+          // whose row is 0xFFFF, each with its part's length. It has no author and no box.
+          const row = cursor.u16();
+          const col = cursor.u16();
+          const length = cursor.u16();
+          const part = cursor.bytes(Math.min(length, cursor.remaining()));
+          if (row !== 0xffff) {
+            biff5Notes.push({ row, col, parts: [part] });
+          } else {
+            biff5Notes.at(-1)?.parts.push(part);
+          }
+          continue;
+        }
         const row = cursor.u16();
         const col = cursor.u16();
         cursor.u16();
@@ -948,8 +1145,60 @@ export function readWorksheet(
         continue;
       case BiffId.FilterMode:
         continue;
+      case BiffId.ImData: {
+        if (biff5 === undefined || pendingBiff5Picture === undefined) {
+          break;
+        }
+        const picture = readBiff5Picture(cursor.bytes(cursor.remaining()));
+        if ("data" in picture) {
+          sheet.biff5Pictures.push({ image: picture, ...pendingBiff5Picture });
+        } else {
+          biff5PictureLosses.push(picture.reason);
+        }
+        pendingBiff5Picture = undefined;
+        continue;
+      }
+      case BiffId.ExternSheet:
+        if (biff5 === undefined) {
+          break;
+        }
+        {
+          const sheet = readBiff5ExternSheet(cursor, biff5.text);
+          externTable.push({ sheet, names: [] });
+          // The `XCT` after an external sheet's record caches its cells.
+          cacheTarget = undefined;
+          if (sheet.kind === "external" && sheet.sheet !== undefined) {
+            const book = externalBook(biff5.externalBooks, sheet.book, sheet.book);
+            externalSheet(book, sheet.sheet);
+            cacheTarget = { book, sheet: sheet.sheet };
+          }
+        }
+        referencesChanged = true;
+        continue;
+      case BiffId.XCT:
+        if (biff5 === undefined) {
+          break;
+        }
+        continue;
+      case BiffId.CRN:
+        if (biff5 === undefined || cacheTarget === undefined) {
+          break;
+        }
+        readCrn(cursor, strings, cachedSheet(cacheTarget.book, cacheTarget.sheet));
+        continue;
+      case BiffId.ExternName: {
+        const entry = externTable.at(-1);
+        if (biff5 === undefined || entry === undefined) {
+          break;
+        }
+        cursor.u16();
+        cursor.skip(4);
+        entry.names.push(strings.counted(cursor, 1));
+        referencesChanged = true;
+        continue;
+      }
       case BiffId.DV: {
-        const validation = readValidation(cursor, context, options.date1904, at);
+        const validation = readValidation(cursor, contextNow(), options.date1904, at);
         if (validation === undefined) {
           sheet.lost.push(
             `${sheetName}: a data validation whose formula this reader cannot decode`
@@ -976,6 +1225,16 @@ export function readWorksheet(
   function finish(): XlsReadSheet {
     if (pending.length > 0) {
       flush();
+    }
+    for (const note of biff5Notes) {
+      sheet.notes.push({
+        row: note.row,
+        col: note.col,
+        author: "",
+        text: biff5!.text.decode(concatUint8Arrays(note.parts)),
+        runs: [],
+        size: BIFF5_NOTE_SIZE
+      });
     }
     if (blankRuns !== undefined) {
       sheet.styledBlanks = blankRuns.ranges();
@@ -1004,6 +1263,12 @@ export function readWorksheet(
     }
     if ((windowFlags & 0x10) === 0 && windowFlags !== 0) {
       view.showZeros = false;
+    }
+    if ((windowFlags & 0x01) !== 0) {
+      view.showFormulas = true;
+    }
+    if ((windowFlags & 0x80) === 0 && windowFlags !== 0) {
+      view.showOutlineSymbols = false;
     }
     if ((windowFlags & 0x40) !== 0) {
       view.rightToLeft = true;
@@ -1061,21 +1326,53 @@ export function readWorksheet(
       );
       sheet.columns.splice(0, sheet.columns.length, ...kept);
     }
+    if (headerFooterDrawing.length > 0) {
+      sheet.headerPictures = readHeaderFooterPictures(concatUint8Arrays(headerFooterDrawing));
+    }
     if (drawing.length > 0) {
       const joined = concatUint8Arrays(drawing);
       sheet.pictures = readDrawingPictures(joined);
       const anchors = readDrawingObjectAnchors(joined);
       for (const note of sheet.notes) {
-        const index = objectIds.indexOf(note.objectId);
+        const index = note.objectId === undefined ? -1 : objectIds.indexOf(note.objectId);
         const anchor = index < 0 ? undefined : anchors[index];
         if (anchor !== undefined) {
           note.anchor = anchor;
         }
       }
+      for (const index of filterArrowObjects) {
+        const anchor = anchors[index];
+        if (anchor !== undefined) {
+          filterArrows.push({ row: anchor.row1, col: anchor.col1 });
+        }
+      }
     }
-    if (pictureObjects > sheet.pictures.length) {
+    if (
+      filterArrows.length > 0 &&
+      filterArrows.every(arrow => arrow.row === filterArrows[0]!.row)
+    ) {
+      const columns = filterArrows.map(arrow => arrow.col);
+      sheet.filterArrowRange = encodeRange(
+        { r: filterArrows[0]!.row, c: Math.min(...columns) },
+        { r: filterArrows[0]!.row, c: Math.max(...columns) }
+      );
+    }
+    if (biff5 !== undefined) {
+      for (const reason of biff5PictureLosses) {
+        sheet.lost.push(`${sheetName}: ${reason}, which the model's images cannot hold`);
+      }
+      const unread = pictureObjects - sheet.biff5Pictures.length - biff5PictureLosses.length;
+      if (unread > 0) {
+        sheet.lost.push(`${sheetName}: ${unread} picture(s) with no image data`);
+      }
+    } else if (pictureObjects > sheet.pictures.length) {
       sheet.lost.push(
         `${sheetName}: ${pictureObjects - sheet.pictures.length} picture(s) whose drawing could not be read`
+      );
+    }
+    if (activeXControls > 0) {
+      sheet.lost.push(
+        `${sheetName}: ${activeXControls} ActiveX control(s), which the model does not hold`
       );
     }
     sheet.conditionalFormats = conditionalFormats.finish();
@@ -1104,6 +1401,41 @@ export function readWorksheet(
   }
 }
 
+/** An `RString` ([MS-XLS] 2.4.218): an `XLUnicodeString`, then 16-bit runs of 16-bit positions and fonts. */
+function readRichString8(cursor: BiffCursor): {
+  text: string;
+  runs: [number, number][];
+} {
+  const text = readXlUnicodeString(cursor, 2);
+  const count = cursor.remaining() >= 2 ? cursor.u16() : 0;
+  const runs: [number, number][] = [];
+  for (let index = 0; index < count; index++) {
+    runs.push([cursor.u16(), cursor.u16()]);
+  }
+  return { text, runs };
+}
+
+/**
+ * BIFF5's `RString`: a byte string, then an 8-bit count of runs of an 8-bit position and an 8-bit font. A position is
+ * a byte offset into the string, which is turned into a character one: Excel 16 writes `日本` then a bold `語abc` in
+ * code page 932 as runs at 4 and 9 (`excel-dbcs-biff5.xls`).
+ */
+function readRichString5(
+  cursor: BiffCursor,
+  text: CodePageText
+): { text: string; runs: [number, number][] } {
+  const bytes = cursor.bytes(cursor.u16());
+  const decoded = text.decode(bytes);
+  const count = cursor.remaining() >= 1 ? cursor.u8() : 0;
+  const runs: [number, number][] = [];
+  for (let index = 0; index < count && cursor.remaining() >= 2; index++) {
+    const position = cursor.u8();
+    const font = cursor.u8();
+    runs.push([text.decode(bytes.subarray(0, position)).length, font]);
+  }
+  return { text: decoded, runs };
+}
+
 /** The limit error the XLSX and XLSB readers throw for the same option. */
 function limitError(kind: "row" | "column", allowed: number): ExcelLimitExceededError {
   return new ExcelLimitExceededError(kind, allowed, {
@@ -1112,10 +1444,10 @@ function limitError(kind: "row" | "column", allowed: number): ExcelLimitExceeded
 }
 
 /**
- * Whether a combo box's `FtLbsData` ([MS-XLS] 2.5.146) names it an autofilter or validation drop-down (`lct` 3 or 6).
- * The cursor stands after `FtCmo`'s object id.
+ * Whether a combo box's `FtLbsData` ([MS-XLS] 2.5.146) names it an autofilter or validation drop-down (`lct` 3 or 6),
+ * and which. The cursor stands after `FtCmo`'s object id.
  */
-function isGeneratedDropDown(cursor: BiffCursor): boolean {
+function dropDownKind(cursor: BiffCursor): "filter" | "validation" | undefined {
   cursor.skip(cursor.remaining() >= 14 ? 14 : cursor.remaining());
   while (cursor.remaining() >= 4) {
     const ft = cursor.u16();
@@ -1124,18 +1456,105 @@ function isGeneratedDropDown(cursor: BiffCursor): boolean {
       const formulaSize = cursor.u16();
       cursor.skip(formulaSize);
       if (cursor.remaining() < 6) {
-        return false;
+        return undefined;
       }
       cursor.skip(4);
       const lct = cursor.u16() >>> 8;
-      return lct === 3 || lct === 6;
+      return lct === 3 ? "filter" : lct === 6 ? "validation" : undefined;
     }
     if (ft === 0x00 || size > cursor.remaining()) {
-      return false;
+      return undefined;
     }
     cursor.skip(size);
   }
+  return undefined;
+}
+
+/**
+ * A BIFF5 `Obj` record's 34-byte header, leaving the cursor after it: a count, the type, the id, flags, the anchor
+ * (sixteen bytes: column, offset, row, offset, then the bottom-right the same way), a macro size, an unused word, the
+ * name's length and another unused word. [MS-XLS] documents only
+ * BIFF8's record; this is LibreOffice's (`XclImpDrawObjBase::ReadObj5`).
+ */
+/**
+ * Whether the picture `Obj` the cursor is in, just past its `FtCmo` id, is an ActiveX control: its `FtPioGrbit`
+ * ([MS-XLS] 2.5.157) has `fCtl` (0x0010) set.
+ */
+function isActiveXControl(cursor: BiffCursor): boolean {
+  // The rest of `FtCmo`: its flags and twelve unused bytes. Then the subrecords, each `ft`, `cb` and the data.
+  if (cursor.remaining() < 14) {
+    return false;
+  }
+  cursor.skip(14);
+  while (cursor.remaining() >= 4) {
+    const ft = cursor.u16();
+    const cb = cursor.u16();
+    if (ft === 0x0008 && cb >= 2 && cursor.remaining() >= 2) {
+      return (cursor.u16() & 0x0010) !== 0;
+    }
+    if (ft === 0x0000 || cb > cursor.remaining()) {
+      return false;
+    }
+    cursor.skip(cb);
+  }
   return false;
+}
+
+/**
+ * The box Excel 16 gives a BIFF5 note, which has no shape of its own: 104 by 69 of Excel's pixels, on every note of the
+ * BIFF5 fixtures whatever its text or cell (Excel for Mac, whose pixels are points, states it as `104pt` × `69pt`). In
+ * the model's points at 96 dpi, so that the anchor written for it is those 104 × 69 pixels again.
+ */
+const BIFF5_NOTE_SIZE = { width: 78, height: 51.75 } as const;
+
+function readBiff5ObjectHeader(cursor: BiffCursor): {
+  type: number;
+  flags: number;
+  nameLength: number;
+  /** The cells the object spans, its offsets in 1/1024 of a column and 1/256 of a row, as BIFF8's client anchor. */
+  anchor: NoteAnchor;
+} {
+  cursor.u32();
+  const type = cursor.u16();
+  cursor.u16();
+  const flags = cursor.u16();
+  const [col1, dx1, row1, dy1, col2, dx2, row2, dy2] = Array.from({ length: 8 }, () =>
+    cursor.u16()
+  );
+  cursor.skip(2 + 2);
+  const nameLength = cursor.u16();
+  cursor.skip(2);
+  return { type, flags, nameLength, anchor: { col1, dx1, row1, dy1, col2, dx2, row2, dy2 } };
+}
+
+/**
+ * Whether a BIFF5 drop-down — the cursor after its {@link readBiff5ObjectHeader} — is the arrow Excel draws for an
+ * autofilter column: a drop-down of the "simple" style (`2` in the low bits of its style flags), a button with no text
+ * area, as LibreOffice tells one (`XclImpDropDownObj::ReadFullLbsData`). The style follows the frame (10 bytes), the
+ * scroll data (20), 46 bytes of placement and font, the name (a counted byte string, padded to an even offset), and
+ * the macro, the linked cell and the source range, each a length and the bytes; then four words of list data.
+ */
+function isBiff5FilterArrow(cursor: BiffCursor, nameLength: number): boolean {
+  try {
+    cursor.skip(10 + 20 + 46);
+    if (nameLength > 0) {
+      cursor.skip(cursor.u8());
+      if ((cursor.offset() & 1) !== 0) {
+        cursor.skip(1);
+      }
+    }
+    const counted = () => cursor.skip(cursor.u16());
+    counted(); // macro
+    counted(); // linked cell
+    counted(); // source range
+    cursor.skip(8); // entries, selection, list flags, edit object
+    return (cursor.u16() & 0x03) === 2;
+  } catch (error) {
+    if (error instanceof XlsParseError) {
+      return false;
+    }
+    throw error;
+  }
 }
 
 /** Skip a nested substream — an embedded chart — through its `EOF`, nested ones included. */
@@ -1331,78 +1750,9 @@ function readHyperlink(cursor: BiffCursor): XlsReadHyperlink | undefined {
   const firstCol = cursor.u16();
   const lastCol = cursor.u16();
   cursor.skip(16);
-  cursor.u32();
-  const flags = cursor.u32();
-  const hyperlinkString = (): string => {
-    const length = cursor.u32();
-    const text = cursor.chars(length, true);
-    return text.replace(TRAILING_NULS, "");
-  };
-  let display: string | undefined;
-  if ((flags & HyperlinkFlag.HasDisplayName) !== 0) {
-    display = hyperlinkString();
-  }
-  if ((flags & HyperlinkFlag.HasFrameName) !== 0) {
-    hyperlinkString();
-  }
-  let target: string | undefined;
-  if ((flags & HyperlinkFlag.HasMoniker) !== 0) {
-    if ((flags & HyperlinkFlag.MonikerSavedAsStr) !== 0) {
-      target = hyperlinkString();
-    } else {
-      const clsid = cursor.bytes(16);
-      if (uint8ArrayEquals(clsid, URL_MONIKER)) {
-        const size = cursor.u32();
-        const bytes = cursor.bytes(size);
-        let text = "";
-        for (let index = 0; index + 1 < bytes.length; index += 2) {
-          const code = bytes[index] | (bytes[index + 1] << 8);
-          if (code === 0) {
-            break;
-          }
-          text += String.fromCharCode(code);
-        }
-        target = text;
-      } else if (uint8ArrayEquals(clsid, FILE_MONIKER)) {
-        const up = cursor.u16();
-        const ansiLength = cursor.u32();
-        const ansi = cursor.bytes(ansiLength);
-        cursor.skip(24);
-        const unicodeSize = cursor.u32();
-        let path: string;
-        if (unicodeSize > 0) {
-          const byteCount = cursor.u32();
-          cursor.u16();
-          path = cursor.chars(byteCount / 2, true);
-        } else {
-          path = String.fromCharCode(...ansi).replace(TRAILING_NULS, "");
-        }
-        // The moniker keeps only the `..` count; the separator follows the rest of the path, so a Windows
-        // `..\rel\doc.xls` comes back as written rather than as `../rel\doc.xls`.
-        target = `${(path.includes("\\") && !path.includes("/") ? "..\\" : "../").repeat(up)}${path}`;
-      } else {
-        return undefined;
-      }
-    }
-  }
-  let location: string | undefined;
-  if ((flags & HyperlinkFlag.HasLocationStr) !== 0) {
-    location = hyperlinkString();
-  }
-  if (target === "") {
-    target = undefined;
-  }
-  if (location === "") {
-    location = undefined;
-  }
-  if (target === undefined && location === undefined) {
+  const link = readHyperlinkObject(cursor);
+  if (link === undefined) {
     return undefined;
   }
-  const ref = encodeRange({ r: firstRow, c: firstCol }, { r: lastRow, c: lastCol });
-  return {
-    ref,
-    ...(target === undefined ? {} : { target }),
-    ...(location === undefined ? {} : { location }),
-    ...(display === undefined ? {} : { display })
-  };
+  return { ref: encodeRange({ r: firstRow, c: firstCol }, { r: lastRow, c: lastCol }), ...link };
 }

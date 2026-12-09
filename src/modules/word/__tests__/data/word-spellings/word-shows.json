@@ -1,0 +1,350 @@
+{
+  "word": "Microsoft Word for Mac 16.115",
+  "paragraphs": [
+    {
+      "label": "<w:b/>",
+      "field": "bold",
+      "word": "true"
+    },
+    {
+      "label": "<w:b w:val=\"true\"/>",
+      "field": "bold",
+      "word": "true"
+    },
+    {
+      "label": "<w:b w:val=\"1\"/>",
+      "field": "bold",
+      "word": "true"
+    },
+    {
+      "label": "<w:b w:val=\"on\"/>",
+      "field": "bold",
+      "word": "true"
+    },
+    {
+      "label": "<w:b w:val=\"false\"/>",
+      "field": "bold",
+      "word": "false"
+    },
+    {
+      "label": "<w:b w:val=\"0\"/>",
+      "field": "bold",
+      "word": "false"
+    },
+    {
+      "label": "<w:b w:val=\"off\"/>",
+      "field": "bold",
+      "word": "false"
+    },
+    {
+      "label": "<w:i/>",
+      "field": "italic",
+      "word": "true"
+    },
+    {
+      "label": "<w:i w:val=\"true\"/>",
+      "field": "italic",
+      "word": "true"
+    },
+    {
+      "label": "<w:i w:val=\"1\"/>",
+      "field": "italic",
+      "word": "true"
+    },
+    {
+      "label": "<w:i w:val=\"on\"/>",
+      "field": "italic",
+      "word": "true"
+    },
+    {
+      "label": "<w:i w:val=\"false\"/>",
+      "field": "italic",
+      "word": "false"
+    },
+    {
+      "label": "<w:i w:val=\"0\"/>",
+      "field": "italic",
+      "word": "false"
+    },
+    {
+      "label": "<w:i w:val=\"off\"/>",
+      "field": "italic",
+      "word": "false"
+    },
+    {
+      "label": "<w:strike/>",
+      "field": "strike",
+      "word": "true"
+    },
+    {
+      "label": "<w:strike w:val=\"true\"/>",
+      "field": "strike",
+      "word": "true"
+    },
+    {
+      "label": "<w:strike w:val=\"1\"/>",
+      "field": "strike",
+      "word": "true"
+    },
+    {
+      "label": "<w:strike w:val=\"on\"/>",
+      "field": "strike",
+      "word": "true"
+    },
+    {
+      "label": "<w:strike w:val=\"false\"/>",
+      "field": "strike",
+      "word": "false"
+    },
+    {
+      "label": "<w:strike w:val=\"0\"/>",
+      "field": "strike",
+      "word": "false"
+    },
+    {
+      "label": "<w:strike w:val=\"off\"/>",
+      "field": "strike",
+      "word": "false"
+    },
+    {
+      "label": "<w:caps/>",
+      "field": "caps",
+      "word": "true"
+    },
+    {
+      "label": "<w:caps w:val=\"true\"/>",
+      "field": "caps",
+      "word": "true"
+    },
+    {
+      "label": "<w:caps w:val=\"1\"/>",
+      "field": "caps",
+      "word": "true"
+    },
+    {
+      "label": "<w:caps w:val=\"on\"/>",
+      "field": "caps",
+      "word": "true"
+    },
+    {
+      "label": "<w:caps w:val=\"false\"/>",
+      "field": "caps",
+      "word": "false"
+    },
+    {
+      "label": "<w:caps w:val=\"0\"/>",
+      "field": "caps",
+      "word": "false"
+    },
+    {
+      "label": "<w:caps w:val=\"off\"/>",
+      "field": "caps",
+      "word": "false"
+    },
+    {
+      "label": "<w:smallCaps/>",
+      "field": "smallCaps",
+      "word": "true"
+    },
+    {
+      "label": "<w:smallCaps w:val=\"true\"/>",
+      "field": "smallCaps",
+      "word": "true"
+    },
+    {
+      "label": "<w:smallCaps w:val=\"1\"/>",
+      "field": "smallCaps",
+      "word": "true"
+    },
+    {
+      "label": "<w:smallCaps w:val=\"on\"/>",
+      "field": "smallCaps",
+      "word": "true"
+    },
+    {
+      "label": "<w:smallCaps w:val=\"false\"/>",
+      "field": "smallCaps",
+      "word": "false"
+    },
+    {
+      "label": "<w:smallCaps w:val=\"0\"/>",
+      "field": "smallCaps",
+      "word": "false"
+    },
+    {
+      "label": "<w:smallCaps w:val=\"off\"/>",
+      "field": "smallCaps",
+      "word": "false"
+    },
+    {
+      "label": "<w:vanish/>",
+      "field": "vanish",
+      "word": "true"
+    },
+    {
+      "label": "<w:vanish w:val=\"true\"/>",
+      "field": "vanish",
+      "word": "true"
+    },
+    {
+      "label": "<w:vanish w:val=\"1\"/>",
+      "field": "vanish",
+      "word": "true"
+    },
+    {
+      "label": "<w:vanish w:val=\"on\"/>",
+      "field": "vanish",
+      "word": "true"
+    },
+    {
+      "label": "<w:vanish w:val=\"false\"/>",
+      "field": "vanish",
+      "word": "false"
+    },
+    {
+      "label": "<w:vanish w:val=\"0\"/>",
+      "field": "vanish",
+      "word": "false"
+    },
+    {
+      "label": "<w:vanish w:val=\"off\"/>",
+      "field": "vanish",
+      "word": "false"
+    },
+    {
+      "label": "<w:keepNext/>",
+      "field": "keepNext",
+      "word": "true"
+    },
+    {
+      "label": "<w:keepNext w:val=\"true\"/>",
+      "field": "keepNext",
+      "word": "true"
+    },
+    {
+      "label": "<w:keepNext w:val=\"1\"/>",
+      "field": "keepNext",
+      "word": "true"
+    },
+    {
+      "label": "<w:keepNext w:val=\"on\"/>",
+      "field": "keepNext",
+      "word": "true"
+    },
+    {
+      "label": "<w:keepNext w:val=\"false\"/>",
+      "field": "keepNext",
+      "word": "false"
+    },
+    {
+      "label": "<w:keepNext w:val=\"0\"/>",
+      "field": "keepNext",
+      "word": "false"
+    },
+    {
+      "label": "<w:keepNext w:val=\"off\"/>",
+      "field": "keepNext",
+      "word": "false"
+    },
+    {
+      "label": "<w:keepLines/>",
+      "field": "keepLines",
+      "word": "true"
+    },
+    {
+      "label": "<w:keepLines w:val=\"true\"/>",
+      "field": "keepLines",
+      "word": "true"
+    },
+    {
+      "label": "<w:keepLines w:val=\"1\"/>",
+      "field": "keepLines",
+      "word": "true"
+    },
+    {
+      "label": "<w:keepLines w:val=\"on\"/>",
+      "field": "keepLines",
+      "word": "true"
+    },
+    {
+      "label": "<w:keepLines w:val=\"false\"/>",
+      "field": "keepLines",
+      "word": "false"
+    },
+    {
+      "label": "<w:keepLines w:val=\"0\"/>",
+      "field": "keepLines",
+      "word": "false"
+    },
+    {
+      "label": "<w:keepLines w:val=\"off\"/>",
+      "field": "keepLines",
+      "word": "false"
+    },
+    {
+      "label": "<w:widowControl/>",
+      "field": "widowControl",
+      "word": "true"
+    },
+    {
+      "label": "<w:widowControl w:val=\"true\"/>",
+      "field": "widowControl",
+      "word": "true"
+    },
+    {
+      "label": "<w:widowControl w:val=\"1\"/>",
+      "field": "widowControl",
+      "word": "true"
+    },
+    {
+      "label": "<w:widowControl w:val=\"on\"/>",
+      "field": "widowControl",
+      "word": "true"
+    },
+    {
+      "label": "<w:widowControl w:val=\"false\"/>",
+      "field": "widowControl",
+      "word": "false"
+    },
+    {
+      "label": "<w:widowControl w:val=\"0\"/>",
+      "field": "widowControl",
+      "word": "false"
+    },
+    {
+      "label": "<w:widowControl w:val=\"off\"/>",
+      "field": "widowControl",
+      "word": "false"
+    },
+    {
+      "label": "<w:sz w:val=\"28\"/>",
+      "field": "size",
+      "word": "14.0"
+    },
+    {
+      "label": "<w:sz w:val=\"+28\"/>",
+      "field": "size",
+      "word": "14.0"
+    },
+    {
+      "label": "<w:sz w:val=\"028\"/>",
+      "field": "size",
+      "word": "14.0"
+    },
+    {
+      "label": "<w:spacing w:after=\"240\"/>",
+      "field": "spacingAfter",
+      "word": "12.0"
+    },
+    {
+      "label": "<w:spacing w:after=\"+240\"/>",
+      "field": "spacingAfter",
+      "word": "12.0"
+    },
+    {
+      "label": "<w:spacing w:after=\"0240\"/>",
+      "field": "spacingAfter",
+      "word": "12.0"
+    }
+  ]
+}

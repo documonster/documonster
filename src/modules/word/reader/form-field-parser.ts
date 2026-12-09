@@ -5,7 +5,7 @@
  * Used by the run content parser when encountering form-field-bearing fields.
  */
 
-import { attrInt, attrVal, findChildNs, findChildrenNs } from "@word/reader/parse-utils";
+import { attrInt, attrOnOff, attrVal, findChildNs, findChildrenNs } from "@word/reader/parse-utils";
 import type { FormField } from "@word/types";
 import type { XmlElement } from "@xml/types";
 
@@ -25,7 +25,7 @@ export function parseFfData(el: XmlElement): FormField | undefined {
   const nameEl = findChildNs(el, "name");
   const name = nameEl ? attrVal(nameEl, "val") : undefined;
   const enabledEl = findChildNs(el, "enabled");
-  const enabled = enabledEl ? attrVal(enabledEl, "val") !== "0" : undefined;
+  const enabled = enabledEl ? (attrOnOff(enabledEl, "val") ?? true) : undefined;
   const helpTextEl = findChildNs(el, "helpText");
   const helpText = helpTextEl ? attrVal(helpTextEl, "val") : undefined;
   const statusTextEl = findChildNs(el, "statusText");
@@ -58,8 +58,8 @@ export function parseFfData(el: XmlElement): FormField | undefined {
     return {
       type: "checkBox",
       name,
-      checked: checkedEl ? attrVal(checkedEl, "val") !== "0" : undefined,
-      default: defEl ? attrVal(defEl, "val") !== "0" : undefined,
+      checked: checkedEl ? (attrOnOff(checkedEl, "val") ?? true) : undefined,
+      default: defEl ? (attrOnOff(defEl, "val") ?? true) : undefined,
       size: sizeEl ? attrInt(sizeEl, "val") : undefined
     };
   }

@@ -1781,10 +1781,11 @@ function emitCore(
         emitMissingSheetReference(encoder, node, node.missingSheetReference);
         return;
       }
-      // The workbook it names would need a supporting link of its own, which this encoder does not write; writing the
-      // `#REF!` it evaluates to instead would replace the reference without a word.
+      // A reference into another workbook goes through the supporting link the writer gave that workbook; without
+      // one, writing the `#REF!` it evaluates to instead would replace the reference without a word.
       if (node.externalReference !== undefined) {
-        unsupported(where, `the reference to another workbook ${node.externalReference}`);
+        emitExternalReference(encoder, node, node.externalReference);
+        return;
       }
       if (node.value === "#REF!") {
         // Excel parses a typed `#REF!` as a reference error rather than as an error constant: `=#REF!` is
@@ -1852,10 +1853,19 @@ function emitCore(
       return;
     case NodeType.CellRef:
       emitSpaces(out, SpaceAt.Expression, lead);
+      // `'[2]Sheet One'!A1`: a quoted sheet that opens with a book's ordinal is a sheet of another workbook.
+      if (node.sheet !== undefined && EXTERNAL_SHEET.test(node.sheet)) {
+        emitExternalReference(encoder, node, printAst(node));
+        return;
+      }
       emitCellRef(encoder, node);
       return;
     case NodeType.RangeRef: {
       emitSpaces(out, SpaceAt.Expression, lead);
+      if (node.sheet !== undefined && EXTERNAL_SHEET.test(node.sheet)) {
+        emitExternalReference(encoder, node, printAst(node));
+        return;
+      }
       const start = decodeCellRef(node.start, where);
       const end = decodeCellRef(node.end, where);
       emitArea(encoder, node, start, end, node.sheet, node.endSheet);
@@ -1866,6 +1876,10 @@ function emitCore(
     case NodeType.ColRangeRef:
     case NodeType.RowRangeRef: {
       emitSpaces(out, SpaceAt.Expression, lead);
+      if (node.sheet !== undefined && EXTERNAL_SHEET.test(node.sheet)) {
+        emitExternalReference(encoder, node, printAst(node));
+        return;
+      }
       const whole = wholeAxisArea(node);
       emitArea(encoder, node, whole.start, whole.end, node.sheet, node.endSheet);
       return;
@@ -2397,6 +2411,83 @@ function emitMissingSheetReference(
       : wholeAxisArea(reference);
   out.u8(Ptg.Area3d | tokenClass).u16(ixti);
   out.u32(start.row).u32(end.row).u16(start.columnAndFlags).u16(end.columnAndFlags);
+}
+
+/** A sheet name that is another workbook's sheet, as a quoted reference spells one: `[2]Sheet One`. */
+const EXTERNAL_SHEET = /^\[\d+\]/;
+
+/**
+ * `[1]Sheet1!A1`, `'[2]Sheet One'!A1:B2`, `[1]Sheet1:Sheet2!A1`: `PtgRef3d` or `PtgArea3d` through a `BrtExternSheet`
+ * entry of the external workbook's supporting link, its sheets that link's. The workbook is named by its one-based
+ * ordinal, as Excel writes a formula into another workbook; its supporting link and sheet names come from the
+ * writer, which made one for each of the workbook's external links.
+ */
+function emitExternalReference(encoder: Encoder, node: AstNode, text: string): void {
+  const { out, context, where } = encoder;
+  const parsed =
+    /^'\[(\d+)\]((?:[^']|'')+)'!(.+)$/.exec(text) ?? /^\[(\d+)\]([^!']+)!(.+)$/.exec(text);
+  if (parsed === null) {
+    unsupported(where, `the reference to another workbook ${text}`);
+  }
+  const [, ordinal, sheetText, local] = parsed;
+  const links = context.supportingLinks ?? [];
+  const linkIndex = links.findIndex(
+    link => link.kind === "external" && link.ordinal === Number(ordinal)
+  );
+  const link = links[linkIndex];
+  if (link === undefined || link.kind !== "external") {
+    unsupported(
+      where,
+      `the reference to another workbook ${text}, whose link the workbook does not hold`
+    );
+  }
+  const sheets = sheetText!.replaceAll("''", "'").split(":");
+  const positions = sheets.map(sheet =>
+    (link.sheetNames ?? []).findIndex(name => sheetNameKey(name) === sheetNameKey(sheet))
+  );
+  if (sheets.length > 2 || positions.some(position => position < 0)) {
+    unsupported(
+      where,
+      `the reference to another workbook ${text}, whose link does not name its sheet`
+    );
+  }
+  if (context.relativeToOrigin === true) {
+    unsupported(where, `the reference to another workbook ${text}, which a template cannot hold`);
+  }
+  let reference: AstNode;
+  try {
+    const { tokens, gaps } = tokenizeWithGaps(local!);
+    reference = parseWithLayout(tokens, gaps).ast;
+  } catch {
+    unsupported(where, `the reference to another workbook ${text}`);
+  }
+  const ixti = internExternSheet(context, positions[0]!, positions.at(-1)!, where, linkIndex);
+  const tokenClass = classOf(encoder, node);
+  if (reference.type === NodeType.CellRef && reference.sheet === undefined) {
+    const { row, columnAndFlags } = decodeCellRef(reference, where);
+    out
+      .u8(Ptg.Ref3d | tokenClass)
+      .u16(ixti)
+      .u32(row)
+      .u16(columnAndFlags);
+    return;
+  }
+  if (
+    (reference.type === NodeType.RangeRef ||
+      reference.type === NodeType.ColRangeRef ||
+      reference.type === NodeType.RowRangeRef) &&
+    reference.sheet === undefined
+  ) {
+    const { start, end } =
+      reference.type === NodeType.RangeRef
+        ? { start: decodeCellRef(reference.start, where), end: decodeCellRef(reference.end, where) }
+        : wholeAxisArea(reference);
+    out.u8(Ptg.Area3d | tokenClass).u16(ixti);
+    out.u32(start.row).u32(end.row).u16(start.columnAndFlags).u16(end.columnAndFlags);
+    return;
+  }
+  // A defined name in the other workbook is a `PtgNameX` through its `ExternName` list, which no writer keeps.
+  unsupported(where, `the reference to another workbook ${text}`);
 }
 
 function emitCellRef(encoder: Encoder, node: CellRefNode): void {
@@ -3019,7 +3110,8 @@ function internExternSheet(
   context: PtgContext,
   first: number,
   last: number,
-  where: string
+  where: string,
+  supportingLink = 0
 ): number {
   const table = context.externSheets;
   if (!Array.isArray(table)) {
@@ -3034,11 +3126,12 @@ function internExternSheet(
   // Searched in the live table rather than in a cached map: every context derived from the workbook's shares it.
   const entries = table as { first: number; last: number; supportingLink?: number }[];
   let ixti = entries.findIndex(
-    entry => (entry.supportingLink ?? 0) === 0 && entry.first === first && entry.last === last
+    entry =>
+      (entry.supportingLink ?? 0) === supportingLink && entry.first === first && entry.last === last
   );
   if (ixti === -1) {
     ixti = entries.length;
-    entries.push({ first, last });
+    entries.push(supportingLink === 0 ? { first, last } : { first, last, supportingLink });
   }
   markUsed(context);
   return ixti;

@@ -1,3 +1,9 @@
+import {
+  keepAttributes,
+  keptAttributesOf,
+  mergeKeptAttributes,
+  withKeptAttributes
+} from "@excel/core/kept-attributes";
 import { BaseXform } from "@excel/xlsx/xform/base-xform";
 import { BlipFillXform } from "@excel/xlsx/xform/drawing/blip-fill-xform";
 import { NvPicPrXform } from "@excel/xlsx/xform/drawing/nv-pic-pr-xform";
@@ -29,6 +35,9 @@ export interface PicModel {
   [key: string]: unknown;
 }
 
+const NONE: ReadonlySet<string> = new Set();
+const DEFAULTS = { fPublished: "false", macro: "" };
+
 class PicXform extends BaseXform<PicModel> {
   declare public map: Record<string, BaseXform>;
   declare public parser?: BaseXform;
@@ -52,7 +61,8 @@ class PicXform extends BaseXform<PicModel> {
   }
 
   render(xmlStream: XmlSink, model: PicModel): void {
-    xmlStream.openNode(this.tag);
+    // `fPublished` and `macro` as read.
+    xmlStream.openNode(this.tag, keptAttributesOf(model, "pic"));
 
     this.map["xdr:nvPicPr"].render(xmlStream, model);
     // Pass alphaModFix through to blipFill → blip
@@ -75,6 +85,7 @@ class PicXform extends BaseXform<PicModel> {
     switch (node.name) {
       case this.tag:
         this.reset();
+        this.model = withKeptAttributes({}, "pic", keepAttributes(node.attributes, NONE, DEFAULTS));
         break;
       default:
         this.parser = this.map[node.name];
@@ -91,7 +102,10 @@ class PicXform extends BaseXform<PicModel> {
   parseClose(name: string): boolean {
     if (this.parser) {
       if (!this.parser.parseClose(name)) {
+        // Merged as the rest of the model is, without one child's kept attributes replacing another's.
+        const before = { ...this.model };
         this.mergeModel(this.parser.model);
+        mergeKeptAttributes(this.model!, before, this.parser.model);
         this.parser = undefined;
       }
       return true;

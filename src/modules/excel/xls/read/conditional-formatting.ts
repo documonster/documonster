@@ -8,12 +8,15 @@
  */
 
 import type {
-  Border,
+  Alignment,
+  BorderDiagonal,
   Cfvo,
   CfvoTypes,
   Color,
   ConditionalFormattingRule,
+  Fill,
   Font,
+  GradientStop,
   IconSetTypes,
   Style
 } from "@excel/types";
@@ -26,6 +29,12 @@ import {
   type XlsFormulaContext
 } from "@excel/xls/formula/ptg-decode";
 import { applyDxfExtensions, paletteColor, readXfExtNoFrt } from "@excel/xls/read/styles";
+import {
+  DIFFERENTIAL_HORIZONTAL_ALIGNMENT,
+  DIFFERENTIAL_READING_ORDER,
+  DIFFERENTIAL_VERTICAL_ALIGNMENT,
+  textRotationName
+} from "@excel/xlsb/alignment";
 import { borderStyleName } from "@excel/xlsb/border";
 import { CFVO_TYPE_NAME, ICON_SET_NAME, OPER_BY_VALUE } from "@excel/xlsb/conditional-format";
 import { fillPatternName } from "@excel/xlsb/fill";
@@ -424,7 +433,74 @@ function readDxfn12(
   const body = new BiffCursor([cursor.bytes(size)], at);
   const style = readDxfn(body, palette);
   // `xfext` is there when the size leaves room for it beyond the `DXFN`: its 8-byte header at least.
-  return body.remaining() >= 8 ? applyDxfExtensions(style, readXfExtNoFrt(body), palette) : style;
+  if (body.remaining() < 8) {
+    return style;
+  }
+  const xfExt = body.bytes(body.remaining());
+  const applied = applyDxfExtensions(style, readXfExtNoFrt(new BiffCursor([xfExt], at)), palette);
+  // A gradient replaces the solid fill the `DXFN` paints in its place for Excel 97–2003.
+  const gradient = readGradientExtension(new BiffCursor([xfExt], at), palette);
+  return gradient === undefined ? applied : { ...applied, fill: gradient };
+}
+
+/** The `XFExtGradient` property ([MS-XLS] 2.5.283, type 6) of an `XFExtNoFRT`, as a model gradient fill. */
+function readGradientExtension(
+  cursor: BiffCursor,
+  palette: readonly string[] | undefined
+): Fill | undefined {
+  cursor.skip(6);
+  const count = cursor.u16();
+  for (let index = 0; index < count && cursor.remaining() >= 4; index++) {
+    const type = cursor.u16();
+    const size = cursor.u16();
+    if (type !== 0x0006) {
+      cursor.skip(Math.min(Math.max(0, size - 4), cursor.remaining()));
+      continue;
+    }
+    const path = cursor.u32() === 1;
+    const degree = cursor.f64();
+    const left = cursor.f64();
+    const right = cursor.f64();
+    const top = cursor.f64();
+    const bottom = cursor.f64();
+    const stops: GradientStop[] = [];
+    const stopCount = cursor.u32();
+    for (let stop = 0; stop < stopCount && cursor.remaining() >= 22; stop++) {
+      const colorType = cursor.u16();
+      const value = cursor.u32();
+      const position = cursor.f64();
+      const tint = cursor.f64();
+      const base: Partial<Color> | undefined =
+        colorType === 3
+          ? { theme: value }
+          : colorType === 2
+            ? {
+                argb: `FF${[value & 0xff, (value >>> 8) & 0xff, (value >>> 16) & 0xff]
+                  .map(byte => byte.toString(16).padStart(2, "0"))
+                  .join("")
+                  .toUpperCase()}`
+              }
+            : colorType === 1
+              ? paletteColor(value, palette)
+              : undefined;
+      const color: Partial<Color> = { ...base, ...(tint === 0 ? {} : { tint }) };
+      stops.push({ position, color });
+    }
+    return path
+      ? ({
+          type: "gradient",
+          gradient: "path",
+          center: {
+            left,
+            top,
+            ...(right === left ? {} : { right }),
+            ...(bottom === top ? {} : { bottom })
+          },
+          stops
+        } as Fill)
+      : { type: "gradient", gradient: "angle", degree, stops };
+  }
+  return undefined;
 }
 
 /** A `DXFN` ([MS-XLS] 2.5.82): the parts of a format a rule sets, each behind its own "present" bit. */
@@ -454,7 +530,10 @@ function readDxfn(
     }
   }
   if ((flags & (1 << 27)) !== 0) {
-    cursor.skip(8);
+    const alignment = readDxfAlignment(cursor, flags);
+    if (alignment !== undefined) {
+      style.alignment = alignment;
+    }
   }
   if ((flags & (1 << 28)) !== 0) {
     const border = readDxfBorder(cursor, flags, palette);
@@ -480,12 +559,59 @@ function readDxfn(
   }
   if ((flags & (1 << 30)) !== 0) {
     const protection = cursor.u16();
-    style.protection = {
-      ...((flags & (1 << 8)) === 0 ? { locked: (protection & 0x01) !== 0 } : {}),
-      ...((flags & (1 << 9)) === 0 ? { hidden: (protection & 0x02) !== 0 } : {})
-    };
+    const locked = (flags & (1 << 8)) === 0 ? (protection & 0x01) !== 0 : undefined;
+    const hidden = (flags & (1 << 9)) === 0 ? (protection & 0x02) !== 0 : undefined;
+    if (locked !== undefined || hidden !== undefined) {
+      style.protection = {
+        ...(locked === undefined ? {} : { locked }),
+        ...(hidden === undefined ? {} : { hidden })
+      };
+    }
   }
   return Object.keys(style).length === 0 ? undefined : style;
+}
+
+/**
+ * A `DXFALC` ([MS-XLS] 2.5.74), 8 bytes: each field behind its own `*Ninch` bit of the `DXFN`, and the relative
+ * indent, 255 when there is none.
+ */
+function readDxfAlignment(cursor: BiffCursor, flags: number): Partial<Alignment> | undefined {
+  const bits = cursor.u32();
+  const relativeIndent = cursor.i32();
+  const stated = (bit: number): boolean => (flags & (1 << bit)) === 0;
+  const alignment: Partial<Alignment> = {};
+  const horizontal = DIFFERENTIAL_HORIZONTAL_ALIGNMENT[bits & 0x07];
+  if (stated(0) && horizontal !== undefined) {
+    alignment.horizontal = horizontal;
+  }
+  const vertical = DIFFERENTIAL_VERTICAL_ALIGNMENT[(bits >>> 4) & 0x07];
+  if (stated(1) && vertical !== undefined) {
+    alignment.vertical = vertical;
+  }
+  if (stated(2)) {
+    alignment.wrapText = (bits & 0x08) !== 0;
+  }
+  const rotation = textRotationName((bits >>> 8) & 0xff);
+  if (stated(3) && rotation !== undefined) {
+    alignment.textRotation = rotation;
+  }
+  if (stated(4)) {
+    alignment.justifyLastLine = (bits & 0x80) !== 0;
+  }
+  if (stated(5)) {
+    alignment.indent = (bits >>> 16) & 0x0f;
+  }
+  if (stated(6)) {
+    alignment.shrinkToFit = (bits & (1 << 20)) !== 0;
+  }
+  const readingOrder = DIFFERENTIAL_READING_ORDER[(bits >>> 22) & 0x03];
+  if (stated(31) && readingOrder !== undefined) {
+    alignment.readingOrder = readingOrder;
+  }
+  if (relativeIndent >= -15 && relativeIndent <= 15) {
+    alignment.relativeIndent = relativeIndent;
+  }
+  return Object.keys(alignment).length === 0 ? undefined : alignment;
 }
 
 /** A `DXFFntD` ([MS-XLS] 2.5.81), 118 bytes. */
@@ -545,7 +671,9 @@ function readDxfBorder(
   cursor: BiffCursor,
   flags: number,
   palette: readonly string[] | undefined
-): Partial<Record<"left" | "right" | "top" | "bottom", Partial<Border>>> | undefined {
+):
+  | Partial<Record<"left" | "right" | "top" | "bottom" | "diagonal", Partial<BorderDiagonal>>>
+  | undefined {
   const first = cursor.u32();
   const second = cursor.u32();
   const sides = [
@@ -554,7 +682,9 @@ function readDxfBorder(
     ["top", (first >>> 8) & 0x0f, second & 0x7f, 12],
     ["bottom", (first >>> 12) & 0x0f, (second >>> 7) & 0x7f, 13]
   ] as const;
-  const border: Partial<Record<"left" | "right" | "top" | "bottom", Partial<Border>>> = {};
+  const border: Partial<
+    Record<"left" | "right" | "top" | "bottom" | "diagonal", Partial<BorderDiagonal>>
+  > = {};
   for (const [side, dg, icv, ninchBit] of sides) {
     if ((flags & (1 << ninchBit)) !== 0) {
       continue;
@@ -564,6 +694,19 @@ function readDxfBorder(
     border[side] = {
       ...(style === undefined ? {} : { style }),
       ...(style === undefined || color === undefined ? {} : { color })
+    };
+  }
+  // The diagonal has no `*Ninch` of its own, only its two directions: a line is drawn by them, so it is read with them.
+  const down = (flags & (1 << 14)) === 0 ? ((first >>> 30) & 0x01) !== 0 : undefined;
+  const up = (flags & (1 << 15)) === 0 ? ((first >>> 31) & 0x01) !== 0 : undefined;
+  const diagonalStyle = borderStyleName((second >>> 21) & 0x0f);
+  if (up !== undefined || down !== undefined || diagonalStyle !== undefined) {
+    const color = paletteColor((second >>> 14) & 0x7f, palette);
+    border.diagonal = {
+      ...(diagonalStyle === undefined ? {} : { style: diagonalStyle }),
+      ...(diagonalStyle === undefined || color === undefined ? {} : { color }),
+      ...(up === undefined ? {} : { up }),
+      ...(down === undefined ? {} : { down })
     };
   }
   return Object.keys(border).length === 0 ? undefined : border;

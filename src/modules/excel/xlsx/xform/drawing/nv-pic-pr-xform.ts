@@ -1,3 +1,4 @@
+import { mergeKeptAttributes } from "@excel/core/kept-attributes";
 import { BaseXform } from "@excel/xlsx/xform/base-xform";
 import { CNvPicPrXform } from "@excel/xlsx/xform/drawing/c-nv-pic-pr-xform";
 import { CNvPrXform } from "@excel/xlsx/xform/drawing/c-nv-pr-xform";
@@ -58,7 +59,12 @@ class NvPicPrXform extends BaseXform {
     }
     switch (name) {
       case this.tag:
-        this.model = this.map["xdr:cNvPr"].model;
+        this.model = mergeKeptAttributes(
+          { ...this.map["xdr:cNvPr"].model },
+          this.map["xdr:cNvPr"].model,
+          this.map["xdr:cNvPicPr"].model
+        );
+        this.map["xdr:cNvPicPr"].reset();
         return false;
       default:
         return true;

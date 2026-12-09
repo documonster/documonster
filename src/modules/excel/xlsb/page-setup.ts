@@ -202,6 +202,8 @@ export interface SheetFormatInfo {
   readonly defaultRowHeight?: number;
   /** Default column width in characters. */
   readonly defaultColWidth?: number;
+  /** `cchDefColWidth`: XLSX's `baseColWidth`, the unpadded width a default column derives from. */
+  readonly baseColWidth?: number;
   /**
    * Deepest row grouping level, 0–7.
    *
@@ -250,30 +252,29 @@ export function readSheetFormatInfo(
     outlineLevelCol = reader.readUint8();
   }
 
+  // `dxGCol` is XLSX's `defaultColWidth`, unset where the sheet has none, and `cchDefColWidth` its `baseColWidth`:
+  // Excel's own XLSB beside its XLSX of the same workbook says so in every corpus pair (`baseColWidth="10"` with no
+  // `defaultColWidth` is `dxGCol` unset and a count of 10). The count was read as the default width when `dxGCol`
+  // was unset, so a sheet with neither came back with a default width of 10 it never had.
   const info: SheetFormatInfo = {
     ...(rowHeightTwips === 0 ? {} : { defaultRowHeight: rowHeightTwips / TWIPS_PER_POINT }),
     ...(outlineLevelRow === 0 ? {} : { outlineLevelRow }),
     ...(outlineLevelCol === 0 ? {} : { outlineLevelCol }),
     ...(dxGCol !== UNSET_WIDTH && dxGCol !== 0
       ? { defaultColWidth: dxGCol / COLUMN_WIDTH_UNITS }
-      : cchDefColWidth === 0
-        ? {}
-        : { defaultColWidth: cchDefColWidth })
+      : {}),
+    ...(cchDefColWidth === 8 || cchDefColWidth === 0 ? {} : { baseColWidth: cchDefColWidth })
   };
   return Object.keys(info).length === 0 ? undefined : info;
 }
 
-/** Serialise a `BrtWsFmtInfo`. Twelve bytes, as Excel writes it. */
+/** Serialise a `BrtWsFmtInfo`. Twelve bytes, as Excel writes it: see {@link readSheetFormatInfo} for the widths. */
 export function encodeSheetFormatInfo(info: SheetFormatInfo | undefined): Uint8Array {
   const width = info?.defaultColWidth;
-  // A width that is a whole number of characters is what `cchDefColWidth` alone expresses, and
-  // Excel leaves `dxGCol` unset in that case — which is why the two are written as a pair rather
-  // than one always overriding the other.
-  const fractional = width !== undefined && !Number.isInteger(width);
   return (
     new BinaryWriter()
-      .writeUint32(fractional ? Math.round(width * COLUMN_WIDTH_UNITS) : UNSET_WIDTH)
-      .writeUint16(fractional ? 8 : Math.round(width ?? 8))
+      .writeUint32(width === undefined ? UNSET_WIDTH : Math.round(width * COLUMN_WIDTH_UNITS))
+      .writeUint16(Math.round(info?.baseColWidth ?? 8))
       .writeUint16(Math.round((info?.defaultRowHeight ?? 15) * TWIPS_PER_POINT))
       .writeUint16(0) // flags
       // `iOutLevelRw` and `iOutLevelCol`, one byte each, bounded at 7 by the specification. These were a

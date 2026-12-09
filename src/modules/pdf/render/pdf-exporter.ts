@@ -8,6 +8,7 @@
  * It is used internally by the public `pdf()` and `excelToPdf()` APIs.
  */
 
+import { encodePng } from "@archive/png";
 import { writeImageXObject } from "@pdf/builder/image-utils";
 import { checkPdfExportOptions } from "@pdf/core/arguments";
 import { initEncryption } from "@pdf/core/encryption";
@@ -21,6 +22,8 @@ import { findSystemFontForCodePoints } from "@pdf/font/system-fonts";
 import { parseTtf } from "@pdf/font/ttf-parser";
 import { createChartSurface } from "@pdf/render/chart-surface";
 import { layoutChartsheet, layoutSheet } from "@pdf/render/layout-engine";
+import { drawMetafile, preflightMetafiles, type MetafileCache } from "@pdf/render/metafile-pdf";
+import { isMetafileFormat } from "@pdf/render/metafile/read";
 import {
   renderPage,
   alphaGsName,
@@ -274,6 +277,10 @@ async function finishExport(
   fixPageNumbers(allPages);
   trackFontsForHeaders(allPages, fontManager);
   const chartCache = preflightCharts(allPages, fontManager);
+  const metafiles = preflightMetafiles(
+    allPages.flatMap(page => [...page.images, ...(page.headerFooter?.images ?? [])]),
+    fontManager
+  );
 
   // Track watermark fonts
   const watermark = documentOptions.watermark;
@@ -296,6 +303,7 @@ async function finishExport(
     writer,
     fontObjectMap,
     chartCache,
+    metafiles,
     watermark
   );
 
@@ -508,6 +516,18 @@ interface RenderResult {
   pagesTreeObjNum: number;
 }
 
+/** A metafile bitmap's PNG, encoded once however many pages draw it, so its image XObject is cached as one. */
+const metafilePngs = new WeakMap<Uint8Array, Uint8Array>();
+
+function metafilePng(image: { width: number; height: number; rgba: Uint8Array }): Uint8Array {
+  let png = metafilePngs.get(image.rgba);
+  if (png === undefined) {
+    png = encodePng(image.rgba, image.width, image.height);
+    metafilePngs.set(image.rgba, png);
+  }
+  return png;
+}
+
 /**
  * Reuses one image XObject per distinct payload. Keyed twice over because the
  * same bytes yield a different object in black-and-white mode.
@@ -520,6 +540,7 @@ async function renderAllPages(
   writer: PdfWriter,
   fontObjectMap: Map<string, number>,
   chartCache: ChartRenderCache,
+  metafiles: MetafileCache,
   watermark?: PdfWatermark
 ): Promise<RenderResult> {
   const pageObjNums: number[] = [];
@@ -536,6 +557,7 @@ async function renderAllPages(
       writer,
       fontObjectMap,
       chartCache,
+      metafiles,
       imageObjectCache,
       totalPages,
       pageObjNums,
@@ -557,6 +579,7 @@ function renderSinglePage(
   writer: PdfWriter,
   fontObjectMap: Map<string, number>,
   chartCache: ChartRenderCache,
+  metafiles: MetafileCache,
   imageObjectCache: ImageObjectCache,
   totalPages: number,
   pageObjNums: number[],
@@ -578,6 +601,28 @@ function renderSinglePage(
     // conversion for PNG, a `/DeviceN` luma space for JPEG — so no overlay is
     // painted and transparency is preserved.
     const grayscaleRaster = page.options.blackAndWhite;
+    // A metafile's bitmaps become the page's image XObjects as it is drawn.
+    let metafileImages = 0;
+    const pictureTarget = {
+      stream: contentStream,
+      fontManager,
+      alphaValues,
+      grayscale: grayscaleRaster,
+      addImage: (image: { width: number; height: number; rgba: Uint8Array }): string => {
+        const name = `Mf${++metafileImages}`;
+        imageXObjects.set(
+          name,
+          getOrWriteImageObject(
+            writer,
+            imageObjectCache,
+            metafilePng(image),
+            "png",
+            grayscaleRaster
+          )
+        );
+        return name;
+      }
+    };
     let headerImageContentObjNum: number | undefined;
     const headerContent = selectHeaderFooter(page, "header");
     const footerContent = selectHeaderFooter(page, "footer");
@@ -601,17 +646,6 @@ function renderSinglePage(
         if (!activePositions.has(headerImage.position)) {
           continue;
         }
-        const imageName = `HfIm${index + 1}`;
-        imageXObjects.set(
-          imageName,
-          getOrWriteImageObject(
-            writer,
-            imageObjectCache,
-            headerImage.data,
-            headerImage.format,
-            grayscaleRaster
-          )
-        );
         const drawWidth = headerImage.width * hfScale;
         const drawHeight = headerImage.height * hfScale;
         const placement = headerFooterImagePlacement(headerImage.position);
@@ -625,6 +659,25 @@ function renderSinglePage(
           placement.kind === "header"
             ? page.height - page.options.headerMargin - drawHeight
             : page.options.footerMargin;
+        const rect = { x: imageX, y: imageY, width: drawWidth, height: drawHeight };
+        if (isMetafileFormat(headerImage.format)) {
+          const picture = metafiles.get(headerImage.data);
+          if (picture !== undefined) {
+            drawMetafile(picture, rect, { ...pictureTarget, stream: imageStream });
+          }
+          continue;
+        }
+        const imageName = `HfIm${index + 1}`;
+        imageXObjects.set(
+          imageName,
+          getOrWriteImageObject(
+            writer,
+            imageObjectCache,
+            headerImage.data,
+            headerImage.format,
+            grayscaleRaster
+          )
+        );
         imageStream.drawImage(imageName, imageX, imageY, drawWidth, drawHeight);
       }
       headerImageContentObjNum = writer.allocObject();
@@ -633,6 +686,13 @@ function renderSinglePage(
     if (page.images.length > 0) {
       for (let imgIdx = 0; imgIdx < page.images.length; imgIdx++) {
         const img = page.images[imgIdx];
+        if (isMetafileFormat(img.format)) {
+          const picture = metafiles.get(img.data);
+          if (picture !== undefined) {
+            drawMetafile(picture, img.rect, { ...pictureTarget, stream: contentStream });
+          }
+          continue;
+        }
         const imgName = `Im${imgIdx + 1}`;
         const imgObjNum = getOrWriteImageObject(
           writer,

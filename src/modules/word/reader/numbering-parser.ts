@@ -13,6 +13,7 @@ import { parseParagraphProperties } from "@word/reader/paragraph-section-parsers
 import {
   attrInt,
   attrVal,
+  boolToggle,
   findChildNs,
   findChildrenNs,
   serializeElement
@@ -194,7 +195,8 @@ function parseLevel(lvlEl: XmlElement): NumberingLevel {
   if (suffEl) {
     level.suffix = attrVal(suffEl, "val") as NumberingLevel["suffix"];
   }
-  if (findChildNs(lvlEl, "isLgl")) {
+  // Not inherited, so off is what absent is: `w:val="0"` reads as no flag.
+  if (boolToggle(lvlEl, "isLgl") === true) {
     level.isLegalNumberingStyle = true;
   }
   const lvlRestartEl = findChildNs(lvlEl, "lvlRestart");

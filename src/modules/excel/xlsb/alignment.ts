@@ -23,6 +23,7 @@
  * in `INFERRED_VALUES` so the distinction survives.
  */
 import type { Alignment, Protection } from "@excel/types";
+import type { XfFlags } from "@excel/xlsb/write/types";
 
 /** Byte offsets within a `BrtXF` payload, all established from the corpus. */
 export const XF_ROTATION_OFFSET = 10;
@@ -98,6 +99,44 @@ const SHRINK_TO_FIT = 0x01;
 const LOCKED = 0x10;
 /** `fHidden`. Zero throughout the corpus. */
 const HIDDEN = 0x20;
+/** `fSxButton`: XLSX's `pivotButton`. */
+const PIVOT_BUTTON = 0x40;
+/**
+ * `f123Prefix`: XLSX's `quotePrefix`. Excel for Mac sets `0x80` in this byte, and nothing else, for a format that has
+ * it — the bits MS-XLSB 2.4.812 lists after `fHidden`.
+ */
+const QUOTE_PREFIX = 0x80;
+
+/**
+ * A differential format's horizontal alignment, by value — `HorizAlign`, MS-XLSB 2.5.74, which BIFF8's `DXFALC`
+ * shares. A stated `general` resets alignment, so there it is a value, not an absence.
+ */
+export const DIFFERENTIAL_HORIZONTAL_ALIGNMENT: readonly Alignment["horizontal"][] = [
+  "general",
+  "left",
+  "center",
+  "right",
+  "fill",
+  "justify",
+  "centerContinuous",
+  "distributed"
+];
+
+/** `VertAlign` — MS-XLSB 2.5.158. Unlike a cell format's table, `bottom` is a stated value here, not a default. */
+export const DIFFERENTIAL_VERTICAL_ALIGNMENT: readonly Alignment["vertical"][] = [
+  "top",
+  "middle",
+  "bottom",
+  "justify",
+  "distributed"
+];
+
+/** `ReadingOrder` — MS-XLSB 2.5.114. A stated `context` resets the direction, so it too is a value. */
+export const DIFFERENTIAL_READING_ORDER: readonly Alignment["readingOrder"][] = [
+  "context",
+  "ltr",
+  "rtl"
+];
 
 /** Bits of `xfGrbitAtr` — which attributes the format overrides rather than inheriting. */
 export const ATTRIBUTE_MASK = {
@@ -111,6 +150,31 @@ export const ATTRIBUTE_MASK = {
 
 /** The rotation `trot` uses for vertically stacked text, which is not an angle. */
 const STACKED_ROTATION = 255;
+
+/**
+ * `trot` for the model's rotation: 0–90 counter-clockwise as itself, and the model's -1…-90 (clockwise) as
+ * 91–180 — the same mapping the XLSX `textRotation` attribute uses. `undefined` for a rotation it cannot hold.
+ */
+export function textRotationValue(rotation: number | "vertical"): number | undefined {
+  if (rotation === "vertical") {
+    return STACKED_ROTATION;
+  }
+  if (!Number.isInteger(rotation) || rotation < -90 || rotation > 90) {
+    return undefined;
+  }
+  return rotation >= 0 ? rotation : 90 - rotation;
+}
+
+/** The model's rotation for a stated `trot`, or `undefined` for one it has no word for (254, "context"). */
+export function textRotationName(trot: number): number | "vertical" | undefined {
+  if (trot === STACKED_ROTATION) {
+    return "vertical";
+  }
+  if (trot <= 90) {
+    return trot;
+  }
+  return trot <= 180 ? 90 - trot : undefined;
+}
 
 /** `alc` for a model horizontal alignment: `general` (0) for an absent or unknown one. Shared with BIFF8's `XF`. */
 export function horizontalAlignmentValue(horizontal: Alignment["horizontal"] | undefined): number {
@@ -190,11 +254,22 @@ export function readProtection(payload: Uint8Array): Partial<Protection> | undef
   return Object.keys(protection).length === 0 ? undefined : protection;
 }
 
+/** Read the `quotePrefix` and `pivotButton` a `BrtXF` sets, or `undefined` when it sets neither. */
+export function readXfFlags(payload: Uint8Array): XfFlags | undefined {
+  const bits = payload[XF_PROTECTION_OFFSET] ?? 0;
+  const quotePrefix = (bits & QUOTE_PREFIX) !== 0;
+  const pivotButton = (bits & PIVOT_BUTTON) !== 0;
+  return quotePrefix || pivotButton
+    ? { ...(quotePrefix ? { quotePrefix } : {}), ...(pivotButton ? { pivotButton } : {}) }
+    : undefined;
+}
+
 /** The six bytes of a `BrtXF` from `trot` onwards. */
 export function encodeAlignmentAndProtection(
   alignment: Partial<Alignment> | undefined,
   protection: Partial<Protection> | undefined,
-  overrides: number
+  overrides: number,
+  flags?: XfFlags
 ): Uint8Array {
   let bits = 0;
   bits |= horizontalAlignmentValue(alignment?.horizontal);
@@ -214,6 +289,12 @@ export function encodeAlignmentAndProtection(
   }
   if (protection?.hidden === true) {
     more |= HIDDEN;
+  }
+  if (flags?.pivotButton === true) {
+    more |= PIVOT_BUTTON;
+  }
+  if (flags?.quotePrefix === true) {
+    more |= QUOTE_PREFIX;
   }
 
   const rotation =

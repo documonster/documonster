@@ -1,3 +1,4 @@
+import { DEFAULT_NOTE_HEIGHT_PT, DEFAULT_NOTE_WIDTH_PT } from "@excel/utils/note-geometry";
 import { BaseXform } from "@excel/xlsx/xform/base-xform";
 import { VmlClientDataXform } from "@excel/xlsx/xform/comment/vml-client-data-xform";
 import { VmlTextboxXform } from "@excel/xlsx/xform/comment/vml-textbox-xform";
@@ -13,11 +14,9 @@ export interface ShapeModel {
     height?: number;
   };
   refAddress?: { row: number; col: number };
+  /** The box's `x:Anchor`, from `noteVmlAnchor`: where Excel puts the box, which its size has to reach. */
+  vmlAnchor?: readonly number[];
 }
-
-/** Default comment box geometry in points (matches legacy Excel notes). */
-const DEFAULT_NOTE_WIDTH_PT = 97.8;
-const DEFAULT_NOTE_HEIGHT_PT = 59.1;
 
 class VmlShapeXform extends BaseXform {
   declare public map: Record<string, BaseXform>;

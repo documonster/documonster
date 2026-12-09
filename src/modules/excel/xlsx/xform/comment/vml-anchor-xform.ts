@@ -16,6 +16,8 @@ interface RefAddress {
 interface RenderModel {
   anchor?: AnchorModel;
   refAddress?: RefAddress;
+  /** The anchor itself, as `noteVmlAnchor` computes it from the note's size and the sheet's cells. */
+  vmlAnchor?: readonly number[];
 }
 
 // render the triangle in the cell for the comment
@@ -56,9 +58,9 @@ class VmlAnchorXform extends BaseXform {
   }
 
   render(xmlStream: XmlSink, model: RenderModel): void {
-    const rect = model.anchor
-      ? this.getAnchorRect(model.anchor)
-      : this.getDefaultRect(model.refAddress!);
+    const rect =
+      model.vmlAnchor ??
+      (model.anchor ? this.getAnchorRect(model.anchor) : this.getDefaultRect(model.refAddress!));
 
     xmlStream.leafNode("x:Anchor", undefined, rect.join(", "));
   }

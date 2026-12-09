@@ -2,7 +2,7 @@ import type { CacheField, SharedItemValue } from "@excel/core/pivot-table-types"
 import { pivotError } from "@excel/core/pivot-table-types";
 import { BaseXform } from "@excel/xlsx/xform/base-xform";
 import { RawXmlCollector } from "@excel/xlsx/xform/pivot-table/raw-xml-collector";
-import { parseXsdBoolean } from "@excel/xlsx/xform/xsd-values";
+import { parseXsdBoolean, parseXstring } from "@excel/xlsx/xform/xsd-values";
 import { parseOoxmlDate } from "@utils/utils";
 import type { ParseOpenTag } from "@xml/types";
 
@@ -67,7 +67,7 @@ class CacheFieldXform extends BaseXform<CacheField | null> {
           }
         }
         this.model = {
-          name: attributes.name ?? "",
+          name: parseXstring(attributes.name ?? ""),
           sharedItems: null,
           numFmtId: attributes.numFmtId,
           isLoaded: true,
@@ -203,7 +203,7 @@ class CacheFieldXform extends BaseXform<CacheField | null> {
 function parseSharedItemValue(tag: string, attributes: Record<string, string>): SharedItemValue {
   switch (tag) {
     case "s":
-      return attributes.v ?? "";
+      return parseXstring(attributes.v ?? "");
     case "n":
       // Missing v attribute → treat as null (missing) rather than fabricating 0
       if (attributes.v === undefined || attributes.v === "") {
@@ -213,7 +213,7 @@ function parseSharedItemValue(tag: string, attributes: Record<string, string>): 
     case "b":
       return parseXsdBoolean(attributes.v) ?? false;
     case "e":
-      return pivotError(attributes.v ?? "");
+      return pivotError(parseXstring(attributes.v ?? ""));
     case "m":
       return null;
     case "d": {

@@ -8,6 +8,11 @@
 
 import type { LegacyControlModel } from "@excel/core/form-control";
 import { legacyControlPlacement } from "@excel/core/form-control-placement";
+import {
+  KEPT_ATTRIBUTES_KEY,
+  mergeKeptAttributes,
+  type KeptAttributesByTag
+} from "@excel/core/kept-attributes";
 import { mediaRelTargetFromRels } from "@excel/utils/ooxml-paths";
 import { createFirstFreeRelIds } from "@excel/utils/rel-ids";
 import { RelType } from "@excel/xlsx/rel-type";
@@ -87,6 +92,8 @@ export interface ImageMedium {
   xfrmExtCx?: number;
   xfrmExtCy?: number;
   rawSpPr?: unknown;
+  /** What the picture's markup and its anchor's `<xdr:clientData>` had that the model does not hold. */
+  keptAttributes?: KeptAttributesByTag;
 }
 
 /**
@@ -264,6 +271,11 @@ export function buildDrawingAnchorsAndRels(
     if (medium.rawSpPr !== undefined) {
       anchor.picture.rawSpPr = structuredClone(medium.rawSpPr);
     }
+    // The picture's own elements read what they kept off the picture; `<xdr:clientData>`, off the anchor.
+    if (medium.keptAttributes !== undefined) {
+      mergeKeptAttributes(anchor.picture, { [KEPT_ATTRIBUTES_KEY]: medium.keptAttributes });
+      mergeKeptAttributes(anchor, { [KEPT_ATTRIBUTES_KEY]: medium.keptAttributes });
+    }
 
     // SVG companion: allocate (and dedupe) a rel for the vector media, then
     // record its rId so the blip serializer emits the asvg:svgBlip extension.
@@ -296,11 +308,13 @@ export function buildDrawingAnchorsAndRels(
         tooltip: medium.hyperlinks.tooltip,
         rId: rIdHyperlink
       };
+      // A place in this workbook (`#Sheet!A1`) is a part-relative target, which Excel writes with no `TargetMode`;
+      // anything else is outside the package.
       rels.push({
         Id: rIdHyperlink,
         Type: RelType.Hyperlink,
         Target: medium.hyperlinks.hyperlink,
-        TargetMode: "External"
+        ...(medium.hyperlinks.hyperlink.startsWith("#") ? {} : { TargetMode: "External" })
       });
     }
 
@@ -584,6 +598,13 @@ function toNativeAnchorPos(position: {
   };
 }
 
+/** What the picture of `anchor`, and the anchor itself, kept, as one set for the medium. */
+function keptOfPicture(anchor: ReadPictureAnchor): { keptAttributes?: KeptAttributesByTag } {
+  const merged = mergeKeptAttributes({}, anchor.picture, anchor);
+  const kept = (merged as { [KEPT_ATTRIBUTES_KEY]?: KeptAttributesByTag })[KEPT_ATTRIBUTES_KEY];
+  return kept === undefined ? {} : { keptAttributes: kept };
+}
+
 /** What a parsed, reconciled drawing anchor says about the picture it holds. */
 interface ReadPictureAnchor {
   readonly range?: unknown;
@@ -633,7 +654,8 @@ export function mediaFromDrawingAnchors(
         xfrmOffY: picture?.xfrmOffY,
         xfrmExtCx: picture?.xfrmExtCx,
         xfrmExtCy: picture?.xfrmExtCy,
-        rawSpPr: picture?.rawSpPr
+        rawSpPr: picture?.rawSpPr,
+        ...keptOfPicture(anchor)
       });
     }
   }

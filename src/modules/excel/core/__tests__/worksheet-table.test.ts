@@ -395,6 +395,24 @@ describe("Worksheet", () => {
       expect(Cell.getResult(Workbook.getWorksheet(wb3, "S")!, "B4")).toBe(8);
     });
 
+    it("keeps a first column's cached total through a load", async () => {
+      // The first column used to be skipped when cached results were carried over, as though only a label could stand
+      // there; a sum in it read back with no result.
+      const wb1 = Workbook.create();
+      Table.add(Workbook.addWorksheet(wb1, "S"), {
+        name: "FirstSum",
+        ref: "A1",
+        totalsRow: true,
+        columns: [{ name: "Qty", totalsRowFunction: "sum", totalsRowResult: 8 }],
+        rows: [[3], [5]]
+      });
+      const ws2 = Workbook.getWorksheet(await Workbook.read(await Workbook.toBuffer(wb1)), "S")!;
+      expect(Cell.getValue(ws2, "A4")).toEqual({
+        formula: "SUBTOTAL(109,FirstSum[Qty])",
+        result: 8
+      });
+    });
+
     it("gives a first column with a totals function its SUBTOTAL, not the default label", async () => {
       // Excel labels the first column "Total" when a totals row is switched on, and replaces the label with the
       // function when one is chosen for it: `totalsRowFunction="sum"`, no `totalsRowLabel`, `SUBTOTAL(109,…)`.
@@ -419,6 +437,76 @@ describe("Worksheet", () => {
       const xml = new TextDecoder().decode(files.get("xl/tables/table1.xml")!.data);
       expect(xml).toMatch(/<tableColumn id="1" name="Qty" totalsRowFunction="sum"\s*\/>/);
       expect(xml).toMatch(/<tableColumn id="2" name="Note" totalsRowLabel="n\/a"\s*\/>/);
+    });
+
+    it("reads an empty first totals cell as empty, and saves the totals row as the file had it (#282)", async () => {
+      // "Total" is what Excel puts in the first column when a totals row is switched on, not a default of the table
+      // part: a file whose first column has no label shows that cell empty, so reading it must not fill one in.
+      const wb1 = Workbook.create();
+      const ws1 = Workbook.addWorksheet(wb1, "S");
+      const t1 = Table.add(ws1, {
+        name: "Plain",
+        ref: "A1",
+        totalsRow: true,
+        columns: [{ name: "Name" }, { name: "Amount" }],
+        rows: [
+          ["a", 1],
+          ["b", 2]
+        ]
+      });
+      expect(Cell.getValue(ws1, "A4")).toBe("Total");
+      Table.setColumnTotalsRowLabel(Table.getColumn(t1, 0)!, undefined);
+      // An edit after the label was cleared does not put it back.
+      Table.setTheme(t1, "TableStyleLight1");
+      Table.setShowRowStripes(t1, true);
+      expect(Table.getColumnTotalsRowLabel(Table.getColumn(t1, 0)!)).toBeUndefined();
+      expect(Cell.getValue(ws1, "A4")).toBeNull();
+
+      const bytes = await Workbook.toBuffer(wb1);
+      const tableXml = (b: Uint8Array) =>
+        extractAll(b).then(files =>
+          new TextDecoder().decode(files.get("xl/tables/table1.xml")!.data)
+        );
+      expect(await tableXml(bytes)).not.toContain("totalsRowLabel");
+
+      const wb2 = await Workbook.read(bytes);
+      const ws2 = Workbook.getWorksheet(wb2, "S")!;
+      const t2 = Table.get(ws2, "Plain")!;
+      expect(Cell.getDisplayText(ws2, "A4")).toBe("");
+      expect(Table.getColumnTotalsRowLabel(Table.getColumn(t2, 0)!)).toBeUndefined();
+      // An edit of the table read back does not add it either.
+      Table.addRow(t2, ["c", 3]);
+      expect(Cell.getValue(ws2, "A5")).toBeNull();
+
+      const saved = await Workbook.toBuffer(wb2);
+      expect(await tableXml(saved)).not.toContain("totalsRowLabel");
+      const sheetXml = new TextDecoder().decode(
+        (await extractAll(saved)).get("xl/worksheets/sheet1.xml")!.data
+      );
+      expect(sheetXml).not.toContain('r="A5"');
+    });
+
+    it("labels the first column Total when the totals row is switched on, unless it has a label or a function", () => {
+      const wb = Workbook.create();
+      const ws = Workbook.addWorksheet(wb, "S");
+      const t = Table.add(ws, {
+        name: "Switch",
+        ref: "A1",
+        columns: [{ name: "Name" }, { name: "Amount" }],
+        rows: [["a", 1]]
+      });
+      Table.setTotalsRow(t, true);
+      expect(Cell.getValue(ws, "A3")).toBe("Total");
+
+      Table.setColumnTotalsRowLabel(Table.getColumn(t, 0)!, "Sum");
+      Table.setTotalsRow(t, false);
+      Table.setTotalsRow(t, true);
+      expect(Cell.getValue(ws, "A3")).toBe("Sum");
+
+      // Switching it on again when it is already on is not switching it on.
+      Table.setColumnTotalsRowLabel(Table.getColumn(t, 0)!, undefined);
+      Table.setTotalsRow(t, true);
+      expect(Cell.getValue(ws, "A3")).toBeNull();
     });
 
     it("Table.add never adopts a result cached in the sheet, even under the same formula", () => {

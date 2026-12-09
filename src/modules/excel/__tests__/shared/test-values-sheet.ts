@@ -294,7 +294,9 @@ export const values = {
         const colNumber = index + 1;
         const cell = cellAt(ws, rowNumber, colNumber);
         expect(cellGetValue(cell)).toBe(alignment.text);
-        expect(cellAlignment(cell)).toEqual(alignment.alignment);
+        // `bottom` is the default vertical alignment, and a file that spells it out reads as one that does not.
+        const { vertical, ...rest } = alignment.alignment;
+        expect(cellAlignment(cell)).toEqual(vertical === "bottom" ? rest : alignment.alignment);
       });
 
       if (options.checkBadAlignments) {

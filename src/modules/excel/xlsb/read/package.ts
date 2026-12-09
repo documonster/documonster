@@ -16,6 +16,7 @@
 
 import { extractAll } from "@archive/unzip/extract";
 import { cellSetComment } from "@excel/core/cell";
+import { columnToModel } from "@excel/core/column";
 import { dataValidationAdd } from "@excel/core/data-validations";
 // The public cell surface, on purpose: setting a value through it is what keeps dimensions,
 // row materialisation and shared-string bookkeeping consistent.
@@ -23,6 +24,7 @@ import type { FormCheckboxModel, LegacyControlModel } from "@excel/core/form-con
 import { formCheckboxFromModel } from "@excel/core/form-control";
 import { boundsRef } from "@excel/core/hyperlink";
 import { imageCreate } from "@excel/core/image";
+import { withKeptAttributes } from "@excel/core/kept-attributes";
 import { adoptWorkbookContents, loadDefinedNamesModel } from "@excel/core/model-load";
 import { noteAsRead } from "@excel/core/note";
 import type { OpaqueSourceRelationship } from "@excel/core/opaque-part";
@@ -54,27 +56,35 @@ import {
   getWorksheets,
   isNormalCellStyleName
 } from "@excel/core/workbook-core";
+import type { ExternalLinkModel } from "@excel/core/workbook-model";
 import { getWorkbookModelForHash } from "@excel/core/workbook-model";
 import { addWorksheet, createWorkbook } from "@excel/core/workbook.browser";
 import {
   addBackgroundImage,
   mergeCells,
   getColumn as worksheetColumn,
-  getRow as worksheetRow,
-  setHeaderFooterImage
+  getRow as worksheetRow
 } from "@excel/core/worksheet";
 import type { Worksheet } from "@excel/core/worksheet";
-import { getCell, setStyledBlankRanges, type WorksheetData } from "@excel/core/worksheet-core";
+import {
+  getCell,
+  setColumnFormatAsRead,
+  setRowFormatAsRead,
+  setStyledBlankRanges,
+  type WorksheetData
+} from "@excel/core/worksheet-core";
 import { ExcelPackageError, XlsbFormulaDecodeError, XlsbParseError } from "@excel/errors";
-import { setStyle, setValue } from "@excel/surface/cell";
-import { setStyle as setColumnStyle, setWidth as setColumnWidth } from "@excel/surface/column";
-import { setHeight as setRowHeight, setStyle as setRowStyle } from "@excel/surface/row";
+import { setValue } from "@excel/surface/cell";
+import { setWidth as setColumnWidth } from "@excel/surface/column";
+import { setHeight as setRowHeight } from "@excel/surface/row";
 import type { Style } from "@excel/types";
 import { decodeCell, encodeCol } from "@excel/utils/address";
 import { containerReadError, containerReadLimits } from "@excel/utils/container-errors";
 import type { ContainerReadOptions } from "@excel/utils/container-errors";
 import { mediaFromDrawingAnchors } from "@excel/utils/drawing-utils";
+import { parseHeaderImageShapeName } from "@excel/utils/header-image-section";
 import { basedOnFormat, statePlainFacets } from "@excel/utils/inherited-format";
+import { modelSheetPixels } from "@excel/utils/note-geometry";
 import { assignNumFmtId, showsDate } from "@excel/utils/num-fmt-id";
 import { OOXML_PATHS } from "@excel/utils/ooxml-paths";
 import {
@@ -89,6 +99,7 @@ import { slideValidation, validationAnchor } from "@excel/utils/validation-ancho
 import { iterateInterpretableRecords } from "@excel/xlsb/binary";
 import { readCommentsPart } from "@excel/xlsb/comments";
 import { XLSB_WORKBOOK_PART as WORKBOOK_PART } from "@excel/xlsb/detect";
+import { readExternalLinkPart } from "@excel/xlsb/external-links";
 import { formulaText } from "@excel/xlsb/formula/ptg";
 import { readDynamicArrayCellMetadata } from "@excel/xlsb/metadata";
 import { modelHash } from "@excel/xlsb/model-hash";
@@ -116,6 +127,7 @@ import {
   parsePersonList,
   parseThreadedComments
 } from "@excel/xlsx/xform/comment/threaded-comments-parse";
+import { type VmlNoteShape, withVmlNote } from "@excel/xlsx/xform/comment/vml-note";
 import { pairCtrlProps } from "@excel/xlsx/xform/drawing/ctrl-prop-pairing";
 import { parseXformStream } from "@excel/xlsx/xform/parse-xform";
 import { appendAll } from "@utils/array";
@@ -388,10 +400,12 @@ async function readInto(
     undefinedNames,
     malformedSheets,
     date1904,
+    workbookProperties,
     calcProperties,
     bookViews,
     bookProtection,
-    pivotCaches
+    pivotCaches,
+    externalLinkRelIds
   } = readWorkbookPart(workbookPart, WORKBOOK_PART, relId => {
     // An external workbook's sheet names are in its link part, which the workbook names by relationship.
     const target = workbookRelationships(entries).get(relId);
@@ -400,9 +414,18 @@ async function readInto(
   });
   // Recorded on the workbook so a caller sees what the file said, and so a later write can
   // reproduce the epoch rather than silently normalising every date to 1900.
-  workbook.properties = { ...workbook.properties, date1904 };
+  workbook.properties = withKeptAttributes(
+    { ...workbook.properties, date1904 },
+    "workbookPr",
+    workbookProperties
+  );
   if (calcProperties !== undefined) {
-    workbook.calcProperties = { ...workbook.calcProperties, ...calcProperties };
+    const { kept, ...modelled } = calcProperties;
+    workbook.calcProperties = withKeptAttributes(
+      { ...workbook.calcProperties, ...modelled },
+      "calcPr",
+      kept
+    );
   }
   if (bookViews !== undefined && bookViews.length > 0) {
     workbook.views = bookViews as never;
@@ -588,6 +611,35 @@ async function readInto(
   // a hyperlink's destination is an external relationship. So the sheet-level lookup below reads from
   // here instead of from the opaque graph.
   const relationshipsBySource = readRelationshipsBySource(entries);
+  // The other workbooks the formulas read: each link part's target, sheets and cached values, numbered as the formulas
+  // number them — by the order of their `BrtSupBookSrc` records.
+  const linkRelationships = workbookRelationships(entries);
+  const externalLinks: ExternalLinkModel[] = [];
+  for (const [position, relId] of externalLinkRelIds.entries()) {
+    const target = relId === undefined ? undefined : linkRelationships.get(relId);
+    const bytes = target === undefined ? undefined : findPart(entries, target.path);
+    const link = bytes === undefined ? undefined : readExternalLinkPart(bytes, target!.path);
+    const bookRel = (relationshipsBySource.get(target?.path ?? "") ?? []).find(
+      relationship => relationship.id === link?.relationshipId
+    );
+    if (link === undefined || bookRel === undefined) {
+      dropFromWorkbook(
+        losses,
+        `workbook: external workbook link [${position + 1}], whose part does not name the workbook`
+      );
+      continue;
+    }
+    externalLinks.push({
+      index: position + 1,
+      target: bookRel.target,
+      targetMode: bookRel.targetMode === "External" ? "External" : "Internal",
+      sheetNames: [...link.sheetNames],
+      cachedValues: link.cachedValues
+    });
+  }
+  if (externalLinks.length > 0) {
+    workbook.externalLinks = externalLinks;
+  }
   // **A VML drawing whose notes are parsed is regenerated, so it must not also be preserved.**
   //
   // A note needs two parts: the text, and a legacy VML drawing that gives it a box. The text is parsed here and both
@@ -610,12 +662,29 @@ async function readInto(
   const vmlCheckboxes = new Map<string, FormCheckboxModel[]>();
   /** The same part's other controls (buttons, list boxes, …), kept as read. */
   const vmlLegacyControls = new Map<string, LegacyControlModel[]>();
+  /** The same part's note shapes, as `VmlShapeXform` parses them. */
+  const vmlNotes = new Map<string, readonly VmlNoteShape[]>();
   /** `sheetPath#rId` of each drawing regenerated from the model rather than preserved. */
   const bridgeOnlyDrawings = new Set<string>();
   /** The same drawings when they hold pictures, which the sheet loop reads into the model. */
   const pictureDrawings = new Map<string, { path: string; xml: string }>();
-  /** Workbook media read from those drawings, by part path, so sheets sharing an image share one. */
-  const drawingMedia = new Map<string, number>();
+  /** Workbook media read from image parts, by part path, so every picture of one part shares one medium. */
+  const imageParts = new Map<string, number>();
+  /** The workbook medium of the image part at `target`: registered the first time a picture names it. */
+  const workbookImageOf = (target: string, bytes: Uint8Array): number => {
+    const key = target.toLowerCase();
+    let id = imageParts.get(key);
+    if (id === undefined) {
+      id = Number(
+        registerWorkbookImage(workbook, {
+          buffer: bytes,
+          extension: (target.split(".").pop() ?? "png").toLowerCase()
+        } as never)
+      );
+      imageParts.set(key, id);
+    }
+    return id;
+  };
   /** The image parts those drawings name: no longer preserved once nothing that is preserved names them. */
   const pictureMedia = new Set<string>();
   for (const [source, relationships] of relationshipsBySource) {
@@ -635,6 +704,12 @@ async function readInto(
         continue;
       }
       const parsed = await parseVmlDrawing(bytes, target!);
+      // The notes' shapes, for their boxes: the comments part holds only their text.
+      // `VmlDrawingModel` types `comments` as what the writer renders; parsed, each is the shape's own model.
+      const noteShapes = (parsed?.comments ?? []) as unknown as readonly VmlNoteShape[];
+      if (noteShapes.length > 0) {
+        vmlNotes.set(target!.toLowerCase(), noteShapes);
+      }
       const checkboxes = parsed?.formControls ?? [];
       const legacyControls = parsed?.legacyControls ?? [];
       if (checkboxes.length === 0 && legacyControls.length === 0) {
@@ -952,7 +1027,7 @@ async function readInto(
         pictures,
         relationshipsBySource.get(pictures.path) ?? [],
         entries,
-        drawingMedia
+        workbookImageOf
       );
     }
 
@@ -970,7 +1045,7 @@ async function readInto(
         setColumnWidth(worksheet, index, column.widthCharacters);
         const style = styleWithNumberFormatId(styles, column.styleIndex);
         if (Object.keys(style).length > 0) {
-          setColumnStyle(worksheet, index, style);
+          setColumnFormatAsRead(worksheet as WorksheetData, index, style);
         }
         // Hidden, grouped, collapsed and best-fit, plus whether the width was the author's. Only the width
         // and the style used to come back, so a hidden column returned as an ordinary one — and the next
@@ -998,7 +1073,7 @@ async function readInto(
     for (const [row, index] of read.rowStyles) {
       const style = styleWithNumberFormatId(styles, index);
       if (Object.keys(style).length > 0) {
-        setRowStyle(worksheet, row, style);
+        setRowFormatAsRead(worksheet as WorksheetData, row, style);
       }
     }
 
@@ -1266,21 +1341,29 @@ async function readInto(
             );
             continue;
           }
-          const imageId = registerWorkbookImage(workbook, {
-            buffer: imageBytes,
-            extension: (imageTarget!.split(".").pop() ?? "png").toLowerCase()
-          } as never);
-          setHeaderFooterImage(worksheet, {
-            imageId,
-            position: shape.position,
-            ...(shape.width === undefined ? {} : { width: shape.width }),
-            ...(shape.height === undefined ? {} : { height: shape.height })
-          } as never);
-          // The shape as read, so the picture keeps its title, washout and crop — see `vmlShape`.
-          const placed = worksheet._media.at(-1);
-          if (placed?.type === "headerImage" && shape.shape !== undefined) {
-            placed.vmlShape = shape.shape;
+          const section = parseHeaderImageShapeName(shape.position);
+          if (section === undefined) {
+            dropFromSheet(
+              losses,
+              owner,
+              `${name}: header image in a section named ${shape.position}`
+            );
+            continue;
           }
+          const imageId = workbookImageOf(imageTarget!, imageBytes);
+          // Taken as the file holds it, beside the header and footer text that already names it with `&G`.
+          worksheet._media.push(
+            imageCreate(worksheet as never, {
+              type: "headerImage",
+              imageId: String(imageId),
+              position: section.section,
+              ...(section.pages === "odd" ? {} : { applyTo: section.pages }),
+              ...(shape.width === undefined ? {} : { headerWidth: shape.width }),
+              ...(shape.height === undefined ? {} : { headerHeight: shape.height }),
+              // The shape as read, so the picture keeps its title, washout and crop — see `vmlShape`.
+              ...(shape.shape === undefined ? {} : { vmlShape: shape.shape })
+            })
+          );
         }
       }
     }
@@ -1297,12 +1380,7 @@ async function readInto(
           : resolveRelationshipTarget(path, relationship.target, relationship.targetMode);
       const bytes = target === undefined ? undefined : findPart(entries, target);
       if (bytes !== undefined) {
-        const extension = (target!.split(".").pop() ?? "png").toLowerCase();
-        const imageId = registerWorkbookImage(workbook, {
-          buffer: bytes,
-          extension
-        } as never);
-        addBackgroundImage(worksheet, imageId as never);
+        addBackgroundImage(worksheet, workbookImageOf(target!, bytes) as never);
       } else {
         dropFromSheet(
           losses,
@@ -1418,12 +1496,43 @@ async function readInto(
       }
     }
 
+    // Each note's shape, by its cell, from the sheet's VML — what the XLSX reader joins to its notes too.
+    const noteShapes = new Map<string, VmlNoteShape>();
+    for (const relationship of relationshipsBySource.get(path) ?? []) {
+      if (relationship.type !== RelType.VmlDrawing) {
+        continue;
+      }
+      const target = resolveRelationshipTarget(path, relationship.target, relationship.targetMode);
+      for (const shape of vmlNotes.get(target?.toLowerCase() ?? "") ?? []) {
+        if (typeof shape.row === "number" && typeof shape.col === "number") {
+          noteShapes.set(`${shape.row - 1}:${shape.col - 1}`, shape);
+        }
+      }
+    }
+    // Measured over the sheet as read: its row heights and default sizes are applied to the worksheet only below.
+    const notePixels =
+      noteShapes.size === 0
+        ? undefined
+        : modelSheetPixels({
+            cols: columnToModel(worksheet._columns) ?? [],
+            rows: [...read.rowHeights].map(([number, height]) => ({ number, height })),
+            properties: { ...worksheet.properties, ...read.formatInfo, ...read.sheetProperties }
+          });
     for (const comment of comments) {
       // Through the cell rather than the model: a note is attached to a `CellData`, and the setter
       // owns the default margins, protection and `editAs` block that Excel expects alongside the
       // text. Assigning `comment` directly would produce a note Excel renders without a box.
       const cell = getCell(worksheet, comment.ref);
-      cellSetComment(cell, noteAsRead({ texts: [...comment.texts] }));
+      const { r, c } = decodeCell(comment.ref);
+      const shape = noteShapes.get(`${r}:${c}`);
+      cellSetComment(
+        cell,
+        noteAsRead(
+          shape === undefined
+            ? { texts: [...comment.texts] }
+            : withVmlNote({ texts: [...comment.texts] }, shape, { row: r, col: c }, notePixels!)
+        )
+      );
     }
 
     // Hyperlinks. `BrtHLink` names a relationship, not a URL: the destination is a
@@ -1747,30 +1856,16 @@ function applyCellFormat(
   // The one real difference is where the number format comes from. `styleAt` reads it from the style table by index,
   // which is right for a row or a column; a *cell* carries an already-resolved `numberFormat` — the reader put it there —
   // and that takes precedence. `readStyles` normalises `General` to undefined, so presence is the only check needed.
-  if (cell.styleIndex === 0) {
-    // The default format — see `styleAt`.
-    return;
-  }
-  // A cell inheriting nothing from its row or column takes its format whole, through one frozen object per format
-  // shared by every cell naming it — as the XLSX and `.xls` readers' cells do. `Cell.setStyle` copies at the public
-  // boundary, which cost an object per cell: about 140 bytes of retained heap each on a 1.3M-cell workbook. A cell
-  // under a styled row or column still merges, so the facets its format leaves unstated stay the row's.
-  const shared = sharedCellFormat(styles, cell);
-  if (shared === undefined) {
-    return;
-  }
+  // **A cell the sheet holds has its own format, whole.** Its `iStyleRef` names a complete format — format 0, the
+  // default, included — and Excel shows it as it is, whatever its row or column is formatted with: a row's or a
+  // column's format is what a cell the sheet does *not* hold shows. Getting the cell gave it its row's or column's
+  // style, which merging the cell's format into let the facets its format leaves plain show the row's instead.
+  //
+  // One frozen object per format is shared by every cell naming it — as the XLSX and `.xls` readers' cells do.
+  // `Cell.setStyle` copies at the public boundary, which cost an object per cell: about 140 bytes of retained heap
+  // each on a 1.3M-cell workbook.
   const target = getCell(worksheet, address);
-  if (Object.keys(target.style).length === 0) {
-    shareCellStyle(target, shared);
-    return;
-  }
-  const style: Partial<Style> =
-    cell.numberFormat === undefined
-      ? styleWithNumberFormatId(styles, cell.styleIndex)
-      : { ...styleAt(styles, cell.styleIndex), numFmt: cell.numberFormat };
-  if (Object.keys(style).length > 0) {
-    setStyle(worksheet, address, style);
-  }
+  shareCellStyle(target, cell.styleIndex === 0 ? undefined : sharedCellFormat(styles, cell));
 }
 
 /**
@@ -2010,7 +2105,7 @@ async function readDrawingPictures(
   drawing: { path: string; xml: string },
   relationships: readonly { id: string; type: string; target: string; targetMode?: string }[],
   entries: Awaited<ReturnType<typeof extractAll>>,
-  drawingMedia: Map<string, number>
+  workbookImageOf: (target: string, bytes: Uint8Array) => number
 ): Promise<void> {
   const { DrawingXform } = await import("@excel/xlsx/xform/drawing/drawing-xform");
   const xform = new DrawingXform();
@@ -2053,17 +2148,7 @@ async function readDrawingPictures(
     if (bytes === undefined) {
       continue;
     }
-    const key = target!.toLowerCase();
-    let id = drawingMedia.get(key);
-    if (id === undefined) {
-      id = Number(
-        registerWorkbookImage(workbook, {
-          buffer: bytes,
-          extension: (target!.split(".").pop() ?? "png").toLowerCase()
-        } as never)
-      );
-      drawingMedia.set(key, id);
-    }
+    const id = workbookImageOf(target!, bytes);
     // Keyed as the reconcile reads a target: the file name after `/media/`.
     mediaIndex[relationship.target.replace(/^.*\/media\//, "")] = media.length;
     media.push({ index: id });
@@ -2268,6 +2353,8 @@ function interpretedPaths(
  *   write composes them from the model. Keeping the original too produced a package with both `comments1.xml`
  *   and `comments1.bin`, with the sheet's relationship pointing at the `.bin` — seventeen example workbooks came
  *   out that way, and the self-check reported it as `rels-type-target-mismatch` rather than as duplication.
+ * - **External link parts** are parsed into `externalLinks` (`readExternalLinkPart`), which both writers compose
+ *   again; kept as well, an XLSX write dropped them (it writes no `.bin` part) and an XLSB write named each twice.
  * - **A theme and a pivot table are not**, even though writers here can produce both. An XLSB theme is preserved
  *   verbatim and the built-in one stands down for it; a pivot table read from an XLSB is carried through as
  *   opaque parts because the binary cache is kept rather than rebuilt. Excluding them broke exactly the tests
@@ -2276,7 +2363,8 @@ function interpretedPaths(
  * Everything else — `xl/media/*`, VML, `docProps/custom.xml`, a VBA project, printer settings — passes through
  * because nothing reads it either.
  */
-const PARSED_PART = /^xl\/(?:comments\d*\.(?:bin|xml)|threadedComments\/)/i;
+const PARSED_PART =
+  /^xl\/(?:comments\d*\.(?:bin|xml)|threadedComments\/|externalLinks\/externalLink\d*\.bin$)/i;
 
 /** Bytes of every entry the reader did not interpret, keyed by path. */
 function opaqueCandidates(
@@ -2409,6 +2497,8 @@ function formatAt(
     ...(styles.borders[index] === undefined ? {} : { border: styles.borders[index] }),
     ...(styles.alignments[index] === undefined ? {} : { alignment: styles.alignments[index] }),
     ...(styles.protections[index] === undefined ? {} : { protection: styles.protections[index] }),
+    // Beside the facets, where the XLSX reader puts them (`StyleModelEntry`), for a writer to put back.
+    ...styles.xfFlags[index],
     ...(styleName === undefined ? {} : { styleName })
   };
   // A plain facet what the format is based on sets is stated — see `statePlainFacets`: its named style's, else the

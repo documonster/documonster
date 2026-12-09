@@ -7,6 +7,12 @@ export const drawing13 = {
         editAs: "oneCell"
       },
       picture: {
+        // What the markup says that the model does not hold, kept as read.
+        _keptAttributes: {
+          cNvPicPr: {},
+          cNvPr: { name: "Picture 1" },
+          picLocks: { noChangeAspect: "1" }
+        },
         rId: "rId1",
         hyperlinks: {
           tooltip: "documonster",
@@ -30,6 +36,12 @@ export const drawing13 = {
         editAs: "oneCell"
       },
       picture: {
+        // What the markup says that the model does not hold, kept as read.
+        _keptAttributes: {
+          cNvPicPr: {},
+          cNvPr: { name: "Picture 2" },
+          picLocks: { noChangeAspect: "1" }
+        },
         rId: "rId2",
         xfrmOffX: 0,
         xfrmOffY: 0,

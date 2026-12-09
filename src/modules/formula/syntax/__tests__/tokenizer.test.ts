@@ -559,6 +559,22 @@ describe("tokenizer — external refs and unknown characters", () => {
     expect((toks[0] as ErrorToken).value).toBe("#REF!");
   });
 
+  it.each([
+    "SUM([1]Sheet1:Sheet2!A1)",
+    "SUM([1]Sheet1:Sheet2!A1:B3)",
+    "SUM([Book]'Sheet One'!A1,2)"
+  ])("takes an external span of sheets or a quoted sheet with a space whole: %s", formula => {
+    // Excel writes a span across another workbook's sheets unquoted; it is one reference, not a structured one.
+    const toks = tokenize(formula);
+    expect(toks.map(token => token.type)).toEqual([
+      TokenType.Function,
+      TokenType.OpenParen,
+      TokenType.Error,
+      ...(formula.endsWith(",2)") ? [TokenType.Comma, TokenType.Number] : []),
+      TokenType.CloseParen
+    ]);
+  });
+
   it("emits #REF! for a numerically-indexed external ref like [1]Sheet1!A1", () => {
     const toks = tokenize("[1]Sheet1!A1");
     expect(toks).toHaveLength(1);

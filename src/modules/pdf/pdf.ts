@@ -97,10 +97,10 @@ export interface PdfColumn {
 
 /** An image to embed in a sheet. */
 export interface PdfImage {
-  /** Raw image bytes (JPEG or PNG). */
+  /** Raw image bytes: JPEG, PNG, or an EMF or WMF, which is drawn as vectors. */
   data: Uint8Array;
   /** Image format. */
-  format: "jpeg" | "png";
+  format: "jpeg" | "png" | "emf" | "wmf";
   /**
    * Top-left column position (0-indexed).
    * This is relative to the final sheet grid — if column headers are used,

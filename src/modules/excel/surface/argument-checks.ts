@@ -4,7 +4,10 @@
  */
 import { isNoteData } from "@excel/core/note";
 import { getImage } from "@excel/core/workbook-core";
-import type { HeaderFooterImageOptions } from "@excel/core/worksheet";
+import type {
+  HeaderFooterImageOptions,
+  HeaderFooterImageRemoveOptions
+} from "@excel/core/worksheet";
 import type { WorksheetData } from "@excel/core/worksheet-core";
 import { getSheetWorkbook } from "@excel/core/worksheet-core";
 import { ExcelImageError } from "@excel/errors";
@@ -185,6 +188,8 @@ export function checkNote(where: string, argument: string, note: unknown): void 
   check.string(`${argument}.anchor`, note.anchor);
   check.number(`${argument}.width`, note.width, { min: 0 });
   check.number(`${argument}.height`, note.height, { min: 0 });
+  check.number(`${argument}.left`, note.left);
+  check.number(`${argument}.top`, note.top);
 }
 
 /** A corner of an auto-filter: an `A1` cell, or 1-based `{ row, col }`. */
@@ -229,6 +234,13 @@ export const headerFooterImageOptionsSchema = s.object({
 const _headerFooterImageOptionsMatch: SchemaMatches<
   typeof headerFooterImageOptionsSchema,
   HeaderFooterImageOptions
+> = true;
+
+/** `HeaderFooterImage.remove`'s options. */
+export const headerFooterImageRemoveOptionsSchema = s.object({ applyTo: applyTo() });
+const _headerFooterImageRemoveOptionsMatch: SchemaMatches<
+  typeof headerFooterImageRemoveOptionsSchema,
+  HeaderFooterImageRemoveOptions
 > = true;
 
 /** `Watermark.set`'s options. */

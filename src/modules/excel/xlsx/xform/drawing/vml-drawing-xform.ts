@@ -37,7 +37,10 @@ interface VmlHeaderImageModel {
   width?: number;
   /** Image height in points */
   height?: number;
-  /** Excel header/footer section id: LH, CH, RH, LF, CF, or RF. */
+  /**
+   * The shape's name, which says its section and pages: `LH` … `RF`, with `EVEN` or `FIRST` after it for the even
+   * pages' or the first page's header or footer (see `utils/header-image-section.ts`).
+   */
   position?: string;
   /**
    * The `<v:shape>` as read, so a rewrite keeps what Excel's Format Picture dialog put on it — the
@@ -94,8 +97,8 @@ class VmlDrawingXform extends BaseXform<VmlDrawingModel> {
     const formControls = renderModel.formControls;
     const declaredHeaderImages =
       renderModel.headerImages ?? (renderModel.headerImage ? [renderModel.headerImage] : []);
-    // Excel holds at most one image per header/footer section, and a VML part
-    // must not repeat a shape id. Keep the last declaration per section.
+    // Excel holds at most one image per header/footer section and pages, and a VML part
+    // must not repeat a shape id. Keep the last declaration per shape name.
     const headerImages = [
       ...new Map(
         declaredHeaderImages.map(image => [image.position ?? "CH", image] as const)

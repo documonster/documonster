@@ -48,13 +48,15 @@ class DxfXform extends BaseXform {
 
     this.map = {
       alignment: new AlignmentXform(true),
-      border: new BorderXform(),
+      // All three in their differential form: a differential format's edges, flags and protection are instructions
+      // where they are stated and leave the cell's alone where they are not.
+      border: new BorderXform(true),
       // Both in their differential form: in a `<dxf>` an absent `patternType` and an explicit
       // `<b val="0"/>` each mean something a cell's fill and font do not. See the two xforms.
       fill: new FillXform(true),
       font: new FontXform(FontXform.DIFFERENTIAL_OPTIONS),
       numFmt: new NumFmtXform(),
-      protection: new ProtectionXform(),
+      protection: new ProtectionXform(true),
       extLst: new PreservedSubtreeXform()
     };
     this.unknownDepth = 0;

@@ -7,6 +7,8 @@ class UnderlineXform extends BaseXform {
   static Attributes: Record<string, XmlAttributes> = {
     single: {},
     double: { val: "double" },
+    // Stated so a differential format can take an underline away; a cell's font with none simply has none.
+    none: { val: "none" },
     singleAccounting: { val: "singleAccounting" },
     doubleAccounting: { val: "doubleAccounting" }
   };
@@ -35,7 +37,9 @@ class UnderlineXform extends BaseXform {
 
   parseOpen(node: ParseOpenTag): void {
     if (node.name === "u") {
-      this.model = node.attributes.val || true;
+      // `single` is the default: `<u/>` and `<u val="single"/>` are one underline, read as one.
+      const val = node.attributes.val;
+      this.model = val === undefined || val === "single" ? true : val;
     }
   }
 

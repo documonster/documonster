@@ -44,7 +44,8 @@ import {
   ATTRIBUTE_MASK,
   encodeAlignmentAndProtection,
   readAlignment,
-  readProtection
+  readProtection,
+  readXfFlags
 } from "@excel/xlsb/alignment";
 import {
   encodeBiffRecords,
@@ -59,7 +60,7 @@ import { encodeDxf, readDxf } from "@excel/xlsb/dxf";
 import { MANDATORY_FILL_PATTERNS, encodeFill, mandatoryFill, readFill } from "@excel/xlsb/fill";
 import { defaultFont, encodeFont, readFont, unmodelledFlagsOf } from "@excel/xlsb/font";
 import { requireRecordSpec, recordSpec } from "@excel/xlsb/spec/records";
-import type { StyleFacets } from "@excel/xlsb/write/types";
+import type { StyleFacets, XfFlags } from "@excel/xlsb/write/types";
 import {
   builtinNumberFormat,
   builtinNumberFormatId,
@@ -136,6 +137,8 @@ export interface StyleTable {
   readonly alignments: readonly (Partial<Alignment> | undefined)[];
   /** Protection for each cell-format index, or `undefined` where it is Excel's default (locked). */
   readonly protections: readonly (Partial<Protection> | undefined)[];
+  /** Each cell format's `quotePrefix` and `pivotButton`, put on its style beside the facets. */
+  readonly xfFlags: readonly (XfFlags | undefined)[];
   /**
    * Font attributes a `BrtFont` carried that this reader does not model, counted by field.
    *
@@ -263,6 +266,7 @@ export function createStylesReader(part: string): {
   const borders: (Partial<Borders> | undefined)[] = [];
   const alignments: (Partial<Alignment> | undefined)[] = [];
   const protections: (Partial<Protection> | undefined)[] = [];
+  const xfFlags: (XfFlags | undefined)[] = [];
   let unmodelledFontFlags = 0;
   const dxfUnread: string[] = [];
   const danglingFormats: string[] = [];
@@ -379,6 +383,7 @@ export function createStylesReader(part: string): {
           borders.push(undefined);
           alignments.push(undefined);
           protections.push(undefined);
+          xfFlags.push(undefined);
           break;
         }
         const id = new XlsbReader(record.payload, XF_FORMAT_OFFSET, part).readUint16();
@@ -396,6 +401,7 @@ export function createStylesReader(part: string): {
         borders.push(own.border);
         alignments.push(own.alignment);
         protections.push(own.protection);
+        xfFlags.push(readXfFlags(record.payload));
         break;
       }
       default:
@@ -436,6 +442,7 @@ export function createStylesReader(part: string): {
       }),
       alignments,
       protections,
+      xfFlags,
       unmodelledFontFlags,
       dxfUnread,
       danglingFormats,
@@ -467,7 +474,8 @@ export function internStyle(
       fill: owner.fill,
       border: owner.border,
       alignment: owner.alignment,
-      protection: owner.protection
+      protection: owner.protection,
+      xfFlags: owner.xfFlags
     },
     options
   );
@@ -490,6 +498,8 @@ export interface InternedFormat {
   readonly border?: Partial<Borders> | undefined;
   readonly alignment?: Partial<Alignment> | undefined;
   readonly protection?: Partial<Protection> | undefined;
+  /** `quotePrefix` and `pivotButton`: `f123Prefix` and `fSxButton`. */
+  readonly xfFlags?: XfFlags | undefined;
 }
 
 /**
@@ -650,9 +660,11 @@ export class CellFormatTable {
       fill: format.fill,
       border: keepPlain("border"),
       alignment: keepPlain("alignment"),
-      protection: keepPlain("protection")
+      protection: keepPlain("protection"),
+      xfFlags: format.xfFlags
     };
     const own =
+      entry.xfFlags !== undefined ||
       entry.numberFormat !== undefined ||
       entry.numberFormatId !== undefined ||
       INHERITED_FACETS.some(facet => entry[facet] !== undefined);
@@ -681,8 +693,17 @@ export class CellFormatTable {
   }
 
   private keyed(entry: InternedFormat): { entry: InternedFormat; key: string } {
-    const { numberFormat, numberFormatId, font, fill, border, alignment, protection, parent } =
-      entry;
+    const {
+      numberFormat,
+      numberFormatId,
+      font,
+      fill,
+      border,
+      alignment,
+      protection,
+      parent,
+      xfFlags
+    } = entry;
     // Keys are structural. `JSON.stringify` is stable enough here because every value comes from
     // the same builder in the same field order, and a key collision would only cost a duplicate
     // entry rather than a wrong one.
@@ -693,10 +714,21 @@ export class CellFormatTable {
       border ?? null,
       alignment ?? null,
       protection ?? null,
-      parent ?? 0
+      parent ?? 0,
+      xfFlags ?? null
     ]);
     return {
-      entry: { numberFormat, numberFormatId, font, fill, border, alignment, protection, parent },
+      entry: {
+        numberFormat,
+        numberFormatId,
+        font,
+        fill,
+        border,
+        alignment,
+        protection,
+        parent,
+        xfFlags
+      },
       key
     };
   }
@@ -996,7 +1028,8 @@ export function writeStyles(
         fillIndex: table.fillIndex(entry.fill),
         borderIndex: table.borderIndex(entry.border),
         alignment: entry.alignment,
-        protection: entry.protection
+        protection: entry.protection,
+        xfFlags: entry.xfFlags
       })
     );
   });
@@ -1055,6 +1088,7 @@ export function cellFormat(options: {
   borderIndex?: number;
   alignment?: Partial<Alignment> | undefined;
   protection?: Partial<Protection> | undefined;
+  xfFlags?: XfFlags | undefined;
   /**
    * The parent's own indices, for a cell format: a facet held differently from it is one the format overrides, even
    * at index 0 — General, the first font — as [MS-OI29500] §18.8.45 has `cellXfs` say. Absent for a root format.
@@ -1103,7 +1137,7 @@ export function cellFormat(options: {
       // which is why a border a caller asked for vanished. MS-XLSB 2.4.314 establishes it.
       .writeUint16(options.borderIndex ?? 0)
       .toUint8Array(),
-    encodeAlignmentAndProtection(options.alignment, options.protection, overrides)
+    encodeAlignmentAndProtection(options.alignment, options.protection, overrides, options.xfFlags)
   ]);
 }
 

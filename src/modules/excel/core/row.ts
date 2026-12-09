@@ -9,6 +9,7 @@ import {
   setFacetShared
 } from "@excel/core/cell";
 import { Enums } from "@excel/core/enums";
+import { KEPT_ATTRIBUTES_KEY, type KeptAttributesByTag } from "@excel/core/kept-attributes";
 import { isStoredSpillCell } from "@excel/core/stored-spills";
 import { invalidateSharedCellStyle, sharedCellFacet } from "@excel/core/style-sharing";
 import type { Worksheet } from "@excel/core/worksheet";
@@ -58,6 +59,17 @@ export interface RowData {
   height?: number;
   customHeight?: boolean;
   dyDescent?: number;
+  /**
+   * The row's `collapsed` as the file stated it; absent for a row a caller made, whose state is derived from its
+   * outline level (see {@link rowCollapsed}).
+   * @internal
+   */
+  _collapsed?: boolean;
+  /**
+   * What the row's `<row>` had that nothing here models (`@excel/core/kept-attributes`).
+   * @internal
+   */
+  _keptAttributes?: KeptAttributesByTag;
 }
 
 /**
@@ -242,7 +254,33 @@ export function rowSetOutlineLevel(r: RowData, value: number): void {
   r.outlineLevel = value;
 }
 
+/**
+ * Give `r` what `value` says of the row itself — its height, visibility, outline, format and the attributes kept as
+ * read — and nothing of its cells. Shared by {@link rowSetModel} and the streaming reader, which reads the cells one at
+ * a time, so a row reads the same whichever way it is read.
+ */
+export function rowSetSettings(
+  r: RowData,
+  value: Partial<Omit<RowModel, "cells" | "number">>
+): void {
+  r.height = value.height != null ? value.height : undefined;
+  r.customHeight = value.customHeight != null ? value.customHeight : undefined;
+  r.hidden = value.hidden;
+  r.outlineLevel = value.outlineLevel ?? 0;
+  r.dyDescent = value.dyDescent;
+  r._collapsed = value.collapsed;
+  r._keptAttributes = (value as { [KEPT_ATTRIBUTES_KEY]?: KeptAttributesByTag })[
+    KEPT_ATTRIBUTES_KEY
+  ];
+  r.style = value.style ? structuredClone(value.style) : {};
+}
+
 export function rowCollapsed(r: RowData): boolean {
+  // What the file said, where it said anything: Excel marks the row its collapsed group folds into — the summary row,
+  // which is usually not at the group's own level — so the level alone cannot say.
+  if (r._collapsed !== undefined) {
+    return r._collapsed;
+  }
   return !!(r.outlineLevel && r.outlineLevel >= (r.worksheet.properties.outlineLevelRow ?? 0));
 }
 
@@ -257,11 +295,15 @@ export function rowCarriesSettings(r: {
   readonly style?: Partial<Style>;
   readonly hidden?: boolean;
   readonly outlineLevel?: number;
+  readonly _collapsed?: boolean;
+  readonly _keptAttributes?: KeptAttributesByTag;
 }): boolean {
   return (
     r.height != null ||
     r.hidden === true ||
     (r.outlineLevel ?? 0) > 0 ||
+    r._collapsed === true ||
+    r._keptAttributes !== undefined ||
     (r.style !== undefined && Object.values(r.style).some(facet => facet !== undefined))
   );
 }
@@ -311,7 +353,8 @@ export function rowGetModel(r: RowData): RowModel | null {
         hidden: rowHidden(r),
         outlineLevel: rowOutlineLevel(r),
         collapsed: rowCollapsed(r),
-        dyDescent: r.dyDescent
+        dyDescent: r.dyDescent,
+        ...(r._keptAttributes === undefined ? {} : { [KEPT_ATTRIBUTES_KEY]: r._keptAttributes })
       }
     : null;
 }

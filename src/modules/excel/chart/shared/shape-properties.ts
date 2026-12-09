@@ -31,6 +31,7 @@ import type {
   Bevel
 } from "@excel/chart/model/types";
 import { readColorTransforms } from "@excel/chart/shared/color-transforms";
+import { parseXsdBoolean } from "@utils/xsd-boolean";
 
 // ============================================================================
 // Raw XML access helpers
@@ -930,7 +931,7 @@ function parseEffectList(xml: string): EffectList | undefined {
     if (attrs.rad) {
       result.blur.radius = parseInt(attrs.rad, 10);
     }
-    if (attrs.grow === "1") {
+    if (parseXsdBoolean(attrs.grow)) {
       result.blur.grow = true;
     }
   }
@@ -1026,7 +1027,7 @@ function parseEffectList(xml: string): EffectList | undefined {
     if (attrs.algn) {
       r.alignment = attrs.algn as NonNullable<typeof r.alignment>;
     }
-    if (attrs.rotWithShape === "1") {
+    if (parseXsdBoolean(attrs.rotWithShape)) {
       r.rotateWithShape = true;
     }
     result.reflection = r;
@@ -1062,7 +1063,7 @@ function parseShadowElement(xml: string, tag: string): Shadow | undefined {
   if (attrs.algn) {
     shadow.alignment = attrs.algn as NonNullable<typeof shadow.alignment>;
   }
-  if (attrs.rotWithShape === "1") {
+  if (parseXsdBoolean(attrs.rotWithShape)) {
     shadow.rotateWithShape = true;
   }
   if (attrs.sx) {

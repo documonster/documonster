@@ -1,11 +1,17 @@
 import { BaseXform } from "@excel/xlsx/xform/base-xform";
+import {
+  formatXstringAttribute,
+  parseXsdBoolean,
+  parseXstring
+} from "@excel/xlsx/xform/xsd-values";
 import type { ParseOpenTag, XmlSink } from "@xml/types";
 
 // <cellStyle name="Heading 1" xfId="1" builtinId="16"/>
 //
 // A named cell style entry that maps a style name to a cellStyleXfs index.
 export interface CellStyleModel {
-  name: string;
+  /** Optional in the schema: a style without one is kept as read, but names nothing a cell can be given. */
+  name?: string;
   xfId: number;
   builtinId?: number;
   /** Hidden from the Excel "Cell Styles" gallery. Preserved for round-trip. */
@@ -23,8 +29,8 @@ class CellStyleXform extends BaseXform {
   }
 
   render(xmlStream: XmlSink, model: CellStyleModel): void {
-    const attributes: Record<string, string | number> = {
-      name: model.name,
+    const attributes: Record<string, string | number | undefined> = {
+      name: formatXstringAttribute(model.name),
       xfId: model.xfId
     };
     if (model.builtinId !== undefined) {
@@ -45,7 +51,7 @@ class CellStyleXform extends BaseXform {
   parseOpen(node: ParseOpenTag): boolean {
     if (node.name === "cellStyle") {
       const model: CellStyleModel = {
-        name: node.attributes.name,
+        name: parseXstring(node.attributes.name),
         xfId: parseInt(node.attributes.xfId, 10)
       };
       if (node.attributes.builtinId !== undefined) {
@@ -54,10 +60,10 @@ class CellStyleXform extends BaseXform {
       if (node.attributes.iLevel !== undefined) {
         model.iLevel = parseInt(node.attributes.iLevel, 10);
       }
-      if (node.attributes.hidden === "1") {
+      if (parseXsdBoolean(node.attributes.hidden)) {
         model.hidden = true;
       }
-      if (node.attributes.customBuiltin === "1") {
+      if (parseXsdBoolean(node.attributes.customBuiltin)) {
         model.customBuiltin = true;
       }
       this.model = model;

@@ -3,7 +3,9 @@
   "properties": {
     "defaultRowHeight": 15,
     "dyDescent": 0.25,
-    "tabColor": { "argb": "FF00FF00" },
+    "tabColor": {
+      "argb": "FF00FF00"
+    },
     "outlineLevelCol": 0,
     "outlineLevelRow": 0
   },
@@ -51,64 +53,134 @@
     "showGridLines": true,
     "showRowColHeaders": true
   },
-  "cols": [{ "min": 2, "max": 2, "width": 10.15625, "bestFit": true }],
+  "cols": [
+    {
+      "min": 2,
+      "max": 2,
+      "width": 10.15625,
+      "bestFit": true,
+      "collapsed": false
+    }
+  ],
   "rows": [
     {
       "number": 1,
       "min": 1,
       "max": 2,
       "cells": [
-        { "address": "A1", "type": 3, "value": 0 },
-        { "address": "B1", "type": 3, "value": 1 }
-      ]
+        {
+          "address": "A1",
+          "type": 3,
+          "value": 0
+        },
+        {
+          "address": "B1",
+          "type": 3,
+          "value": 1
+        }
+      ],
+      "collapsed": false
     },
     {
       "number": 2,
       "min": 1,
       "max": 2,
       "cells": [
-        { "address": "A2", "type": 3, "value": 2 },
-        { "address": "B2", "type": 2, "value": 3.14 }
-      ]
+        {
+          "address": "A2",
+          "type": 3,
+          "value": 2
+        },
+        {
+          "address": "B2",
+          "type": 2,
+          "value": 3.14
+        }
+      ],
+      "collapsed": false
     },
     {
       "number": 3,
       "min": 1,
       "max": 2,
       "cells": [
-        { "address": "A3", "type": 3, "value": 3 },
-        { "address": "B3", "type": 2, "value": 5 }
-      ]
+        {
+          "address": "A3",
+          "type": 3,
+          "value": 3
+        },
+        {
+          "address": "B3",
+          "type": 2,
+          "value": 5
+        }
+      ],
+      "collapsed": false
     },
     {
       "number": 4,
       "min": 1,
       "max": 2,
       "cells": [
-        { "address": "A4", "type": 3, "value": 4 },
-        { "address": "B4", "type": 2, "value": 42507, "styleId": 1 }
-      ]
+        {
+          "address": "A4",
+          "type": 3,
+          "value": 4
+        },
+        {
+          "address": "B4",
+          "type": 2,
+          "value": 42507,
+          "styleId": 1
+        }
+      ],
+      "collapsed": false
     },
     {
       "number": 5,
       "min": 1,
       "max": 2,
       "cells": [
-        { "address": "A5", "type": 3, "value": 5 },
-        { "address": "B5", "type": 6, "formula": "B1", "result": "I am Text" }
-      ]
+        {
+          "address": "A5",
+          "type": 3,
+          "value": 5
+        },
+        {
+          "address": "B5",
+          "type": 6,
+          "formula": "B1",
+          "result": "I am Text"
+        }
+      ],
+      "collapsed": false
     },
     {
       "number": 6,
       "min": 1,
       "max": 2,
       "cells": [
-        { "address": "A6", "type": 3, "value": 6 },
-        { "address": "B6", "type": 3, "value": 7, "styleId": 2 }
-      ]
+        {
+          "address": "A6",
+          "type": 3,
+          "value": 6
+        },
+        {
+          "address": "B6",
+          "type": 3,
+          "value": 7,
+          "styleId": 2
+        }
+      ],
+      "collapsed": false
     }
   ],
-  "hyperlinks": [{ "address": "B6", "rId": "rId1" }],
+  "hyperlinks": [
+    {
+      "address": "B6",
+      "rId": "rId1"
+    }
+  ],
   "headerFooter": {
     "oddHeader": "&C&KCCCCCC&\"Aril\"2 documonster",
     "oddFooter": "&Ldocumonster&C&F&RPage &P",

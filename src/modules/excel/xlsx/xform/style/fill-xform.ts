@@ -1,6 +1,7 @@
 import type { Color } from "@excel/types";
 import { BaseXform } from "@excel/xlsx/xform/base-xform";
 import { ColorXform } from "@excel/xlsx/xform/style/color-xform";
+import { parseXsdFloat } from "@excel/xlsx/xform/xsd-values";
 import type { ParseOpenTag, XmlSink } from "@xml/types";
 
 interface StopModel {
@@ -258,10 +259,12 @@ class GradientFillXform extends BaseXform {
         const model = (this.model = { stops: [] } as Partial<GradientFillModel> & {
           stops: StopModel[];
         });
-        if (node.attributes.degree) {
+        // `type` decides the kind, and defaults to `linear`; a linear gradient's `degree` (`xsd:double`) defaults to 0.
+        const type = node.attributes.type ?? "linear";
+        if (type === "linear") {
           model.gradient = "angle";
-          model.degree = parseInt(node.attributes.degree, 10);
-        } else if (node.attributes.type === "path") {
+          model.degree = parseXsdFloat(node.attributes.degree) ?? 0;
+        } else if (type === "path") {
           model.gradient = "path";
           model.center = {
             left: node.attributes.left ? parseFloat(node.attributes.left) : 0,
@@ -309,11 +312,13 @@ class GradientFillXform extends BaseXform {
 class FillXform extends BaseXform {
   declare public map: { patternFill: PatternFillXform; gradientFill: GradientFillXform };
   declare public parser?: PatternFillXform | GradientFillXform;
+  declare private differential: boolean;
 
   /** @param differential - The fill of a `<dxf>`; see `PatternFillXform`. */
   constructor(differential = false) {
     super();
 
+    this.differential = differential;
     this.map = {
       patternFill: new PatternFillXform(differential),
       gradientFill: new GradientFillXform()
@@ -369,6 +374,15 @@ class FillXform extends BaseXform {
         // The active child fill xform exposes a `name` (pattern/gradient) used
         // as the model's fill type discriminator.
         (this.model as { type?: string }).type = this.parser.name;
+        // A differential format's `<patternFill/>` that states neither a pattern nor a colour changes nothing:
+        // Excel saves it as an empty format.
+        if (
+          this.differential &&
+          Object.keys(this.model as object).length === 1 &&
+          this.parser.name === "pattern"
+        ) {
+          this.model = undefined;
+        }
         this.parser = undefined;
       }
       return true;

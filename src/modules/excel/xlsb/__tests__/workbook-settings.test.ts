@@ -12,7 +12,9 @@ import {
   calculationProperties,
   readBookProtection,
   readBookView,
-  readCalculationProperties
+  readCalculationProperties,
+  readWorkbookProperties,
+  workbookProperties
 } from "@excel/xlsb/defaults";
 import { describe, expect, it } from "vitest";
 
@@ -118,13 +120,78 @@ describe("BrtCalcProp", () => {
   it("reports the count and the delta only when iteration is on", () => {
     // Both are meaningless otherwise — the specification says so of each — so reporting them would
     // present Excel's own defaults as settings a caller made.
-    expect(readCalculationProperties(calculationProperties({}), "test")).toEqual({});
+    expect(readCalculationProperties(calculationProperties({}), "test")).toEqual({ kept: {} });
     expect(
       readCalculationProperties(
         calculationProperties({ iterate: true, iterateCount: 50, iterateDelta: 0.0001 }),
         "test"
       )
     ).toMatchObject({ iterate: true, iterateCount: 50, iterateDelta: 0.0001 });
+  });
+});
+
+/**
+ * `BrtWbProp`'s and `BrtCalcProp`'s flags as the `<workbookPr>` and `<calcPr>` attributes an XLSX read keeps. The
+ * bytes are Microsoft Excel for Mac's: it saved as XLSB an XLSX stating each of these attributes.
+ */
+const hex = (text: string) => Uint8Array.from(text.split(" "), byte => parseInt(byte, 16));
+const toHex = (bytes: Uint8Array) =>
+  [...bytes].map(byte => byte.toString(16).padStart(2, "0")).join(" ");
+
+describe("the workbook and calculation flags, as Excel writes them", () => {
+  const book = {
+    showBorderUnselectedTables: "0",
+    promptedSolutions: "1",
+    showInkAnnotation: "0",
+    backupFile: "1",
+    saveExternalLinkValues: "0",
+    hidePivotFieldList: "1",
+    publishItems: "1",
+    checkCompatibility: "1",
+    showPivotChartFilter: "1",
+    autoCompressPictures: "0",
+    updateLinks: "never",
+    showObjects: "placeholders",
+    codeName: "Cdn"
+  };
+  const bookBytes = "d4 bd 00 00 00 00 00 00 03 00 00 00 43 00 64 00 6e 00";
+
+  it("reads BrtWbProp's flags and code name", () => {
+    expect(readWorkbookProperties(hex(bookBytes), "test")).toEqual({ date1904: false, kept: book });
+    expect(readWorkbookProperties(hex("20 42 01 00 00 00 00 00 00 00 00 00"), "test").kept).toEqual(
+      {
+        updateLinks: "always",
+        showObjects: "none"
+      }
+    );
+  });
+
+  it("writes them as Excel does, its theme version aside", () => {
+    const written = toHex(workbookProperties({ kept: { ...book, defaultThemeVersion: "1" } }));
+    expect(written).toBe(bookBytes.replace(/^(\S+ \S+ \S+ \S+) 00/, "$1 01"));
+  });
+
+  it("reads BrtCalcProp's mode, threads and flags, and writes them as Excel does but for recalcID", () => {
+    const manual = "35 ea 02 00 00 00 00 00 64 00 00 00 fc a9 f1 d2 4d 62 50 3f 01 00 00 00 10 01";
+    const manualKept = {
+      calcMode: "manual",
+      refMode: "R1C1",
+      fullPrecision: "0",
+      calcCompleted: "0",
+      calcOnSave: "0",
+      concurrentCalc: "0",
+      forceFullCalc: "1"
+    };
+    const threads = "35 ea 02 00 02 00 00 00 64 00 00 00 fc a9 f1 d2 4d 62 50 3f 03 00 00 00 ea 00";
+    const threadsKept = { calcMode: "autoNoTable", concurrentManualCount: "3" };
+    for (const [bytes, kept] of [
+      [manual, manualKept],
+      [threads, threadsKept]
+    ] as const) {
+      expect(readCalculationProperties(hex(bytes), "test")).toEqual({ kept });
+      // `recalcID` is written 0 on purpose: see `calculationProperties`.
+      expect(toHex(calculationProperties({ kept }))).toBe(`00 00 00 00${bytes.slice(11)}`);
+    }
   });
 });
 

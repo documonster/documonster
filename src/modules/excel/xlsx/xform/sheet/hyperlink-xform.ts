@@ -1,5 +1,6 @@
 import { isInternalLink } from "@excel/core/hyperlink";
 import { BaseXform } from "@excel/xlsx/xform/base-xform";
+import { formatXstringAttribute, parseXstring } from "@excel/xlsx/xform/xsd-values";
 import type { ParseOpenTag, XmlSink } from "@xml/types";
 
 interface HyperlinkModel {
@@ -27,18 +28,18 @@ class HyperlinkXform extends BaseXform {
       // Strip the leading "#" — OOXML location attribute is without "#"
       xmlStream.leafNode("hyperlink", {
         ref: model.address,
-        tooltip: model.tooltip,
-        location: model.target.slice(1),
-        display: model.display
+        tooltip: formatXstringAttribute(model.tooltip),
+        location: formatXstringAttribute(model.target.slice(1)),
+        display: formatXstringAttribute(model.display)
       });
     } else {
       // External link: use r:id relationship reference, and the place inside the destination when there is one.
       xmlStream.leafNode("hyperlink", {
         ref: model.address,
         "r:id": model.rId,
-        tooltip: model.tooltip,
-        location: model.location,
-        display: model.display
+        tooltip: formatXstringAttribute(model.tooltip),
+        location: formatXstringAttribute(model.location),
+        display: formatXstringAttribute(model.display)
       });
     }
   }
@@ -48,8 +49,8 @@ class HyperlinkXform extends BaseXform {
       this.model = {
         address: node.attributes.ref,
         rId: node.attributes["r:id"],
-        tooltip: node.attributes.tooltip,
-        display: node.attributes.display
+        tooltip: parseXstring(node.attributes.tooltip),
+        display: parseXstring(node.attributes.display)
       };
 
       // Internal link: location attribute stores the target without "#"
@@ -57,7 +58,7 @@ class HyperlinkXform extends BaseXform {
       // whether the source had a leading "#" (our old buggy output) or not
       // (correct OOXML from Excel or the fixed writer).
       if (node.attributes.location) {
-        const loc = node.attributes.location;
+        const loc = parseXstring(node.attributes.location)!;
         if (this.model.rId) {
           // With a relationship, the location is a place inside the external target.
           this.model.location = loc.startsWith("#") ? loc.slice(1) : loc;

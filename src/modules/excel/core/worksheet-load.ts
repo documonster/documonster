@@ -100,6 +100,7 @@ export function setSheetModel(ws: WorksheetData, value: WorksheetModel): void {
   ws._worksheetNamespaceAttributes = value.worksheetNamespaceAttributes;
   ws._worksheetMcIgnorable = value.worksheetMcIgnorable;
   ws._sortStateAutoFilterRef = value.sortStateAutoFilterRef;
+  ws._keptAttributes = value.keptAttributes;
   // A model that drops a picture the sheet showed stops using it, as `removeImage` does.
   for (const medium of ws._media ?? []) {
     releaseMedia(getSheetWorkbook(ws), medium.imageId);
@@ -109,6 +110,7 @@ export function setSheetModel(ws: WorksheetData, value: WorksheetModel): void {
   // Restore watermark state from media entries
   ws._watermark = value.watermark ?? null;
   ws._watermarkMedia = null;
+
   if (!ws._watermark) {
     for (const medium of ws._media) {
       if (medium.type === "watermark") {

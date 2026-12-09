@@ -25,8 +25,15 @@
           "result": 1,
           "si": "0"
         },
-        { "address": "B1", "type": 6, "shareType": "shared", "si": "0", "result": 1 }
-      ]
+        {
+          "address": "B1",
+          "type": 6,
+          "shareType": "shared",
+          "si": "0",
+          "result": 1
+        }
+      ],
+      "collapsed": false
     }
   ],
   "conditionalFormattings": [],

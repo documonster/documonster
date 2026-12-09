@@ -67,7 +67,14 @@ import {
   unsupportedKind,
   writableValue
 } from "@excel/xlsb/write/cells";
-import type { CellLike, SheetCell, SheetColumn, SheetRow } from "@excel/xlsb/write/types";
+import {
+  xfFlagsOf,
+  type CellLike,
+  type SheetCell,
+  type SheetColumn,
+  type SheetRow,
+  type XfFlags
+} from "@excel/xlsb/write/types";
 import type { WriteWorksheetPartOptions } from "@excel/xlsb/write/worksheet";
 import {
   normalisePrintAreaRange,
@@ -153,6 +160,7 @@ export function sheetRowsFromModel(
         alignment: cell.style?.alignment,
         protection: cell.style?.protection,
         styleName: cell.style?.styleName,
+        xfFlags: xfFlagsOf(cell.style),
         // Withheld when the cell was classified unsupported, and that is the whole mechanism by
         // which an unsupported cell becomes a blank. Passing the formula through anyway meant a
         // cell reported as an array formula was *written as an ordinary one*: it computed a single
@@ -290,6 +298,7 @@ function expandStyledBlanks(
           ...(range.style?.alignment === undefined ? {} : { alignment: range.style.alignment }),
           ...(range.style?.protection === undefined ? {} : { protection: range.style.protection }),
           ...(range.style?.styleName === undefined ? {} : { styleName: range.style.styleName }),
+          ...(xfFlagsOf(range.style) === undefined ? {} : { xfFlags: xfFlagsOf(range.style) }),
           date1904
         } as SheetCell);
       }
@@ -561,6 +570,17 @@ function viewOf(view: Record<string, unknown>): WorksheetViewLike {
         ? { showRowColHeaders: view.showRowColHeaders }
         : {}),
       ...(typeof view.showRuler === "boolean" ? { showRuler: view.showRuler } : {}),
+      ...Object.fromEntries(
+        (
+          [
+            "showZeros",
+            "showFormulas",
+            "showOutlineSymbols",
+            "showWhiteSpace",
+            "windowProtection"
+          ] as const
+        ).flatMap(flag => (typeof view[flag] === "boolean" ? [[flag, view[flag]]] : []))
+      ),
       ...(typeof view.rightToLeft === "boolean" ? { rightToLeft: view.rightToLeft } : {}),
       ...(typeof view.zoomScale === "number" ? { zoomScale: view.zoomScale } : {}),
       ...(typeof view.zoomScaleNormal === "number"
@@ -1131,6 +1151,7 @@ function styleOf(owner: { readonly style?: CellLike["style"] }): {
   alignment?: Partial<Alignment>;
   protection?: Partial<Protection>;
   styleName?: string;
+  xfFlags?: XfFlags;
 } {
   const style = owner.style;
   if (style === undefined) {
@@ -1146,7 +1167,8 @@ function styleOf(owner: { readonly style?: CellLike["style"] }): {
     ...(style.border === undefined ? {} : { border: style.border }),
     ...(style.alignment === undefined ? {} : { alignment: style.alignment }),
     ...(style.protection === undefined ? {} : { protection: style.protection }),
-    ...(style.styleName === undefined ? {} : { styleName: style.styleName })
+    ...(style.styleName === undefined ? {} : { styleName: style.styleName }),
+    ...(xfFlagsOf(style) === undefined ? {} : { xfFlags: xfFlagsOf(style) })
   };
 }
 
@@ -1399,6 +1421,9 @@ export function sheetOptionsFromModel(worksheet: WorkbookModel["worksheets"][num
     ...(properties?.defaultColWidth === undefined
       ? {}
       : { defaultColWidth: properties.defaultColWidth }),
+    ...((properties as { baseColWidth?: number } | undefined)?.baseColWidth === undefined
+      ? {}
+      : { baseColWidth: (properties as { baseColWidth: number }).baseColWidth }),
     // The outline depth, which lives in this record's last two bytes. A sheet's grouped rows are
     // written by the row records; this is the number Excel needs in order to draw the gutter that
     // collapses them.

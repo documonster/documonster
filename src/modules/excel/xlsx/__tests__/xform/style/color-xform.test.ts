@@ -38,9 +38,8 @@ const expectations = [
     create: () => new ColorXform(),
     preparedModel: { theme: 0, tint: 0 },
     xml: '<color theme="0" tint="0"/>',
-    get parsedModel() {
-      return this.preparedModel;
-    },
+    // `tint` defaults to 0, so a color that spells it out reads as one that leaves it out.
+    parsedModel: { theme: 0 },
     tests: ["render", "renderIn", "parse"]
   },
   {

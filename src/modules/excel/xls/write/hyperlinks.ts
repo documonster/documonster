@@ -80,7 +80,7 @@ export function encodeHyperlinks(
 }
 
 /** A link's two parts: the external resource the moniker names, and the place — in it, or in this workbook. */
-interface LinkDestination {
+export interface LinkDestination {
   readonly resource?: string;
   readonly location?: string;
 }
@@ -95,6 +95,17 @@ function destinationOf(source: HyperlinkLike): LinkDestination {
 
 function hlink(
   area: LinkArea,
+  destination: LinkDestination,
+  display: string | undefined
+): Uint8Array {
+  return concatUint8Arrays([ref8(area), hyperlinkObject(destination, display)]);
+}
+
+/**
+ * A `Hyperlink Object` with its CLSID ([MS-OSHARED] 2.3.7.1): what an `HLink` carries after its range, and a picture's
+ * `pihlShape` property whole.
+ */
+export function hyperlinkObject(
   { resource, location }: LinkDestination,
   display: string | undefined
 ): Uint8Array {
@@ -118,7 +129,6 @@ function hlink(
     parts.push(hyperlinkString(location));
   }
   return concatUint8Arrays([
-    ref8(area),
     HLINK_CLSID,
     new BinaryWriter().writeUint32(2).writeUint32(flags).toUint8Array(),
     ...parts

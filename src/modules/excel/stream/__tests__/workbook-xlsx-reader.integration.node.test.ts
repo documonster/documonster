@@ -495,9 +495,9 @@ describe("WorkbookReader", () => {
           const col = getColumn(ws, image.range!.tl.nativeCol + 1);
 
           if (columnIsCustomWidth(col)) {
-            expect(anchorColWidth(image.range!.tl)).toBe(Math.floor(col.width! * 10000));
+            expect(anchorColWidth(image.range!.tl)).toBe(Math.trunc(col.width! * 7 + 0.5) * 9525);
           } else {
-            expect(anchorColWidth(image.range!.tl)).toBe(640000);
+            expect(anchorColWidth(image.range!.tl)).toBe(64 * 9525);
           }
         });
       });
@@ -508,9 +508,11 @@ describe("WorkbookReader", () => {
           const height = Row.getHeight(ws, image.range!.tl.nativeRow + 1);
 
           if (height != null) {
-            expect(anchorRowHeight(image.range!.tl)).toBe(Math.floor(height * 10000));
+            expect(anchorRowHeight(image.range!.tl)).toBe(Math.round(height * 12700));
           } else {
-            expect(anchorRowHeight(image.range!.tl)).toBe(180000);
+            expect(anchorRowHeight(image.range!.tl)).toBe(
+              Math.round((ws.properties.defaultRowHeight ?? 15) * 12700)
+            );
           }
         });
       });
@@ -538,9 +540,9 @@ describe("WorkbookReader", () => {
           const col = getColumn(ws, image.range!.br!.nativeCol + 1);
 
           if (columnIsCustomWidth(col)) {
-            expect(anchorColWidth(image.range!.br!)).toBe(Math.floor(col.width! * 10000));
+            expect(anchorColWidth(image.range!.br!)).toBe(Math.trunc(col.width! * 7 + 0.5) * 9525);
           } else {
-            expect(anchorColWidth(image.range!.br!)).toBe(640000);
+            expect(anchorColWidth(image.range!.br!)).toBe(64 * 9525);
           }
         });
       });
@@ -551,9 +553,11 @@ describe("WorkbookReader", () => {
           const height = Row.getHeight(ws, image.range!.br!.nativeRow + 1);
 
           if (height != null) {
-            expect(anchorRowHeight(image.range!.br!)).toBe(Math.floor(height * 10000));
+            expect(anchorRowHeight(image.range!.br!)).toBe(Math.round(height * 12700));
           } else {
-            expect(anchorRowHeight(image.range!.br!)).toBe(180000);
+            expect(anchorRowHeight(image.range!.br!)).toBe(
+              Math.round((ws.properties.defaultRowHeight ?? 15) * 12700)
+            );
           }
         });
       });

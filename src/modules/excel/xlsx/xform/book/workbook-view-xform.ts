@@ -1,4 +1,6 @@
+import { addKeptAttributes, keepAttributes, withKeptAttributes } from "@excel/core/kept-attributes";
 import { BaseXform } from "@excel/xlsx/xform/base-xform";
+import { KEPT_ATTRIBUTE_DEFAULTS } from "@excel/xlsx/xform/kept-attribute-defaults";
 import type { ParseOpenTag, XmlAttributes, XmlSink } from "@xml/types";
 
 interface WorkbookViewModel {
@@ -10,6 +12,17 @@ interface WorkbookViewModel {
   activeTab?: number;
   visibility?: string;
 }
+
+/** What a `<workbookView>`'s model holds; the rest — `showSheetTabs`, `minimized`, … — is kept as read. */
+const MODELLED = new Set([
+  "xWindow",
+  "yWindow",
+  "windowWidth",
+  "windowHeight",
+  "visibility",
+  "activeTab",
+  "firstSheet"
+]);
 
 class WorkbookViewXform extends BaseXform {
   render(xmlStream: XmlSink, model: WorkbookViewModel): void {
@@ -24,7 +37,7 @@ class WorkbookViewXform extends BaseXform {
     if (model.visibility && model.visibility !== "visible") {
       attributes.visibility = model.visibility;
     }
-    xmlStream.leafNode("workbookView", attributes);
+    xmlStream.leafNode("workbookView", addKeptAttributes(attributes, model, "workbookView"));
   }
 
   parseOpen(node: ParseOpenTag): boolean {
@@ -55,6 +68,11 @@ class WorkbookViewXform extends BaseXform {
       addS("visibility", node.attributes.visibility, "visible");
       addN("activeTab", node.attributes.activeTab, undefined);
       addN("firstSheet", node.attributes.firstSheet, undefined);
+      withKeptAttributes(
+        model,
+        "workbookView",
+        keepAttributes(node.attributes, MODELLED, KEPT_ATTRIBUTE_DEFAULTS.workbookView)
+      );
       return true;
     }
     return false;

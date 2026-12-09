@@ -1,9 +1,11 @@
+import { mergeKeptAttributes } from "@excel/core/kept-attributes";
 import {
   BaseCellAnchorXform,
   preservedObjectXforms
 } from "@excel/xlsx/xform/drawing/base-cell-anchor-xform";
 import { CellPositionXform } from "@excel/xlsx/xform/drawing/cell-position-xform";
 import type { PositionModel } from "@excel/xlsx/xform/drawing/cell-position-xform";
+import { ClientDataXform } from "@excel/xlsx/xform/drawing/client-data-xform";
 import { ExtXform } from "@excel/xlsx/xform/drawing/ext-xform";
 import type { ExtModel } from "@excel/xlsx/xform/drawing/ext-xform";
 import type { EchoNode } from "@excel/xlsx/xform/drawing/generic-echo-xform";
@@ -13,7 +15,6 @@ import { PicXform } from "@excel/xlsx/xform/drawing/pic-xform";
 import type { PicModel } from "@excel/xlsx/xform/drawing/pic-xform";
 import { ShapeXform } from "@excel/xlsx/xform/drawing/shape-xform";
 import type { ShapeRenderModel } from "@excel/xlsx/xform/drawing/shape-xform";
-import { StaticXform } from "@excel/xlsx/xform/static-xform";
 import type { XmlSink } from "@xml/types";
 
 interface OneCellModel {
@@ -42,7 +43,7 @@ class OneCellAnchorXform extends BaseCellAnchorXform {
       "xdr:userShape": new ShapeXform(),
       "xdr:graphicFrame": new GraphicFrameXform(),
       ...preservedObjectXforms(),
-      "xdr:clientData": new StaticXform({ tag: "xdr:clientData" })
+      "xdr:clientData": new ClientDataXform()
     };
   }
 
@@ -82,7 +83,7 @@ class OneCellAnchorXform extends BaseCellAnchorXform {
     } else if (model.shape?.kind === "userShape") {
       this.map["xdr:userShape"].render(xmlStream, model.shape);
     }
-    this.map["xdr:clientData"].render(xmlStream, {});
+    this.map["xdr:clientData"].render(xmlStream, model);
 
     xmlStream.closeNode();
   }
@@ -98,6 +99,9 @@ class OneCellAnchorXform extends BaseCellAnchorXform {
       case this.tag:
         this.model.range.tl = this.map["xdr:from"].model;
         this.model.range.ext = this.map["xdr:ext"].model;
+        // The parser is shared by every anchor of the drawing: what it read is taken, and it is reset for the next.
+        mergeKeptAttributes(this.model, this.map["xdr:clientData"].model);
+        this.map["xdr:clientData"].reset();
         this.model.picture = this.map["xdr:pic"].model;
         this.model.graphicFrame = this.map["xdr:graphicFrame"].model;
         this.model.preserved = this.takePreserved();

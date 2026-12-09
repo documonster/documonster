@@ -10,7 +10,11 @@ import { colCache } from "@excel/utils/col-cache";
 import { BaseXform } from "@excel/xlsx/xform/base-xform";
 import type { WriterNamespaces } from "@excel/xlsx/xform/fragment-namespaces";
 import { RawXmlCollector } from "@excel/xlsx/xform/pivot-table/raw-xml-collector";
-import { parseXsdBoolean } from "@excel/xlsx/xform/xsd-values";
+import {
+  formatXstringAttribute,
+  parseXsdBoolean,
+  parseXstring
+} from "@excel/xlsx/xform/xsd-values";
 import type { ParseOpenTag, XmlSink } from "@xml/types";
 import { StdDocAttributes } from "@xml/writer";
 
@@ -522,7 +526,7 @@ class PivotTableXform extends BaseXform<ParsedPivotTableModel | null> {
     xmlStream.openXml(StdDocAttributes);
     xmlStream.openNode(this.tag, {
       ...PivotTableXform.PIVOT_TABLE_ATTRIBUTES,
-      name: model.name ?? `PivotTable${tableNumber}`,
+      name: formatXstringAttribute(model.name ?? `PivotTable${tableNumber}`),
       cacheId,
       applyNumberFormats: "0",
       applyBorderFormats: "0",
@@ -748,10 +752,10 @@ class PivotTableXform extends BaseXform<ParsedPivotTableModel | null> {
           pfAttrs.hier = pf.hier;
         }
         if (pf.name !== undefined) {
-          pfAttrs.name = pf.name;
+          pfAttrs.name = formatXstringAttribute(pf.name);
         }
         if (pf.cap !== undefined) {
-          pfAttrs.cap = pf.cap;
+          pfAttrs.cap = formatXstringAttribute(pf.cap);
         }
         if (pf.extLstXml) {
           xmlStream.openNode("pageField", pfAttrs);
@@ -769,7 +773,7 @@ class PivotTableXform extends BaseXform<ParsedPivotTableModel | null> {
       xmlStream.openNode("dataFields", { count: model.dataFields.length });
       for (const dataField of model.dataFields) {
         const dfAttrs: Record<string, string | number> = {
-          name: dataField.name,
+          name: formatXstringAttribute(dataField.name),
           fld: dataField.fld
         };
         if (dataField.baseField !== undefined) {
@@ -854,7 +858,7 @@ class PivotTableXform extends BaseXform<ParsedPivotTableModel | null> {
   private buildLoadedRootAttributes(model: ParsedPivotTableModel): Record<string, string> {
     const attrs: Record<string, string> = {
       ...PivotTableXform.PIVOT_TABLE_ATTRIBUTES,
-      name: model.name ?? "PivotTable1",
+      name: formatXstringAttribute(model.name ?? "PivotTable1"),
       cacheId: String(model.cacheId),
       applyNumberFormats: model.applyNumberFormats ?? "0",
       applyBorderFormats: model.applyBorderFormats ?? "0",
@@ -862,7 +866,7 @@ class PivotTableXform extends BaseXform<ParsedPivotTableModel | null> {
       applyPatternFormats: model.applyPatternFormats ?? "0",
       applyAlignmentFormats: model.applyAlignmentFormats ?? "0",
       applyWidthHeightFormats: model.applyWidthHeightFormats ?? "0",
-      dataCaption: model.dataCaption ?? "Values",
+      dataCaption: formatXstringAttribute(model.dataCaption ?? "Values"),
       updatedVersion: model.updatedVersion ?? "8",
       minRefreshableVersion: model.minRefreshableVersion ?? "3"
     };
@@ -912,25 +916,25 @@ class PivotTableXform extends BaseXform<ParsedPivotTableModel | null> {
       attrs.showError = model.showError;
     }
     if (model.errorCaption !== undefined) {
-      attrs.errorCaption = model.errorCaption;
+      attrs.errorCaption = formatXstringAttribute(model.errorCaption);
     }
     if (model.showMissing !== undefined) {
       attrs.showMissing = model.showMissing;
     }
     if (model.missingCaption !== undefined) {
-      attrs.missingCaption = model.missingCaption;
+      attrs.missingCaption = formatXstringAttribute(model.missingCaption);
     }
     if (model.grandTotalCaption !== undefined) {
-      attrs.grandTotalCaption = model.grandTotalCaption;
+      attrs.grandTotalCaption = formatXstringAttribute(model.grandTotalCaption);
     }
     if (model.rowHeaderCaption !== undefined) {
-      attrs.rowHeaderCaption = model.rowHeaderCaption;
+      attrs.rowHeaderCaption = formatXstringAttribute(model.rowHeaderCaption);
     }
     if (model.colHeaderCaption !== undefined) {
-      attrs.colHeaderCaption = model.colHeaderCaption;
+      attrs.colHeaderCaption = formatXstringAttribute(model.colHeaderCaption);
     }
     if (model.tag !== undefined) {
-      attrs.tag = model.tag;
+      attrs.tag = formatXstringAttribute(model.tag);
     }
     // Only write compact/compactData when false (non-default).
     // OOXML spec: absent = true (default). So if the original file had compact="0",
@@ -1067,7 +1071,7 @@ class PivotTableXform extends BaseXform<ParsedPivotTableModel | null> {
           const itemAttrs: Record<string, string | number> = {};
           for (const key of PIVOT_FIELD_ITEM_KEYS) {
             if (item[key] !== undefined) {
-              itemAttrs[key] = item[key];
+              itemAttrs[key] = key === "n" ? formatXstringAttribute(item[key]) : item[key];
             }
           }
           xmlStream.leafNode("item", itemAttrs);
@@ -1130,7 +1134,7 @@ class PivotTableXform extends BaseXform<ParsedPivotTableModel | null> {
       case this.tag:
         // pivotTableDefinition root element (state was reset above)
         this.model = {
-          name: attributes.name,
+          name: parseXstring(attributes.name),
           cacheId: parseInt(attributes.cacheId ?? "0", 10),
           uid: attributes["xr:uid"],
           pivotFields: [],
@@ -1144,7 +1148,7 @@ class PivotTableXform extends BaseXform<ParsedPivotTableModel | null> {
           applyPatternFormats: attributes.applyPatternFormats,
           applyAlignmentFormats: attributes.applyAlignmentFormats,
           applyWidthHeightFormats: attributes.applyWidthHeightFormats,
-          dataCaption: attributes.dataCaption,
+          dataCaption: parseXstring(attributes.dataCaption),
           updatedVersion: attributes.updatedVersion,
           minRefreshableVersion: attributes.minRefreshableVersion,
           createdVersion: attributes.createdVersion,
@@ -1161,13 +1165,13 @@ class PivotTableXform extends BaseXform<ParsedPivotTableModel | null> {
           colGrandTotals: attributes.colGrandTotals,
           rowGrandTotals: attributes.rowGrandTotals,
           showError: attributes.showError,
-          errorCaption: attributes.errorCaption,
+          errorCaption: parseXstring(attributes.errorCaption),
           showMissing: attributes.showMissing,
-          missingCaption: attributes.missingCaption,
-          grandTotalCaption: attributes.grandTotalCaption,
-          rowHeaderCaption: attributes.rowHeaderCaption,
-          colHeaderCaption: attributes.colHeaderCaption,
-          tag: attributes.tag,
+          missingCaption: parseXstring(attributes.missingCaption),
+          grandTotalCaption: parseXstring(attributes.grandTotalCaption),
+          rowHeaderCaption: parseXstring(attributes.rowHeaderCaption),
+          colHeaderCaption: parseXstring(attributes.colHeaderCaption),
+          tag: parseXstring(attributes.tag),
           extraRootAttrs: collectExtraAttrs(attributes, KNOWN_ROOT_KEYS),
           rowItems: [],
           colItems: [],
@@ -1246,7 +1250,9 @@ class PivotTableXform extends BaseXform<ParsedPivotTableModel | null> {
           }
           for (const key of PIVOT_FIELD_ITEM_KEYS) {
             if (key !== "x" && attributes[key] !== undefined) {
-              (item as Record<string, unknown>)[key] = attributes[key];
+              // `n`, the item's own caption, is an `ST_Xstring`; the others are flags and numbers.
+              (item as Record<string, unknown>)[key] =
+                key === "n" ? parseXstring(attributes[key]) : attributes[key];
             }
           }
           // items is always initialized as [] when currentPivotField is created (see "pivotField" case)
@@ -1290,8 +1296,8 @@ class PivotTableXform extends BaseXform<ParsedPivotTableModel | null> {
             fld: parseInt(attributes.fld ?? "0", 10),
             item: attributes.item !== undefined ? parseInt(attributes.item, 10) : undefined,
             hier: attributes.hier !== undefined ? parseInt(attributes.hier, 10) : undefined,
-            name: attributes.name,
-            cap: attributes.cap
+            name: parseXstring(attributes.name),
+            cap: parseXstring(attributes.cap)
           };
           this.model.pageFields.push(this.currentPageField);
         }
@@ -1374,7 +1380,7 @@ class PivotTableXform extends BaseXform<ParsedPivotTableModel | null> {
       case "dataField":
         if (this.state.currentSection === "dataFields" && this.model) {
           this.currentDataField = {
-            name: attributes.name ?? "",
+            name: parseXstring(attributes.name ?? ""),
             fld: parseInt(attributes.fld ?? "0", 10),
             baseField:
               attributes.baseField !== undefined ? parseInt(attributes.baseField, 10) : undefined,
@@ -1646,7 +1652,7 @@ function renderDataFields(
     }
 
     const attrs: Record<string, string | number> = {
-      name: `${metricName} of ${field.name}`,
+      name: formatXstringAttribute(`${metricName} of ${field.name}`),
       fld: valueIndex,
       baseField: 0,
       baseItem: 0

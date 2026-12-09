@@ -25,6 +25,7 @@ import { PdfDocumentBuilder } from "@pdf/builder/document-builder";
 import { PdfRenderError } from "@pdf/errors";
 import type { PdfFontConfig } from "@pdf/font/font-config";
 import type { FontManager } from "@pdf/font/font-manager";
+import { embeddableImage, imageExtensionOfMime } from "@pdf/render/embeddable-image";
 import type { PdfColor, PdfExportOptions } from "@pdf/types";
 import type { CjkLanguage } from "@utils/cjk";
 import { hexToRgb01 } from "@utils/theme-colors";
@@ -450,8 +451,8 @@ function renderInlineImage(
   if (item.data.length === 0) {
     return;
   }
-  const format = inferImageFormat(item.mimeType);
-  if (!format) {
+  const image = embeddableImage(item.data, imageExtensionOfMime(item.mimeType));
+  if (!image) {
     return;
   }
   const x = toPdfX(geometry, paragraphX + item.x);
@@ -463,8 +464,8 @@ function renderInlineImage(
   const imageBottomLayoutY = lineTopLayoutY + lineBaseline;
   const yPdf = toPdfY(geometry, imageBottomLayoutY);
   pdfPage.drawImage({
-    data: item.data,
-    format,
+    data: image.data,
+    format: image.format,
     x,
     y: yPdf,
     width: item.width,
@@ -665,39 +666,20 @@ function renderImage(pdfPage: PdfPageBuilder, img: LayoutImage, geometry: PageGe
   if (img.data.length === 0) {
     return;
   }
-  const format = inferImageFormat(img.mimeType);
-  if (!format) {
+  const image = embeddableImage(img.data, imageExtensionOfMime(img.mimeType));
+  if (!image) {
     return;
   }
   const xPdf = toPdfX(geometry, img.rect.x);
   const yPdf = toPdfY(geometry, img.rect.y + img.rect.height);
   pdfPage.drawImage({
-    data: img.data,
-    format,
+    data: image.data,
+    format: image.format,
     x: xPdf,
     y: yPdf,
     width: img.rect.width,
     height: img.rect.height
   });
-}
-
-/**
- * Map a MIME string to the format tag accepted by
- * `pdfPage.drawImage`. Layout always normalises image media-type to
- * standard MIME (`image/png` / `image/jpeg` / …) before reaching the
- * renderer, so we only handle that form. Returns `null` for formats
- * the PDF builder cannot embed; callers skip those silently rather
- * than emit a corrupt XObject.
- */
-function inferImageFormat(mimeType: string): "jpeg" | "png" | null {
-  const lower = mimeType.toLowerCase();
-  if (lower === "image/jpeg") {
-    return "jpeg";
-  }
-  if (lower === "image/png") {
-    return "png";
-  }
-  return null;
 }
 
 function renderFloat(

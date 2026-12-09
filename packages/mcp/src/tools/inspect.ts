@@ -172,8 +172,8 @@ async function describeFile(
 /**
  * Recognise an Excel 97–2003 workbook, which the magic bytes alone cannot.
  *
- * What Excel opens as `.xls` is three different things: BIFF8 in a CFB container (which an encrypted OOXML
- * document also is), an HTML table export and an Excel 2003 XML spreadsheet (both plain text). So the
+ * What Excel opens as `.xls` is three different things: BIFF8 (or Excel 5.0/95's BIFF5) in a CFB container (which
+ * an encrypted OOXML document also is), an HTML table export and an Excel 2003 XML spreadsheet (both plain text). So the
  * candidate is confirmed by reading it — the reader detects all three from the content — rather than taken
  * from the name. A CFB is always tried; a text file only under a `.xls` name, since an arbitrary HTML page
  * also reads as a table and calling it a workbook would mislead.
@@ -224,7 +224,7 @@ const CLAIMED_BY_EXTENSION: Readonly<Record<string, FileKind>> = {
   // Also a ZIP, and also a workbook — the difference is that its parts are BIFF12 records rather than
   // XML, which the reader detects from the package rather than from this name.
   ".xlsb": "excel",
-  // A BIFF8 compound file, an HTML table export or an Excel 2003 XML spreadsheet; all three are
+  // A BIFF8 or BIFF5 compound file, an HTML table export or an Excel 2003 XML spreadsheet; all three are
   // confirmed by reading them (`legacyWorkbookKind`), so the claim is checked against the content.
   ".xls": "excel",
   ".docx": "word",

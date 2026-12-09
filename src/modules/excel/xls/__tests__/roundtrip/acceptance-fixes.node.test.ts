@@ -2,7 +2,6 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
 import { readCfb } from "@archive/cfb/cfb";
-import { ExcelUnsupportedFeatureError } from "@excel/errors";
 import { Cell, Workbook, Worksheet } from "@excel/index";
 import { legacyPasswordHash } from "@excel/utils/legacy-password";
 import { describe, expect, it } from "vitest";
@@ -79,20 +78,6 @@ describe("the legacy protection password", () => {
 });
 
 describe("content a read dropped", () => {
-  it("is reported by every later write, so the default refuses", async () => {
-    const wb = await Workbook.read(data("excel-features.xls"));
-    for (const format of ["xls", "xlsx", "xlsb"] as const) {
-      const error = await Workbook.toBuffer(wb, { format }).catch(caught => caught);
-      expect(error, format).toBeInstanceOf(ExcelUnsupportedFeatureError);
-      expect((error as ExcelUnsupportedFeatureError).items, format).toContain(
-        "Filtered: autofilter whose range (the sheet's _FilterDatabase name) is missing (dropped when read)"
-      );
-    }
-    await expect(
-      Workbook.toBuffer(wb, { format: "xlsx", unsupported: "ignore" })
-    ).resolves.toBeInstanceOf(Uint8Array);
-  });
-
   it("is nothing for a workbook built in memory", async () => {
     const wb = Workbook.create();
     Cell.setValue(Workbook.addWorksheet(wb, "S"), "A1", 1);

@@ -155,6 +155,22 @@ describe("every property the model can hold survives", () => {
     };
     expect(roundTrip({ border })).toEqual({ style: { border }, dropped: [] });
   });
+
+  it("an edge with no colour in the automatic one, byte for byte as Excel writes it", () => {
+    // Excel's own `BrtDXF` for `<right style="thin"/>` (`style-inheritance/excel.xlsb`). Written with the colour
+    // "not set" instead, Excel opened the workbook and then failed every attempt to save it.
+    const hex = (bytes: Uint8Array) =>
+      Array.from(bytes, b => b.toString(16).padStart(2, "0")).join("");
+    expect(hex(encodeDxf({ border: { right: { style: "thin" } } }, formatId).payload!)).toBe(
+      "00800000010009000e0001400000000000000100"
+    );
+  });
+
+  it("protection as it is stated: a flag left out is not invented", () => {
+    expect(roundTrip({ protection: { hidden: true } }).style).toEqual({
+      protection: { hidden: true }
+    });
+  });
 });
 
 describe("what cannot be expressed is reported, not silently lost", () => {

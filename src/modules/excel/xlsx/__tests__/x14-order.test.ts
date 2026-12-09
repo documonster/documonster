@@ -119,3 +119,33 @@ describe("x14 extension element order", () => {
     await expectExtensionsInOrder(await writer.toBuffer(), false);
   });
 });
+
+describe("the id pairing a rule with its x14 half", () => {
+  /** The `x14:id`s a sheet's rules are paired by, in order. */
+  async function ids(bytes: Uint8Array): Promise<string[]> {
+    const sheet = new TextDecoder().decode(
+      (await extractAll(bytes)).get("xl/worksheets/sheet1.xml")!.data
+    );
+    return [...sheet.matchAll(/<x14:id>([^<]*)<\/x14:id>/g)].map(m => m[1]!);
+  }
+
+  it("is the same on every save of the same workbook, as Excel numbers its own", async () => {
+    const make = () => {
+      const wb = Workbook.create();
+      addConditionalFormats(Workbook.addWorksheet(wb, "S"));
+      return wb;
+    };
+    const first = await ids(await Workbook.toBuffer(make()));
+    expect(first.length).toBeGreaterThan(0);
+    expect(new Set(first).size).toBe(first.length);
+    expect(await ids(await Workbook.toBuffer(make()))).toEqual(first);
+  });
+
+  it("keeps an id a rule was read with", async () => {
+    const wb = Workbook.create();
+    addConditionalFormats(Workbook.addWorksheet(wb, "S"));
+    const written = await Workbook.toBuffer(wb);
+    const back = await Workbook.toBuffer(await Workbook.read(written));
+    expect(await ids(back)).toEqual(await ids(written));
+  });
+});

@@ -1,10 +1,17 @@
 import { BaseXform } from "@excel/xlsx/xform/base-xform";
+import {
+  formatXstringAttribute,
+  formatXstringText,
+  parseXstring
+} from "@excel/xlsx/xform/xsd-values";
 import type { ParseOpenTag, XmlAttributes, XmlSink } from "@xml/types";
 
 interface StringXformOptions {
   tag: string;
   attr?: string;
   attrs?: XmlAttributes;
+  /** The value is an `ST_Xstring`, whose `_xHHHH_` escapes are decoded on read and written on write. */
+  xstring?: boolean;
 }
 
 class StringXform extends BaseXform {
@@ -12,6 +19,7 @@ class StringXform extends BaseXform {
   declare private attr?: string;
   declare private attrs?: XmlAttributes;
   declare private text: string[];
+  declare private xstring: boolean;
 
   constructor(options: StringXformOptions) {
     super();
@@ -19,6 +27,7 @@ class StringXform extends BaseXform {
     this.tag = options.tag;
     this.attr = options.attr;
     this.attrs = options.attrs;
+    this.xstring = options.xstring === true;
     this.text = [];
   }
 
@@ -29,9 +38,9 @@ class StringXform extends BaseXform {
         xmlStream.addAttributes(this.attrs);
       }
       if (this.attr) {
-        xmlStream.addAttribute(this.attr, model);
+        xmlStream.addAttribute(this.attr, this.xstring ? formatXstringAttribute(model) : model);
       } else {
-        xmlStream.writeText(model);
+        xmlStream.writeText(this.xstring ? formatXstringText(model) : model);
       }
       xmlStream.closeNode();
     }
@@ -40,7 +49,8 @@ class StringXform extends BaseXform {
   parseOpen(node: ParseOpenTag): void {
     if (node.name === this.tag) {
       if (this.attr) {
-        this.model = node.attributes[this.attr];
+        const value = node.attributes[this.attr];
+        this.model = this.xstring ? parseXstring(value) : value;
       } else {
         this.text = [];
       }
@@ -55,7 +65,8 @@ class StringXform extends BaseXform {
 
   parseClose(): boolean {
     if (!this.attr) {
-      this.model = this.text.join("");
+      const text = this.text.join("");
+      this.model = this.xstring ? parseXstring(text) : text;
     }
     return false;
   }

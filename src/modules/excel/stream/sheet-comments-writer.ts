@@ -1,3 +1,4 @@
+import type { NoteBoxes } from "@excel/stream/note-boxes";
 import type { SheetRelsWriter } from "@excel/stream/sheet-rels-writer";
 import type { WorkbookWriterLike } from "@excel/stream/worksheet-writer";
 import { colCache } from "@excel/utils/col-cache";
@@ -128,7 +129,9 @@ class SheetCommentsWriter {
     const commentsXmlWriter = new XmlWriter();
     commentXform.render(commentsXmlWriter, comment);
     this.commentsStream.write(commentsXmlWriter.xml);
+  }
 
+  private _writeShape(comment: CommentModel): void {
     const vmlShapeXform = new VmlShapeXform();
     const vmlXmlWriter = new XmlWriter();
     // The comment doubles as the VML shape input (it carries note geometry +
@@ -146,7 +149,11 @@ class SheetCommentsWriter {
     this.vmlStream.write("</xml>");
   }
 
-  addComments(comments: CommentModel[]): void {
+  /**
+   * The notes of a row just written. Each one's text goes out now; its box, whose `x:Anchor` depends on the rows it
+   * spans, once `boxes` can place it.
+   */
+  addComments(comments: CommentModel[], boxes: NoteBoxes): void {
     if (comments && comments.length) {
       if (!this.startedData) {
         this._worksheet.comments = [];
@@ -156,14 +163,15 @@ class SheetCommentsWriter {
         this.startedData = true;
       }
 
-      comments.forEach(item => {
-        item.refAddress = colCache.decodeAddress(item.ref);
-      });
-
-      comments.forEach(comment => {
+      for (const comment of comments) {
+        comment.refAddress = colCache.decodeAddress(comment.ref);
         this._writeComment(comment);
         this.count += 1;
-      });
+        boxes.add(comment.refAddress, comment.note, anchor => {
+          comment.vmlAnchor = anchor;
+          this._writeShape(comment);
+        });
+      }
     }
   }
 

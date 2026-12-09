@@ -181,6 +181,12 @@ export interface WorkbookData {
    * @deprecated Internal state, not part of the API. Removed from the published type in 1.0.
    */
   _dxfs?: (Partial<Style> | undefined)[];
+  /**
+   * The `<tableStyles>` the workbook was read with, as XML: written back where the `<dxfs>` it names are written at
+   * the indices they were read at (`_dxfs`).
+   * @internal
+   */
+  _tableStylesXml?: string;
   /** @deprecated Internal state, not part of the API. Removed from the published type in 1.0. */
   _writerExternalLinkCache: Map<string, ExternalLinkModel>;
   /** @deprecated Internal state, not part of the API. Removed from the published type in 1.0. */

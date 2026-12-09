@@ -1,3 +1,4 @@
+import { parseXsdBoolean } from "@excel/xlsx/xform/xsd-values";
 import type { XmlSink } from "@xml/types";
 import { XmlWriter } from "@xml/writer";
 
@@ -119,7 +120,7 @@ class BaseXform<TModel = any> {
   }
 
   static toBoolValue(attr: any, dflt?: any): boolean {
-    return attr === undefined ? dflt : attr === "1";
+    return parseXsdBoolean(attr) ?? dflt;
   }
 
   static toIntAttribute(value: any, dflt?: any, always: boolean = false): string | undefined {

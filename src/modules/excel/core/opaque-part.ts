@@ -205,6 +205,11 @@ export function imageContentTypeFor(extension: string): string {
     // `jpg` is not a registered type. Excel writes `image/jpeg` for both spellings.
     case "jpg":
       return "image/jpeg";
+    // The types Office registers for metafiles, which Excel writes; `image/emf` and `image/wmf` are the IANA ones.
+    case "emf":
+      return "image/x-emf";
+    case "wmf":
+      return "image/x-wmf";
     default:
       return `image/${extension}`;
   }

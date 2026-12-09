@@ -1,4 +1,5 @@
 import { writeCfb } from "@archive/cfb/cfb";
+import { keptAttributesOf } from "@excel/core/kept-attributes";
 import { readLossItems } from "@excel/core/unsupported";
 import type { WorkbookModel } from "@excel/core/workbook-model";
 import { encodeCol } from "@excel/utils/address";
@@ -6,6 +7,13 @@ import { definedNameListKey } from "@excel/utils/function-names";
 import { isLambdaParameter, toFileFormula } from "@excel/utils/future-functions";
 import { parseLegacyPasswordHash } from "@excel/utils/legacy-password";
 import { checkSheetSettings } from "@excel/utils/sheet-settings-checks";
+import {
+  afterThemeRecords,
+  bookExtRecord,
+  calcFrtRecords,
+  codeNameRecord,
+  globalsSettingRecords
+} from "@excel/xls/biff/book-settings";
 /**
  * A genuine Excel 97–2003 workbook: BIFF8 records in an OLE compound file ([MS-XLS], [MS-CFB]).
  *
@@ -36,6 +44,7 @@ import { checkSheetSettings } from "@excel/utils/sheet-settings-checks";
  */
 import { builtInNameCode } from "@excel/xls/biff/built-in-names";
 import { BiffId, BofType } from "@excel/xls/biff/record-ids";
+import { themeRecords } from "@excel/xls/biff/theme";
 import {
   BiffStreamBuilder,
   bofPayload,
@@ -53,10 +62,14 @@ import {
   type Biff8FormulaContext
 } from "@excel/xls/formula/ptg-encode";
 import { filterRange } from "@excel/xls/write/autofilter";
+import { prepareBackground } from "@excel/xls/write/background";
 import { encryptWorkbookStream, filePassPlaceholder } from "@excel/xls/write/crypto";
-import { DrawingGroup } from "@excel/xls/write/drawing";
+import { DrawingGroup, HEADER_FOOTER_GROUP_PROPERTIES } from "@excel/xls/write/drawing";
+import { writeExternalLinks } from "@excel/xls/write/external-links";
+import { appendHeaderFooterPicture, headerPictureImages } from "@excel/xls/write/header-pictures";
 import { workbookLosses, worksheetLosses } from "@excel/xls/write/losses";
 import { Palette } from "@excel/xls/write/palette";
+import { preparePictures } from "@excel/xls/write/pictures";
 import { prepareWorksheet, type PreparedWorksheet } from "@excel/xls/write/sheet";
 import { buildStyleRecords } from "@excel/xls/write/styles";
 import { propertySetStreams } from "@excel/xls/write/summary";
@@ -65,6 +78,7 @@ import { CellFormatTable } from "@excel/xlsb/styles";
 import { namesReferenced, sheetLevelFormulas } from "@excel/xlsb/write/future-names";
 import { printNamesFromModel, styleFacets } from "@excel/xlsb/write/model-adapter";
 import { SharedStringTable } from "@excel/xlsb/write/shared-strings";
+import { theme1Xml } from "@excel/xlsx/xml/theme1";
 import type { RegisteredFunctions } from "@formula/syntax/array-result";
 import { BinaryWriter, concatUint8Arrays } from "@utils/binary";
 import { excelNameKey } from "@utils/name-key";
@@ -210,9 +224,16 @@ export async function writeXlsPackage(
   if (addins.length > 0) {
     externSheets.push({ first: -2, last: -2, supportingLink: 1 });
   }
+  // Then the other workbooks the formulas read, each named by its ordinal: `[1]Sheet1!A1`.
+  const externalLinks = model.externalLinks ?? [];
   const supportingLinks: SupportingLink[] = [
     { kind: "self" },
-    ...(addins.length === 0 ? [] : [{ kind: "addin" as const, names: addins }])
+    ...(addins.length === 0 ? [] : [{ kind: "addin" as const, names: addins }]),
+    ...externalLinks.map(link => ({
+      kind: "external" as const,
+      ordinal: link.index,
+      sheetNames: link.sheetNames
+    }))
   ];
   const addinIndices = new Map<number, { ixti: number; index: number }>();
   addins.forEach((_name, index) => {
@@ -252,14 +273,27 @@ export async function writeXlsPackage(
   );
   const palette = new Palette(themeXml(model));
   const drawings = new DrawingGroup();
+  const pictures = await preparePictures(model, drawings);
+  // The headers' and footers' pictures are a drawing group of their own, with a BLIP store of their own.
+  const headerDrawings = new DrawingGroup(HEADER_FOOTER_GROUP_PROPERTIES);
+  const headerPictures = await preparePictures(model, headerDrawings, headerPictureImages);
+  const workbookPr = keptAttributesOf(model.properties, "workbookPr");
+  const calcPr = keptAttributesOf(model.calcProperties, "calcPr");
   const view = model.views?.[0];
   const activeTab = Math.min(Math.max(0, view?.activeTab ?? 0), Math.max(0, worksheets.length - 1));
+  const backgrounds = await Promise.all(
+    worksheets.map(worksheet => prepareBackground(worksheet, model))
+  );
   const prepared: PreparedWorksheet[] = worksheets.map((worksheet, index) => {
+    const background = backgrounds[index];
     const sheet = prepareWorksheet({
       worksheet,
+      pictures,
+      ...(background === undefined ? {} : { background }),
       name: sheetNames[index]!,
       index,
       date1904,
+      calc: { kept: calcPr, ...model.calcProperties },
       strings,
       formats,
       formula: { ptg: { ...formula.ptg, sheetIndex: index }, addins: formula.addins },
@@ -271,6 +305,8 @@ export async function writeXlsPackage(
         ),
       palette,
       drawings,
+      headerDrawings,
+      headerPictures,
       ...(options?.registeredFunctions === undefined
         ? {}
         : { functions: options.registeredFunctions })
@@ -330,6 +366,10 @@ export async function writeXlsPackage(
     BiffId.TabId,
     concatUint8Arrays(worksheets.map((_worksheet, index) => u16(index + 1)))
   );
+  const codeName = codeNameRecord(workbookPr?.codeName);
+  if (codeName !== undefined) {
+    globals.append(BiffId.CodeName, codeName);
+  }
   const protection = model.protection;
   globals.append(BiffId.WinProtect, u16(protection?.lockWindows === true ? 1 : 0));
   globals.append(BiffId.Protect, u16(protection?.lockStructure === true ? 1 : 0));
@@ -353,12 +393,9 @@ export async function writeXlsPackage(
       .writeUint16(600)
       .toUint8Array()
   );
-  globals.append(BiffId.Backup, u16(0));
-  globals.append(BiffId.HideObj, u16(0));
-  globals.append(BiffId.Date1904, u16(date1904 ? 1 : 0));
-  globals.append(BiffId.Precision, u16(1));
-  globals.append(BiffId.RefreshAll, u16(0));
-  globals.append(BiffId.BookBool, u16(0));
+  for (const [id, payload] of globalsSettingRecords(workbookPr, calcPr, date1904)) {
+    globals.append(id, payload);
+  }
   styles.write(globals);
   globals.append(BiffId.UsesELFs, u16(0));
   const boundSheetAt: number[] = [];
@@ -373,6 +410,9 @@ export async function writeXlsPackage(
       )
     );
   });
+  for (const [id, payload] of calcFrtRecords(calcPr)) {
+    globals.append(id, payload);
+  }
   globals.append(BiffId.Country, new BinaryWriter().writeUint16(1).writeUint16(1).toUint8Array());
   // The links: this workbook, then the add-in book whose `ExternName`s the ToolPak functions are.
   globals.append(
@@ -396,6 +436,7 @@ export async function writeXlsPackage(
       );
     }
   }
+  writeExternalLinks(globals, externalLinks, item => unsupported.push(item));
   const externSheet = new BinaryWriter().writeUint16(externSheets.length);
   for (const entry of externSheets) {
     externSheet
@@ -415,6 +456,10 @@ export async function writeXlsPackage(
       .writeUint32(RECALC_ENGINE_ID)
       .toUint8Array()
   );
+  const headerGroup = headerDrawings.container();
+  if (headerGroup !== undefined) {
+    appendHeaderFooterPicture(globals, headerGroup, "group");
+  }
   drawings.write(globals);
   const sstStart = globals.position;
   const sst = encodeSst(
@@ -428,6 +473,19 @@ export async function writeXlsPackage(
   );
   globals.appendBytes(sst.bytes);
   globals.append(BiffId.ExtSST, encodeExtSst(sst.positions, sstStart));
+  // The theme the `XFExt` and `CFEx` colours name, after the strings as Excel writes it. Without it Excel 2007+ reads
+  // them against its own current theme, and a theme colour shows as another; the default one when the model has none,
+  // as the XLSX writer writes it and the palette resolves it.
+  const bookExt = bookExtRecord(workbookPr);
+  if (bookExt !== undefined) {
+    globals.append(BiffId.BookExt, bookExt);
+  }
+  for (const [id, payload] of themeRecords(themeXml(model) ?? theme1Xml)) {
+    globals.append(id, payload);
+  }
+  for (const [id, payload] of afterThemeRecords(workbookPr)) {
+    globals.append(id, payload);
+  }
   globals.append(BiffId.Eof);
 
   const workbook = new BiffStreamBuilder();

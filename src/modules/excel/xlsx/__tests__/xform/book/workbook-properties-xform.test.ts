@@ -20,7 +20,7 @@ const expectations = [
     },
     preparedModel: { date1904: true },
     xml: '<workbookPr date1904="1" filterPrivacy="1"/>',
-    parsedModel: { date1904: true },
+    parsedModel: { date1904: true, _keptAttributes: { workbookPr: { filterPrivacy: "1" } } },
     tests: ["render", "renderIn", "parse"]
   }
 ];

@@ -63,7 +63,8 @@ import type { WriterNamespaces } from "@excel/xlsx/xform/fragment-namespaces";
 import {
   parseXsdBoolean as sharedParseXsdBoolean,
   parseXsdInt as sharedParseXsdInt,
-  parseXsdFloat as sharedParseXsdFloat
+  parseXsdFloat as sharedParseXsdFloat,
+  parseXstring
 } from "@excel/xlsx/xform/xsd-values";
 import type { ParseOpenTag, XmlSink } from "@xml/types";
 
@@ -1288,9 +1289,9 @@ class ChartSpaceXform extends BaseXform<ChartModel> {
       // formatCode (#1)
       case "c:formatCode":
         if (this.currentNumCache) {
-          this.currentNumCache.formatCode = this.textBuf;
+          this.currentNumCache.formatCode = parseXstring(this.textBuf);
         } else if (this.currentNumLit) {
-          this.currentNumLit.formatCode = this.textBuf;
+          this.currentNumLit.formatCode = parseXstring(this.textBuf);
         }
         break;
 
@@ -1980,7 +1981,10 @@ class ChartSpaceXform extends BaseXform<ChartModel> {
         // `formatCode`, losing the per-point override.
         this.stateStack.push({
           tag: "c:pt",
-          context: { index: parseXsdInt(attrs.idx) ?? 0, formatCode: attrs.formatCode }
+          context: {
+            index: parseXsdInt(attrs.idx) ?? 0,
+            formatCode: parseXstring(attrs.formatCode)
+          }
         });
         break;
 
@@ -2041,22 +2045,22 @@ class ChartSpaceXform extends BaseXform<ChartModel> {
       case "c:numFmt":
         if (this.currentTrendlineLbl) {
           this.currentTrendlineLbl.numFmt = {
-            formatCode: attrs.formatCode,
+            formatCode: parseXstring(attrs.formatCode),
             sourceLinked: parseXsdBoolean(attrs.sourceLinked) ?? true
           };
         } else if (this.currentAxis) {
           this.currentAxis.numFmt = {
-            formatCode: attrs.formatCode,
+            formatCode: parseXstring(attrs.formatCode),
             sourceLinked: parseXsdBoolean(attrs.sourceLinked) ?? true
           };
         } else if (this.currentDataLabelEntry) {
           this.currentDataLabelEntry.numFmt = {
-            formatCode: attrs.formatCode,
+            formatCode: parseXstring(attrs.formatCode),
             sourceLinked: parseXsdBoolean(attrs.sourceLinked) ?? true
           };
         } else if (this.currentDataLabels) {
           this.currentDataLabels.numFmt = {
-            formatCode: attrs.formatCode,
+            formatCode: parseXstring(attrs.formatCode),
             sourceLinked: parseXsdBoolean(attrs.sourceLinked) ?? true
           };
         }
@@ -2477,7 +2481,8 @@ class ChartSpaceXform extends BaseXform<ChartModel> {
   }
 
   private _handleValueClose(): void {
-    const text = this.textBuf;
+    // `ST_Xstring` (`CT_StrVal` / `CT_NumVal` / `CT_SerTx`): its `_xHHHH_` escapes are decoded.
+    const text = parseXstring(this.textBuf);
     // c:v inside a c:pt
     const ptState = this.stateStack.find(s => s.tag === "c:pt");
     if (ptState) {

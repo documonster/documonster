@@ -41,7 +41,7 @@ import { renderRangeMarkers } from "@word/writer/range-marker-writer";
 import type { RenderHelpers } from "@word/writer/render-context";
 import { revisionAttributes } from "@word/writer/render-context";
 import { renderShading } from "@word/writer/run-writer";
-import { emitInSchemaOrder, type OrderedChild } from "@word/writer/schema-order";
+import { emitInSchemaOrder, onOffChild, type OrderedChild } from "@word/writer/schema-order";
 import { renderSdtProperties } from "@word/writer/sdt-writer";
 import { xmlValue } from "@xml/encode";
 import type { XmlSink } from "@xml/types";
@@ -228,7 +228,7 @@ export function renderTableProperties(xml: XmlSink, tPr: TableProperties, base =
       "w:tblOverlap",
       () => xml.leafNode("w:tblOverlap", { "w:val": tPr.float!.overlap! })
     ],
-    !!tPr.visuallyRightToLeft && ["w:bidiVisual", () => xml.leafNode("w:bidiVisual")],
+    onOffChild(xml, "w:bidiVisual", tPr.visuallyRightToLeft),
     tPr.rowBandSize !== undefined && [
       "w:tblStyleRowBandSize",
       () => xml.leafNode("w:tblStyleRowBandSize", { "w:val": xmlValue(tPr.rowBandSize!, "w:val") })
@@ -335,7 +335,7 @@ export function renderTableRowProperties(
       "w:wAfter",
       () => renderTableWidth(xml, "w:wAfter", rPr.widthAfter!, "widthAfter")
     ],
-    !!rPr.cantSplit && ["w:cantSplit", () => xml.leafNode("w:cantSplit")],
+    onOffChild(xml, "w:cantSplit", rPr.cantSplit),
     !!height && [
       "w:trHeight",
       () => {
@@ -347,12 +347,12 @@ export function renderTableRowProperties(
         xml.leafNode("w:trHeight", attrs);
       }
     ],
-    !!rPr.tableHeader && ["w:tblHeader", () => xml.leafNode("w:tblHeader")],
+    onOffChild(xml, "w:tblHeader", rPr.tableHeader),
     !!rPr.cellSpacing && [
       "w:tblCellSpacing",
       () => renderTableWidth(xml, "w:tblCellSpacing", rPr.cellSpacing!, "cellSpacing")
     ],
-    !!rPr.hidden && ["w:hidden", () => xml.leafNode("w:hidden")],
+    onOffChild(xml, "w:hidden", rPr.hidden),
     // Track changes: an inserted or deleted row.
     !!rPr.inserted && [
       "w:ins",
@@ -443,7 +443,7 @@ export function renderTableCellProperties(
       () => within("borders", () => renderTableBorders(xml, "w:tcBorders", cPr.borders!))
     ],
     !!cPr.shading && ["w:shd", () => within("shading", () => renderShading(xml, cPr.shading!))],
-    !!cPr.noWrap && ["w:noWrap", () => xml.leafNode("w:noWrap")],
+    onOffChild(xml, "w:noWrap", cPr.noWrap),
     !!cPr.margins && [
       "w:tcMar",
       () => within("margins", () => renderCellMargins(xml, "w:tcMar", cPr.margins!))
@@ -452,12 +452,12 @@ export function renderTableCellProperties(
       "w:textDirection",
       () => xml.leafNode("w:textDirection", { "w:val": textDirection })
     ],
-    !!cPr.fitText && ["w:tcFitText", () => xml.leafNode("w:tcFitText")],
+    onOffChild(xml, "w:tcFitText", cPr.fitText),
     verticalAlign !== undefined && [
       "w:vAlign",
       () => xml.leafNode("w:vAlign", { "w:val": verticalAlign })
     ],
-    !!cPr.hideMark && ["w:hideMark", () => xml.leafNode("w:hideMark")],
+    onOffChild(xml, "w:hideMark", cPr.hideMark),
     // Cell-level revisions (cellIns/cellDel/cellMerge): one `xsd:choice`.
     !!cPr.inserted && [
       "w:cellIns",

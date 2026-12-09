@@ -25,7 +25,7 @@ import type {
   Style
 } from "@excel/types";
 import { isBuiltInNumFmtId, assignNumFmtId } from "@excel/utils/num-fmt-id";
-import { type BiffCursor, readXlUnicodeString } from "@excel/xls/biff/reader";
+import type { BiffCursor, BiffStrings } from "@excel/xls/biff/reader";
 import { HORIZONTAL_ALIGNMENT, READING_ORDER, VERTICAL_ALIGNMENT } from "@excel/xlsb/alignment";
 import { borderStyleName } from "@excel/xlsb/border";
 import { fillPatternName } from "@excel/xlsb/fill";
@@ -37,6 +37,7 @@ import {
   VERTICAL_ALIGN
 } from "@excel/xlsb/font";
 import type { NamedStyleLike, StyleTable } from "@excel/xlsb/styles";
+import type { XfFlags } from "@excel/xlsb/write/types";
 import { builtinNumberFormat } from "@excel/xlsx/defaultnumformats";
 import { excelNameKey } from "@utils/name-key";
 import { LEGACY_INDEXED_PALETTE as DEFAULT_PALETTE } from "@utils/theme-colors";
@@ -81,6 +82,8 @@ export interface XlsXf {
   readonly pattern: number;
   readonly foreground: number;
   readonly background: number;
+  /** `f123Prefix` and, in BIFF8, `fSxButton`: XLSX's `quotePrefix` and `pivotButton`. */
+  readonly xfFlags?: XfFlags;
 }
 
 /** A `Style` record: which XF a named style is, and its name. */
@@ -96,8 +99,8 @@ export interface XlsFont {
   readonly color: number;
 }
 
-/** Decode a `Font` record ([MS-XLS] 2.4.122). */
-export function readXlsFont(cursor: BiffCursor): XlsFont {
+/** Decode a `Font` record ([MS-XLS] 2.4.122). BIFF5's has the same fields, its name a byte string. */
+export function readXlsFont(cursor: BiffCursor, strings: BiffStrings): XlsFont {
   const height = cursor.u16();
   const flags = cursor.u16();
   const color = cursor.u16();
@@ -107,7 +110,7 @@ export function readXlsFont(cursor: BiffCursor): XlsFont {
   const family = cursor.u8();
   const charset = cursor.u8();
   cursor.u8();
-  const name = readXlUnicodeString(cursor, 1);
+  const name = strings.counted(cursor, 1);
   const font: Partial<Font> = { name, size: height / 20 };
   // The `Font` record's `bls`, flag bits and `uls` are BIFF12's `BrtFont` fields, read through its tables.
   if (weight >= INFERRED_FONT_VALUES.weightBold) {
@@ -205,12 +208,104 @@ export function readXlsXf(cursor: BiffCursor): XlsXf {
     },
     pattern: (borders2 >>> 26) & 0x3f,
     foreground: fill & 0x7f,
-    background: (fill >>> 7) & 0x7f
+    background: (fill >>> 7) & 0x7f,
+    ...xfFlagsField((flags & 0x08) !== 0, (fill & 0x4000) !== 0)
   };
 }
 
-/** Decode a `Style` record ([MS-XLS] 2.4.269). */
-export function readXlsStyle(cursor: BiffCursor): XlsStyleRecord {
+/**
+ * An XF's `xfFlags`, spread into it: `f123Prefix` is bit 3 of the flags (Excel for Mac sets `0x0008` there for an
+ * XLSX format with `quotePrefix`), `fSxButton` bit 14 of BIFF8's last word ([MS-XLS] 2.4.353).
+ */
+function xfFlagsField(quotePrefix: boolean, pivotButton: boolean): { xfFlags?: XfFlags } {
+  return quotePrefix || pivotButton
+    ? {
+        xfFlags: {
+          ...(quotePrefix ? { quotePrefix } : {}),
+          ...(pivotButton ? { pivotButton } : {})
+        }
+      }
+    : {};
+}
+
+/**
+ * Decode an `XF` record as BIFF5 lays it out — sixteen bytes rather than BIFF8's twenty, with no indent, shrink, reading
+ * order or diagonal border, three bits per border style, and an orientation where BIFF8 has a rotation.
+ *
+ * The layout is not in [MS-XLS], which documents BIFF8 only; it is the one xlrd (`formatting.py`, `handle_xf`) and
+ * LibreOffice read, and every field below was checked against how Excel 16 shows the `.xls` it saved as Excel 5.0/95.
+ */
+export function readXlsXfBiff5(cursor: BiffCursor): XlsXf {
+  const font = cursor.u16();
+  const format = cursor.u16();
+  const flags = cursor.u16();
+  const align = cursor.u8();
+  const orientation = cursor.u8() & 0x03;
+  const fillAndBottom = cursor.u32();
+  const edges = cursor.u32();
+
+  const alignment: Partial<Alignment> = {};
+  const horizontal = HORIZONTAL_ALIGNMENT[align & 0x07];
+  if (horizontal !== undefined) {
+    alignment.horizontal = horizontal;
+  }
+  if ((align & 0x08) !== 0) {
+    alignment.wrapText = true;
+  }
+  const vertical = VERTICAL_ALIGNMENT[(align >> 4) & 0x07];
+  if (vertical !== undefined) {
+    alignment.vertical = vertical;
+  }
+  // 1 stacks the letters, 2 turns the text 90° counterclockwise, 3 90° clockwise.
+  if (orientation === 1) {
+    alignment.textRotation = "vertical";
+  } else if (orientation === 2) {
+    alignment.textRotation = 90;
+  } else if (orientation === 3) {
+    alignment.textRotation = -90;
+  }
+
+  return {
+    font,
+    format,
+    isStyle: (flags & 0x04) !== 0,
+    parent: flags >> 4,
+    locked: (flags & 0x01) !== 0,
+    hidden: (flags & 0x02) !== 0,
+    alignment: Object.keys(alignment).length === 0 ? undefined : alignment,
+    border: {
+      bottom: (fillAndBottom >>> 22) & 0x07,
+      bottomColor: biff5FormatColor((fillAndBottom >>> 25) & 0x7f),
+      top: edges & 0x07,
+      left: (edges >>> 3) & 0x07,
+      right: (edges >>> 6) & 0x07,
+      topColor: biff5FormatColor((edges >>> 9) & 0x7f),
+      leftColor: biff5FormatColor((edges >>> 16) & 0x7f),
+      rightColor: biff5FormatColor((edges >>> 23) & 0x7f),
+      diagonal: 0,
+      diagonalColor: 0,
+      diagonalDown: false,
+      diagonalUp: false
+    },
+    pattern: (fillAndBottom >>> 16) & 0x3f,
+    foreground: biff5FormatColor(fillAndBottom & 0x7f),
+    background: biff5FormatColor((fillAndBottom >>> 7) & 0x7f),
+    ...xfFlagsField((flags & 0x08) !== 0, false)
+  };
+}
+
+/**
+ * A BIFF5 cell format's colour index as Excel reads it: 47 is shown as palette entry 22, whatever the `Palette`
+ * record holds at 47. Measured in Excel 16 for Mac on a pattern's foreground, its background and each of the four
+ * borders: a format of 47 shows entry 22's colour when entry 22 is changed and keeps it when entry 47 is changed,
+ * while a font of colour 47 shows entry 47. Excel writes `E3E3E3` at entry 47 of the BIFF5 palettes it saves.
+ */
+function biff5FormatColor(icv: number): number {
+  return icv === 47 ? 22 : icv;
+}
+
+/** Decode a `Style` record ([MS-XLS] 2.4.269). A user-defined style's name has an 8-bit count in BIFF5. */
+export function readXlsStyle(cursor: BiffCursor, strings: BiffStrings): XlsStyleRecord {
   const field = cursor.u16();
   const xf = field & 0x0fff;
   if ((field & 0x8000) !== 0) {
@@ -221,7 +316,7 @@ export function readXlsStyle(cursor: BiffCursor): XlsStyleRecord {
     const name = builtinId === 1 || builtinId === 2 ? `${base}${level + 1}` : base;
     return { xf, name, builtinId };
   }
-  return { xf, name: readXlUnicodeString(cursor, 2) };
+  return { xf, name: strings.counted(cursor, strings.version === 8 ? 2 : 1) };
 }
 
 /** Decode a `Palette` record ([MS-XLS] 2.4.188): the colours for `Icv` 8 onwards, as `RRGGBB`. */
@@ -531,6 +626,7 @@ export function buildStyleTable(sources: XlsStyleSources): StyleTable {
   const borders: (Partial<Borders> | undefined)[] = [];
   const alignments: (Partial<Alignment> | undefined)[] = [];
   const protections: (Partial<Protection> | undefined)[] = [];
+  const xfFlags: (XfFlags | undefined)[] = [];
   const danglingFormats: string[] = [];
 
   for (const [index, xf] of sources.xfs.entries()) {
@@ -560,6 +656,7 @@ export function buildStyleTable(sources: XlsStyleSources): StyleTable {
     borders.push(extended.border);
     alignments.push(extended.alignment);
     protections.push(protectionOf(xf));
+    xfFlags.push(xf.isStyle ? undefined : xf.xfFlags);
   }
 
   /** A style XF's format as what it sets beyond a cell with no format. */
@@ -634,6 +731,7 @@ export function buildStyleTable(sources: XlsStyleSources): StyleTable {
     namedStyles,
     alignments,
     protections,
+    xfFlags,
     unmodelledFontFlags: 0,
     dxfUnread: [],
     danglingFormats,

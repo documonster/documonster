@@ -241,6 +241,8 @@ export interface DxfCollectorOptions {
   readonly describe?: (style: Partial<Style>) => {
     readonly writable: boolean;
     readonly dropped: readonly string[];
+    /** The format changes nothing, so leaving it without a `dxfId` loses nothing (see `encodeDxf`). */
+    readonly changesNothing?: boolean;
   };
 }
 
@@ -248,6 +250,8 @@ export interface DxfCollectorOptions {
 export interface DxfTable {
   readonly styles: readonly Partial<Style>[];
   readonly indexOf: (style: unknown) => number;
+  /** Whether a style left without a `dxfId` had something to apply — a loss — rather than nothing at all. */
+  readonly isLost: (style: unknown) => boolean;
   readonly fromSource: (sourceId: number) => number | undefined;
   readonly lost: readonly string[];
   /** Add the formats of more blocks. A format already in the table keeps its index. */
@@ -264,11 +268,18 @@ export interface DxfTable {
  * appended, so an id a closed sheet wrote still names the same format.
  */
 export function createDxfTable(options: DxfCollectorOptions = {}): DxfTable {
-  const { source = [], describe = () => ({ writable: true, dropped: [] }) } = options;
+  const {
+    source = [],
+    describe = (): ReturnType<NonNullable<DxfCollectorOptions["describe"]>> => ({
+      writable: true,
+      dropped: []
+    })
+  } = options;
   const styles: Partial<Style>[] = [];
   const lost: string[] = [];
   const indexByKey = new Map<string, number>();
   const indexByIdentity = new Map<unknown, number>();
+  const changingNothing = new Set<string>();
   const addStyle = (style: Partial<Style>): number => {
     const known = indexByIdentity.get(style);
     if (known !== undefined) {
@@ -277,8 +288,11 @@ export function createDxfTable(options: DxfCollectorOptions = {}): DxfTable {
     const key = JSON.stringify(style);
     let index = indexByKey.get(key);
     if (index === undefined) {
-      const { writable, dropped } = describe(style);
+      const { writable, dropped, changesNothing = false } = describe(style);
       index = writable ? styles.push(style) - 1 : NO_DXF;
+      if (changesNothing) {
+        changingNothing.add(key);
+      }
       if (writable && dropped.length > 0) {
         lost.push(`differential format ${index}: ${dropped.join(", ")}`);
       }
@@ -287,13 +301,15 @@ export function createDxfTable(options: DxfCollectorOptions = {}): DxfTable {
     indexByIdentity.set(style, index);
     return index;
   };
+  const indexOf = (style: unknown): number =>
+    style === undefined
+      ? NO_DXF
+      : (indexByIdentity.get(style) ?? indexByKey.get(JSON.stringify(style)) ?? NO_DXF);
   const sourceIndex = source.map(style => (style === undefined ? NO_DXF : addStyle(style)));
   return {
     styles,
-    indexOf: style =>
-      style === undefined
-        ? NO_DXF
-        : (indexByIdentity.get(style) ?? indexByKey.get(JSON.stringify(style)) ?? NO_DXF),
+    indexOf,
+    isLost: style => indexOf(style) === NO_DXF && !changingNothing.has(JSON.stringify(style)),
     fromSource: sourceId => {
       // With no table read from a file there is nothing to translate from: a stated id can only mean the table
       // being written, which is how the XLSX writer treats the same XML — it writes the number as it is.
@@ -329,7 +345,11 @@ export function createWorkbookDxfTable(source?: readonly (Partial<Style> | undef
     // that is allocated with the styles part, so any id serves for the question asked here.
     describe: style => {
       const { payload, dropped } = encodeDxf(style, () => 0);
-      return { writable: payload !== undefined, dropped };
+      return {
+        writable: payload !== undefined,
+        dropped,
+        changesNothing: payload === undefined && dropped.length === 0
+      };
     }
   });
 }
@@ -370,7 +390,10 @@ export function createCfPriorities(): (stated: number | undefined) => number {
  */
 export function conditionalFormattingRecords(
   blocks: readonly SheetConditionalFormatting[],
-  dxf: { readonly indexOf: (style: unknown) => number },
+  dxf: {
+    readonly indexOf: (style: unknown) => number;
+    readonly isLost: (style: unknown) => boolean;
+  },
   context: PtgContext,
   resolvePriority: (stated: number | undefined) => number
 ): { readonly records: readonly Emitted[]; readonly lost: readonly string[] } {
@@ -390,8 +413,9 @@ export function conditionalFormattingRecords(
     const encoded = (block.rules ?? [])
       .map(rule => {
         // A style `BrtDXF` cannot express gets no `dxfId` (see `collectDxfs`): the rule is still written and
-        // still applies, but without its formatting — which is a loss, and was silent.
-        if (rule.style !== undefined && dxf.indexOf(rule.style) === NO_DXF) {
+        // still applies, but without its formatting — which is a loss, and was silent. A style that changes nothing
+        // gets none either, as in Excel's own files, and loses nothing.
+        if (rule.style !== undefined && dxf.isLost(rule.style)) {
           lost.push(`conditional formatting format on ${block.ref ?? "an unnamed range"}`);
         }
         const x14 = dataBarExtensionSettings(rule);
@@ -505,7 +529,10 @@ function mergeByRange(
 /** One `BrtBeginCFRule`, or a loss when the rule needs a child record this writer does not emit. */
 function encodeRule(
   rule: SheetCfRule,
-  dxf: { readonly indexOf: (style: unknown) => number },
+  dxf: {
+    readonly indexOf: (style: unknown) => number;
+    readonly isLost: (style: unknown) => boolean;
+  },
   context: PtgContext,
   resolvePriority: (stated: number | undefined) => number
 ): Uint8Array | CfLoss | undefined {

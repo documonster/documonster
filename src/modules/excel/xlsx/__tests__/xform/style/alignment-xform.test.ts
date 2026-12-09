@@ -2,6 +2,17 @@ import { testXformHelper } from "@excel/xlsx/__tests__/xform/test-xform-helper";
 import { AlignmentXform } from "@excel/xlsx/xform/style/alignment-xform";
 import { describe } from "vitest";
 
+/** `bottom` is the schema's default for a cell's vertical alignment: a format that spells it out reads without it. */
+function withoutDefaultVertical<T extends { vertical?: string }>(
+  model: T
+): Omit<T, "vertical"> | T {
+  if (model.vertical !== "bottom") {
+    return model;
+  }
+  const { vertical: _vertical, ...rest } = model;
+  return rest;
+}
+
 const expectations = [
   {
     title: "Empty",
@@ -36,7 +47,7 @@ const expectations = [
     preparedModel: { horizontal: "right", vertical: "bottom" },
     xml: '<alignment horizontal="right" vertical="bottom"/>',
     get parsedModel() {
-      return this.preparedModel;
+      return withoutDefaultVertical(this.preparedModel);
     },
     tests: ["render", "renderIn", "parse"]
   },
@@ -80,7 +91,7 @@ const expectations = [
     },
     xml: '<alignment horizontal="right" vertical="bottom" textRotation="15"/>',
     get parsedModel() {
-      return this.preparedModel;
+      return withoutDefaultVertical(this.preparedModel);
     },
     tests: ["render", "renderIn", "parse"]
   },
@@ -94,7 +105,7 @@ const expectations = [
     },
     xml: '<alignment horizontal="right" vertical="bottom" textRotation="30"/>',
     get parsedModel() {
-      return this.preparedModel;
+      return withoutDefaultVertical(this.preparedModel);
     },
     tests: ["render", "renderIn", "parse"]
   },
@@ -108,7 +119,7 @@ const expectations = [
     },
     xml: '<alignment horizontal="right" vertical="bottom" textRotation="45"/>',
     get parsedModel() {
-      return this.preparedModel;
+      return withoutDefaultVertical(this.preparedModel);
     },
     tests: ["render", "renderIn", "parse"]
   },
@@ -122,7 +133,7 @@ const expectations = [
     },
     xml: '<alignment horizontal="right" vertical="bottom" textRotation="60"/>',
     get parsedModel() {
-      return this.preparedModel;
+      return withoutDefaultVertical(this.preparedModel);
     },
     tests: ["render", "renderIn", "parse"]
   },
@@ -136,7 +147,7 @@ const expectations = [
     },
     xml: '<alignment horizontal="right" vertical="bottom" textRotation="75"/>',
     get parsedModel() {
-      return this.preparedModel;
+      return withoutDefaultVertical(this.preparedModel);
     },
     tests: ["render", "renderIn", "parse"]
   },
@@ -150,7 +161,7 @@ const expectations = [
     },
     xml: '<alignment horizontal="right" vertical="bottom" textRotation="90"/>',
     get parsedModel() {
-      return this.preparedModel;
+      return withoutDefaultVertical(this.preparedModel);
     },
     tests: ["render", "renderIn", "parse"]
   },
@@ -164,7 +175,7 @@ const expectations = [
     },
     xml: '<alignment horizontal="right" vertical="bottom" textRotation="105"/>',
     get parsedModel() {
-      return this.preparedModel;
+      return withoutDefaultVertical(this.preparedModel);
     },
     tests: ["render", "renderIn", "parse"]
   },
@@ -178,7 +189,7 @@ const expectations = [
     },
     xml: '<alignment horizontal="right" vertical="bottom" textRotation="120"/>',
     get parsedModel() {
-      return this.preparedModel;
+      return withoutDefaultVertical(this.preparedModel);
     },
     tests: ["render", "renderIn", "parse"]
   },
@@ -192,7 +203,7 @@ const expectations = [
     },
     xml: '<alignment horizontal="right" vertical="bottom" textRotation="135"/>',
     get parsedModel() {
-      return this.preparedModel;
+      return withoutDefaultVertical(this.preparedModel);
     },
     tests: ["render", "renderIn", "parse"]
   },
@@ -206,7 +217,7 @@ const expectations = [
     },
     xml: '<alignment horizontal="right" vertical="bottom" textRotation="150"/>',
     get parsedModel() {
-      return this.preparedModel;
+      return withoutDefaultVertical(this.preparedModel);
     },
     tests: ["render", "renderIn", "parse"]
   },
@@ -220,7 +231,7 @@ const expectations = [
     },
     xml: '<alignment horizontal="right" vertical="bottom" textRotation="165"/>',
     get parsedModel() {
-      return this.preparedModel;
+      return withoutDefaultVertical(this.preparedModel);
     },
     tests: ["render", "renderIn", "parse"]
   },
@@ -234,7 +245,7 @@ const expectations = [
     },
     xml: '<alignment horizontal="right" vertical="bottom" textRotation="180"/>',
     get parsedModel() {
-      return this.preparedModel;
+      return withoutDefaultVertical(this.preparedModel);
     },
     tests: ["render", "renderIn", "parse"]
   },
@@ -268,7 +279,7 @@ const expectations = [
     },
     xml: '<alignment horizontal="right" vertical="bottom" textRotation="255"/>',
     get parsedModel() {
-      return this.preparedModel;
+      return withoutDefaultVertical(this.preparedModel);
     },
     tests: ["render", "renderIn", "parse"]
   }

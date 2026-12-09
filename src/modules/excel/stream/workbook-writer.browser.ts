@@ -21,7 +21,7 @@ import {
   validateSheetName
 } from "@excel/core/workbook-core";
 import type { WorkbookFormat } from "@excel/core/workbook-format";
-import { getWorkbookModel } from "@excel/core/workbook-model";
+import { getWorkbookModel, type ExternalLinkModel } from "@excel/core/workbook-model";
 import type { ProtectWorkbookOptions } from "@excel/core/workbook.browser";
 import {
   ExcelUnsupportedFeatureError,
@@ -55,11 +55,14 @@ import { filterDrawingAnchors, isExternalImage } from "@excel/utils/drawing-util
 import type { DrawingAnchor, DrawingRel } from "@excel/utils/drawing-utils";
 import { formulaNameSet, withFormulaNames } from "@excel/utils/future-functions";
 import {
-  drawingPath,
-  drawingRelsPath,
-  mediaPath,
   OOXML_PATHS,
   OOXML_REL_TARGETS,
+  drawingPath,
+  drawingRelsPath,
+  externalLinkPath,
+  externalLinkRelTargetFromWorkbook,
+  externalLinkRelsPath,
+  mediaPath,
   worksheetRelTarget
 } from "@excel/utils/ooxml-paths";
 import type { PackageSink, PartWriter } from "@excel/utils/package-sink";
@@ -69,9 +72,11 @@ import { StreamBuf } from "@excel/utils/stream-buf";
 import { checkStyle } from "@excel/utils/style-checks";
 import { writableDefinedNames } from "@excel/utils/unwritable-formulas";
 import { buildWorkbookProtection } from "@excel/utils/workbook-protection";
+import type { SupportingLink } from "@excel/xlsb/formula/ptg";
 import { printNamesFromModel } from "@excel/xlsb/write/model-adapter";
 import { withSheetExternSheets } from "@excel/xlsb/write/workbook";
 import { RelType } from "@excel/xlsx/rel-type";
+import { ExternalLinkXform } from "@excel/xlsx/xform/book/external-link-xform";
 import { WorkbookXform } from "@excel/xlsx/xform/book/workbook-xform";
 import { AppXform } from "@excel/xlsx/xform/core/app-xform";
 import { ContentTypesXform } from "@excel/xlsx/xform/core/content-types-xform";
@@ -337,6 +342,15 @@ export abstract class WorkbookWriterBase<TWorksheetWriter extends WorksheetWrite
   /** @deprecated Internal; not part of the public API. Removed in 1.0. */
   styles: StylesXform;
   private _definedNames: DefinedNamesData;
+  /**
+   * The other workbooks the streamed formulas read, as `Workbook.addExternalLink` declares them — each named in a
+   * formula by its ordinal, `[1]Sheet1!A1`. A formula into one is encoded (XLSB) or checked (XLSX) as its row is
+   * written, so a link is declared before the rows that use it.
+   * @internal
+   */
+  readonly _externalLinks: ExternalLinkModel[] = [];
+  /** The workbook relationship of each external link, given when the relationships are written. */
+  private _externalLinkRelIds: string[] = [];
   private _worksheets: TWorksheetWriter[];
   views: WorkbookView[];
   /** @deprecated Internal; not part of the public API. Removed in 1.0. */
@@ -403,7 +417,8 @@ export abstract class WorkbookWriterBase<TWorksheetWriter extends WorksheetWrite
     readonly sheetNames: readonly string[];
     readonly definedNames: readonly string[];
     readonly definedNameScopes: readonly (number | undefined)[];
-    readonly externSheets: { first: number; last: number }[];
+    readonly externSheets: { first: number; last: number; supportingLink?: number }[];
+    readonly supportingLinks: readonly SupportingLink[];
   } {
     // **Compacted, as the package's sheet list is.** `_worksheets` is indexed by sheet id, which starts at 1, so slot 0
     // is a hole — and `map` keeps holes, which made every `ixti` one too high: `S!A1` written from sheet `T` read back
@@ -424,7 +439,16 @@ export abstract class WorkbookWriterBase<TWorksheetWriter extends WorksheetWrite
       definedNameScopes: names.map(defined => defined.localSheetId),
       // The workbook's one table, shared with every sheet and with `writeXlsbPackage`, so the workbook part carries the
       // table the streamed formulas were encoded against — see `StreamedXlsbTables.externSheets`.
-      externSheets: withSheetExternSheets(this.xlsbTables?.externSheets ?? [], sheetNames.length)
+      externSheets: withSheetExternSheets(this.xlsbTables?.externSheets ?? [], sheetNames.length),
+      // This workbook, then the links in the order the package's externals block lists them.
+      supportingLinks: [
+        { kind: "self" },
+        ...this._externalLinks.map(link => ({
+          kind: "external" as const,
+          ordinal: link.index,
+          sheetNames: link.sheetNames
+        }))
+      ]
     };
   }
   /**
@@ -1103,6 +1127,7 @@ export abstract class WorkbookWriterBase<TWorksheetWriter extends WorksheetWrite
       // in a hundred small ways.
       const { writeXlsbPackage } = await import("@excel/xlsb/write/package");
       const model = getWorkbookModel(this as never);
+      model.externalLinks = this._externalLinks.map(link => ({ ...link }));
       // A streamed medium's name already carries its extension (`image0.png`, which the XLSX path writes as is),
       // while a model medium's does not — the package adds it, and was writing `image0.png.png`.
       model.media = this.media.map(medium =>
@@ -1163,6 +1188,7 @@ export abstract class WorkbookWriterBase<TWorksheetWriter extends WorksheetWrite
     }
     await this.addMedia();
     await this.addDrawings();
+    this._addExternalLinks();
     await this._waitForUserSinkDrain();
     await Promise.all([
       this.addThemes(),
@@ -1466,7 +1492,8 @@ export abstract class WorkbookWriterBase<TWorksheetWriter extends WorksheetWrite
         media: this.media,
         drawings,
         hasCheckboxes: this.styles.hasCheckboxes,
-        hasDynamicArrayFormulas: this.dynamicArrayCount > 0
+        hasDynamicArrayFormulas: this.dynamicArrayCount > 0,
+        externalLinks: this._externalLinks
       };
       const xform = new ContentTypesXform();
       this._addFile(xform.toXml(model), OOXML_PATHS.contentTypes);
@@ -1669,6 +1696,16 @@ export abstract class WorkbookWriterBase<TWorksheetWriter extends WorksheetWrite
         });
       }
     });
+    // The links after the sheets, as the buffered writer orders them; `addWorkbook` names each by this id.
+    this._externalLinkRelIds = this._externalLinks.map(link => {
+      const id = `rId${count++}`;
+      relationships.push({
+        Id: id,
+        Type: RelType.ExternalLink,
+        Target: externalLinkRelTargetFromWorkbook(link.index)
+      });
+      return id;
+    });
 
     return new Promise(resolve => {
       const xform = new RelationshipsXform();
@@ -1702,7 +1739,11 @@ export abstract class WorkbookWriterBase<TWorksheetWriter extends WorksheetWrite
       // path and the option was inert in one of the two formats it is offered for.
       properties: this.properties,
       protection: this.protection,
-      calcProperties: {}
+      calcProperties: {},
+      externalLinks: this._externalLinks.map((link, index) => ({
+        ...link,
+        rId: this._externalLinkRelIds[index]
+      }))
     };
     return new Promise(resolve => {
       const xform = new WorkbookXform();
@@ -1713,6 +1754,26 @@ export abstract class WorkbookWriterBase<TWorksheetWriter extends WorksheetWrite
       );
       resolve();
     });
+  }
+
+  /** The external link parts — each link's sheets and cached values, and the relationship naming its file. */
+  private _addExternalLinks(): void {
+    const linkXform = new ExternalLinkXform();
+    const relsXform = new RelationshipsXform();
+    for (const link of this._externalLinks) {
+      this._addFile(linkXform.toXml(link), externalLinkPath(link.index));
+      this._addFile(
+        relsXform.toXml([
+          {
+            Id: "rId1",
+            Type: RelType.ExternalLinkPath,
+            Target: link.target,
+            TargetMode: link.targetMode ?? "External"
+          }
+        ]),
+        externalLinkRelsPath(link.index)
+      );
+    }
   }
 
   private _finalize(): Promise<this> {

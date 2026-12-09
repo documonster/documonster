@@ -65,6 +65,7 @@ import { formCheckboxCreate, markCheckboxRemoved } from "@excel/core/form-contro
 import type { SheetHyperlink } from "@excel/core/hyperlink";
 import type { WorksheetImage, ImageModel, ImageModelInput } from "@excel/core/image";
 import { applyImageModel, imageClone, imageCreate, imageModel } from "@excel/core/image";
+import type { KeptAttributesByTag } from "@excel/core/kept-attributes";
 import { addToMergeIndex, mergeOverlaps, removeFromMergeIndex } from "@excel/core/merge-index";
 import type { OpaqueRelationship } from "@excel/core/opaque-part";
 import {
@@ -193,6 +194,7 @@ import { copyStyle } from "@excel/utils/copy-style";
 import { DeferredList } from "@excel/utils/deferred-list";
 import type { ExcelDisplayLocale } from "@excel/utils/display-locale";
 import { isExternalImage } from "@excel/utils/drawing-utils";
+import { headerImagePages, type HeaderFooterPages } from "@excel/utils/header-image-section";
 import { applyMergeBorders, collectMergeBorders } from "@excel/utils/merge-borders";
 import type { LineEdit } from "@excel/utils/reference-rewrite";
 import {
@@ -287,6 +289,12 @@ export interface WorksheetModel {
   worksheetNamespaceAttributes?: Record<string, string>;
   worksheetMcIgnorable?: string;
   sortStateAutoFilterRef?: string;
+  /**
+   * What the sheet's singleton elements had that nothing in the model holds — `<dataValidations>`, `<sheetCalcPr>`
+   * — by element (`@excel/core/kept-attributes`).
+   * @internal
+   */
+  keptAttributes?: KeptAttributesByTag;
   media: ImageModel[];
   shapes?: ShapeModel[];
   sheetProtection: SheetProtection | null;
@@ -750,6 +758,8 @@ function moveColumnDefinition(dst: ColumnData, src: ColumnData | undefined): voi
   dst.hidden = src?.hidden;
   dst.outlineLevel = src?.outlineLevel;
   dst.bestFit = src?.bestFit;
+  dst._collapsed = src?._collapsed;
+  dst._keptAttributes = src?._keptAttributes;
   dst.style = src === undefined ? {} : ((copyStyle(src.style) as Partial<Style>) ?? {});
 }
 
@@ -2002,8 +2012,7 @@ export function addWatermark(ws: WorksheetData, options: WatermarkOptions): void
   }
 
   const position = options.position ?? "CH";
-
-  ws._watermark = {
+  const watermark: WatermarkOptions = {
     imageId: String(options.imageId),
     mode,
     opacity: options.opacity,
@@ -2013,7 +2022,8 @@ export function addWatermark(ws: WorksheetData, options: WatermarkOptions): void
     position: options.position
   };
 
-  if (ws._watermark.mode === "overlay") {
+  if (mode === "overlay") {
+    ws._watermark = watermark;
     // Add as a special "watermark" media entry for the drawing pipeline
     const model = {
       type: "watermark",
@@ -2033,137 +2043,112 @@ export function addWatermark(ws: WorksheetData, options: WatermarkOptions): void
       height: options.headerHeight,
       applyTo: options.applyTo
     });
-    ws._watermarkMedia =
-      ws._media.find(
-        medium => medium.type === "headerImage" && (medium.position ?? "CH") === position
-      ) ?? null;
+    // Recorded once its pictures are in place: a later picture replacing any of them ends it (`vacateSectionPages`).
+    ws._watermark = watermark;
   }
-}
-
-/** Section token (`&L`/`&C`/`&R`) that anchors an image position. */
-function headerFooterSectionToken(position: HeaderFooterImagePosition): string {
-  return position[0] === "L" ? "&L" : position[0] === "R" ? "&R" : "&C";
 }
 
 /**
- * Header/footer fields a given image position writes into, ordered
- * odd → even → first, filtered by the caller's `applyTo` selection.
- */
-function headerFooterImageFields(
-  position: HeaderFooterImagePosition,
-  applyTo: "all" | "odd" | "even" | "first",
-  headerFooter: HeaderFooter
-): Array<keyof HeaderFooter> {
-  const isFooter = position[1] === "F";
-  const odd = isFooter ? "oddFooter" : "oddHeader";
-  const even = isFooter ? "evenFooter" : "evenHeader";
-  const first = isFooter ? "firstFooter" : "firstHeader";
-  if (applyTo === "odd") {
-    return [odd];
-  }
-  if (applyTo === "even") {
-    return [even];
-  }
-  if (applyTo === "first") {
-    return [first];
-  }
-  return [odd, even, first];
-}
-
-/**
- * Remove the `&G` image placeholder from one header/footer section across all
- * three page variants, leaving every other section and code untouched.
+ * Remove the `&G` image placeholder from one header/footer section on `pages`, leaving every other section and code
+ * untouched.
  */
 function stripSectionImagePlaceholder(
   source: HeaderFooter,
-  position: HeaderFooterImagePosition
+  position: HeaderFooterImagePosition,
+  pages: readonly HeaderFooterPages[]
 ): HeaderFooter {
   const result: HeaderFooter = { ...source };
-  const token = headerFooterSectionToken(position);
-  const fields: Array<keyof HeaderFooter> =
-    position[1] === "F"
-      ? ["oddFooter", "evenFooter", "firstFooter"]
-      : ["oddHeader", "evenHeader", "firstHeader"];
-
-  for (const field of fields) {
+  const letter = position[0] as SectionLetter;
+  const part = position[1] === "F" ? "Footer" : "Header";
+  for (const field of pages.map(page => `${page}${part}` as const)) {
     const value = result[field];
-    if (typeof value !== "string" || !sectionContainsImage(value, token)) {
+    if (typeof value !== "string") {
       continue;
     }
-    const start = value.indexOf(token);
-    const imageIndex = value.indexOf("&G", start + token.length);
-    let cleaned = value.slice(0, imageIndex) + value.slice(imageIndex + 2);
-    const sectionStart = cleaned.indexOf(token);
-    if (sectionStart >= 0) {
-      const sectionTail = cleaned.slice(sectionStart + token.length);
-      const nextSection = sectionTail.search(/&[LCR]/);
-      const sectionContent = nextSection < 0 ? sectionTail : sectionTail.slice(0, nextSection);
-      if (sectionContent === "") {
-        cleaned = cleaned.slice(0, sectionStart) + cleaned.slice(sectionStart + token.length);
-      }
+    const section = headerFooterSection(value, letter);
+    if (section === undefined || section.image < 0) {
+      continue;
+    }
+    let cleaned = value.slice(0, section.image) + value.slice(section.image + 2);
+    // A section the picture was all of goes with it, its code included.
+    if (section.token >= 0 && section.end - 2 === section.start) {
+      cleaned = cleaned.slice(0, section.token) + cleaned.slice(section.start);
     }
     result[field] = (cleaned || null) as never;
   }
   return result;
 }
 
-function sectionContainsImage(value: string | null | undefined, token: string): boolean {
-  if (!value) {
-    return false;
+type SectionLetter = "L" | "C" | "R";
+
+/**
+ * Where one section of a header or footer's text is: `token` the index of its `&L`, `&C` or `&R` (-1 for the centre
+ * section a text starts with before any code), `start` and `end` its content, `image` the index of its `&G` or -1.
+ * Codes are read as Excel reads them: `&&` is an ampersand and `&"…"` a font name, neither of which starts a code.
+ * `undefined` when the text has no such section.
+ */
+function headerFooterSection(
+  value: string,
+  letter: SectionLetter
+): { token: number; start: number; end: number; image: number } | undefined {
+  const sections: {
+    letter: SectionLetter;
+    token: number;
+    start: number;
+    end: number;
+    image: number;
+  }[] = [{ letter: "C", token: -1, start: 0, end: value.length, image: -1 }];
+  for (let at = 0; at < value.length; at++) {
+    if (value[at] !== "&") {
+      continue;
+    }
+    const code = value[at + 1];
+    if (code === '"') {
+      const close = value.indexOf('"', at + 2);
+      at = close < 0 ? value.length : close;
+    } else if (code === "L" || code === "C" || code === "R") {
+      sections.at(-1)!.end = at;
+      sections.push({ letter: code, token: at, start: at + 2, end: value.length, image: -1 });
+      at++;
+    } else if (code === "G") {
+      const current = sections.at(-1)!;
+      if (current.image < 0) {
+        current.image = at;
+      }
+      at++;
+    } else {
+      // `&&`, and every other one-letter code.
+      at++;
+    }
   }
-  const start = value.indexOf(token);
-  if (start < 0) {
-    return false;
-  }
-  const tail = value.slice(start + token.length);
-  const nextSection = tail.search(/&[LCR]/);
-  return (nextSection < 0 ? tail : tail.slice(0, nextSection)).includes("&G");
+  return sections.find(
+    section => section.letter === letter && (section.token >= 0 || section.end > section.start)
+  );
 }
 
-function insertImagePlaceholder(value: string | null, token: string): string {
+function insertImagePlaceholder(value: string | null, letter: SectionLetter): string {
   const existing = value ?? "";
-  if (sectionContainsImage(existing, token)) {
+  const section = headerFooterSection(existing, letter);
+  if (section === undefined) {
+    return `${existing}&${letter}&G`;
+  }
+  if (section.image >= 0) {
     return existing;
   }
-  const index = existing.indexOf(token);
-  return index >= 0
-    ? `${existing.slice(0, index + token.length)}&G${existing.slice(index + token.length)}`
-    : `${existing}${token}&G`;
+  return `${existing.slice(0, section.start)}&G${existing.slice(section.start)}`;
 }
 
-/** Pure transformation used both when adding and when precisely undoing. */
-function buildWatermarkedHeaderFooter(
+/** Add the `&G` image placeholder to one header/footer section on `pages`, unless the section has one. */
+function addSectionImagePlaceholder(
   source: HeaderFooter,
   position: HeaderFooterImagePosition,
-  applyTo: "all" | "odd" | "even" | "first"
+  pages: readonly HeaderFooterPages[]
 ): HeaderFooter {
   const result: HeaderFooter = { ...source };
-  const token = headerFooterSectionToken(position);
-  const isFooter = position[1] === "F";
-  const oddField = isFooter ? "oddFooter" : "oddHeader";
-  if (applyTo === "even" && !result.differentOddEven) {
-    result[isFooter ? "evenFooter" : "evenHeader"] = result[oddField];
-    result.differentOddEven = true;
-  }
-  if (applyTo === "all") {
-    if (!result.differentOddEven) {
-      result[isFooter ? "evenFooter" : "evenHeader"] = result[oddField];
-      result.differentOddEven = true;
-    }
-    if (!result.differentFirst) {
-      result[isFooter ? "firstFooter" : "firstHeader"] = result[oddField];
-      result.differentFirst = true;
-    }
-  }
-  if (applyTo === "first" && !result.differentFirst) {
-    result[isFooter ? "firstFooter" : "firstHeader"] = result[oddField];
-    result.differentFirst = true;
-  }
-  for (const field of headerFooterImageFields(position, applyTo, result)) {
-    const current = result[field];
-    if (typeof current === "string" || current === null) {
-      result[field] = insertImagePlaceholder(current, token) as never;
-    }
+  const letter = position[0] as SectionLetter;
+  const part = position[1] === "F" ? "Footer" : "Header";
+  for (const field of pages.map(page => `${page}${part}` as const)) {
+    result[field] = insertImagePlaceholder(result[field] ?? null, letter) as never;
   }
   return result;
 }
@@ -2204,12 +2189,24 @@ export interface HeaderFooterImageOptions {
   applyTo?: "all" | "odd" | "even" | "first";
 }
 
+/** Options for `HeaderFooterImage.remove`. */
+export interface HeaderFooterImageRemoveOptions {
+  /**
+   * The pages to take the image off; one on the section's other pages stays.
+   *
+   * @default "all" — every page: the odd (and shared), the even and the first page's.
+   */
+  applyTo?: "all" | "odd" | "even" | "first";
+}
+
 /** A header/footer image as stored on the worksheet. */
 export interface HeaderFooterImageEntry {
   imageId: string;
   position: HeaderFooterImagePosition;
   width?: number;
   height?: number;
+  /** The pages it is on, when not only the odd (and every) page's header or footer. */
+  applyTo?: "all" | "odd" | "even" | "first";
 }
 
 /**
@@ -2230,25 +2227,154 @@ export function setHeaderFooterImage(ws: WorksheetData, options: HeaderFooterIma
     );
   }
 
-  removeHeaderFooterImage(ws, options.position);
-  ws._media.push(
-    imageCreate(ws, {
-      type: "headerImage",
-      imageId: String(options.imageId),
-      headerWidth: options.width,
-      headerHeight: options.height,
-      applyTo: options.applyTo,
-      position: options.position
-    })
+  const applyTo = options.applyTo ?? "odd";
+  enablePageVariants(ws, {
+    even: applyTo === "even" || applyTo === "all",
+    first: applyTo === "first" || applyTo === "all"
+  });
+  // The image replaces the one on the same section of the same pages; one on other pages of the section stays.
+  const pages = headerImagePages(applyTo, ws.headerFooter);
+  vacateSectionPages(ws, options.position, pages);
+  // One entry for each page set it is on, so a later edit of some of those pages leaves the others alone.
+  const placed = pages.map(page =>
+    headerPicture(
+      ws,
+      {
+        imageId: String(options.imageId),
+        headerWidth: options.width,
+        headerHeight: options.height,
+        position: options.position
+      },
+      page
+    )
   );
-  ws.headerFooter = buildWatermarkedHeaderFooter(
-    ws.headerFooter,
-    options.position,
-    options.applyTo ?? "odd"
+  ws._media.push(...placed);
+  ws.headerFooter = addSectionImagePlaceholder(ws.headerFooter, options.position, pages);
+}
+
+/** A header/footer picture like `picture`, on `page`: the odd (and every) page's unless it is the even or first. */
+function headerPicture(
+  ws: WorksheetData,
+  picture: Pick<
+    WorksheetImage,
+    "imageId" | "headerWidth" | "headerHeight" | "position" | "vmlShape"
+  >,
+  page: HeaderFooterPages
+): WorksheetImage {
+  return imageCreate(ws, {
+    type: "headerImage",
+    imageId: String(picture.imageId),
+    headerWidth: picture.headerWidth,
+    headerHeight: picture.headerHeight,
+    position: picture.position,
+    ...(page === "odd" ? {} : { applyTo: page }),
+    ...(picture.vmlShape === undefined ? {} : { vmlShape: picture.vmlShape })
+  });
+}
+
+/**
+ * Take the pictures of `position` off `pages`, releasing their media. A picture that is on other pages too stays on
+ * those, as an entry of its own for each. Returns whether any picture was taken off.
+ */
+function vacateSectionPages(
+  ws: WorksheetData,
+  position: HeaderFooterImagePosition,
+  pages: readonly HeaderFooterPages[]
+): boolean {
+  const occupants = ws._media.filter(
+    medium =>
+      medium.type === "headerImage" &&
+      (medium.position ?? "CH") === position &&
+      headerImagePages(medium.applyTo ?? "odd", ws.headerFooter).some(page => pages.includes(page))
+  );
+  if (occupants.length === 0) {
+    return false;
+  }
+  ws._media = ws._media.filter(medium => !occupants.includes(medium));
+  for (const medium of occupants) {
+    const kept = headerImagePages(medium.applyTo ?? "odd", ws.headerFooter).filter(
+      page => !pages.includes(page)
+    );
+    for (const page of kept) {
+      ws._media.push(headerPicture(ws, medium, page));
+    }
+    if (kept.length === 0) {
+      releaseMedia(ws._workbook, medium.imageId);
+    }
+  }
+  if (occupants.some(medium => isWatermarkPicture(ws, medium))) {
+    // The watermark's picture is gone from some of its pages: it is no longer the watermark, and a later
+    // removeWatermark() must not take off what has replaced it.
+    ws._watermark = null;
+  }
+  return true;
+}
+
+/**
+ * Whether `medium` is a picture of the sheet's header watermark: its image, in its section, on whichever pages — the
+ * ones it was put on, and the copies it gains when the sheet is given different even pages or a first page.
+ */
+function isWatermarkPicture(ws: WorksheetData, medium: WorksheetImage): boolean {
+  const watermark = ws._watermark;
+  return (
+    watermark?.mode === "header" &&
+    medium.type === "headerImage" &&
+    (medium.position ?? "CH") === (watermark.position ?? "CH") &&
+    String(medium.imageId) === String(watermark.imageId)
   );
 }
 
-/** Every header/footer image on the worksheet, in section order. */
+/**
+ * Give the sheet different even pages or a different first page. Until then the odd pages' header and footer are
+ * every page's, so the new pages start as copies of them — the text, and each picture on the odd pages' header or
+ * footer, which gains a twin on the new pages. Without the twin the copied `&G` would name a picture the new pages
+ * do not have, and Excel prints nothing there. A header or footer the new pages already have text for, set while
+ * they were not shown, is theirs and stays.
+ */
+function enablePageVariants(ws: WorksheetData, want: { even: boolean; first: boolean }): void {
+  const variants = [
+    ...(want.even && !ws.headerFooter.differentOddEven ? (["even"] as const) : []),
+    ...(want.first && !ws.headerFooter.differentFirst ? (["first"] as const) : [])
+  ];
+  if (variants.length === 0) {
+    return;
+  }
+  const headerFooter: HeaderFooter = { ...ws.headerFooter };
+  const oddImages = ws._media.filter(
+    (medium): medium is WorksheetImage & { imageId: string } =>
+      medium.type === "headerImage" &&
+      medium.imageId !== undefined &&
+      (medium.applyTo ?? "odd") === "odd"
+  );
+  for (const variant of variants) {
+    const copied: ("H" | "F")[] = [];
+    for (const [part, letter] of [
+      ["Header", "H"],
+      ["Footer", "F"]
+    ] as const) {
+      const own = headerFooter[`${variant}${part}`];
+      if (own === undefined || own === null || own === "") {
+        headerFooter[`${variant}${part}`] = headerFooter[`odd${part}`];
+        copied.push(letter);
+      }
+    }
+    // A picture already on the new pages where their text is replaced by the copy loses its `&G` with it.
+    for (const letter of copied) {
+      for (const section of ["L", "C", "R"] as const) {
+        vacateSectionPages(ws, `${section}${letter}`, [variant]);
+      }
+    }
+    headerFooter[variant === "even" ? "differentOddEven" : "differentFirst"] = true;
+    for (const medium of oddImages.filter(image =>
+      copied.includes((image.position ?? "CH")[1] as "H" | "F")
+    )) {
+      ws._media.push(headerPicture(ws, medium, variant));
+    }
+  }
+  ws.headerFooter = headerFooter;
+}
+
+/** Every header/footer image on the worksheet, in the order they were placed. */
 export function getHeaderFooterImages(ws: WorksheetData): HeaderFooterImageEntry[] {
   return ws._media
     .filter(medium => medium.type === "headerImage")
@@ -2258,34 +2384,27 @@ export function getHeaderFooterImages(ws: WorksheetData): HeaderFooterImageEntry
       imageId: String(medium.imageId ?? ""),
       position: medium.position ?? "CH",
       width: medium.headerWidth,
-      height: medium.headerHeight
+      height: medium.headerHeight,
+      ...(medium.applyTo === undefined ? {} : { applyTo: medium.applyTo })
     }));
 }
 
 /**
  * Remove the image in one header/footer section together with its `&G`
- * placeholder. Returns `true` when a section image was removed.
+ * placeholder — on every page, or on the pages `applyTo` names. Returns `true`
+ * when a section image was removed.
  */
 export function removeHeaderFooterImage(
   ws: WorksheetData,
-  position: HeaderFooterImagePosition
+  position: HeaderFooterImagePosition,
+  applyTo: "all" | "odd" | "even" | "first" = "all"
 ): boolean {
   checkWorksheetAttached(ws);
-  const occupants = ws._media.filter(
-    medium => medium.type === "headerImage" && (medium.position ?? "CH") === position
-  );
-  if (occupants.length === 0) {
+  const pages: HeaderFooterPages[] = applyTo === "all" ? ["odd", "even", "first"] : [applyTo];
+  if (!vacateSectionPages(ws, position, pages)) {
     return false;
   }
-  ws._media = ws._media.filter(medium => !occupants.includes(medium));
-  occupants.forEach(medium => releaseMedia(ws._workbook, medium.imageId));
-  ws.headerFooter = stripSectionImagePlaceholder(ws.headerFooter, position);
-  if (occupants.includes(ws._watermarkMedia as never)) {
-    // The single-value watermark API owned this entry; drop its bookkeeping so
-    // a later removeWatermark() cannot resurrect a stale snapshot.
-    ws._watermark = null;
-    ws._watermarkMedia = null;
-  }
+  ws.headerFooter = stripSectionImagePlaceholder(ws.headerFooter, position, pages);
   return true;
 }
 
@@ -2302,7 +2421,14 @@ export function removeWatermark(ws: WorksheetData): boolean {
     return false;
   }
   if (watermark.mode === "header") {
-    removeHeaderFooterImage(ws, watermark.position ?? "CH");
+    const position = watermark.position ?? "CH";
+    const owned = ws._media.filter(medium => isWatermarkPicture(ws, medium));
+    const pages = owned.flatMap(medium =>
+      headerImagePages(medium.applyTo ?? "odd", ws.headerFooter)
+    );
+    ws._media = ws._media.filter(medium => !owned.includes(medium));
+    owned.forEach(medium => releaseMedia(ws._workbook, medium.imageId));
+    ws.headerFooter = stripSectionImagePlaceholder(ws.headerFooter, position, pages);
   } else {
     removeOwnedWatermarkMedia(ws);
   }
@@ -3445,6 +3571,7 @@ function buildSheetModel(ws: WorksheetData, deferRows: boolean): WorksheetModel 
     worksheetNamespaceAttributes: ws._worksheetNamespaceAttributes,
     worksheetMcIgnorable: ws._worksheetMcIgnorable,
     sortStateAutoFilterRef: ws._sortStateAutoFilterRef,
+    keptAttributes: ws._keptAttributes,
     media: ws._media.map(medium => imageModel(medium)),
     shapes: ws._shapes.map(shape => _resolveShapeModel(ws, shape)),
     sheetProtection: ws.sheetProtection,

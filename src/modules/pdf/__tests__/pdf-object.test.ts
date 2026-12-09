@@ -86,6 +86,11 @@ describe("PDF Object Primitives", () => {
       expect(pdfNumber(-5)).toBe("-5");
     });
 
+    it("writes a large integer in full, as PDF has no exponent form", () => {
+      expect(pdfNumber(1e21)).toBe("1000000000000000000000");
+      expect(pdfNumber(-3e22)).toBe("-30000000000000000000000");
+    });
+
     it("should format floats with precision", () => {
       const result = pdfNumber(3.14159);
       expect(result).toBe("3.1416");

@@ -137,6 +137,9 @@ const SCOPE_PAIRS: readonly (readonly [number, number, string, string])[] = [
   [0x0087, 0x0088, "BrtBeginBookViews", "BrtEndBookViews"],
   [0x0161, 0x0162, "BrtBeginExternals", "BrtEndExternals"],
 
+  // External link part (MS-XLSB 2.1.7.20): the link, its sheets, then each sheet's cached cells.
+  [0x0168, 0x024c, "BrtBeginSupBook", "BrtEndSupBook"],
+
   // Worksheet part.
   [0x0081, 0x0082, "BrtBeginSheet", "BrtEndSheet"],
   [0x0091, 0x0092, "BrtBeginSheetData", "BrtEndSheetData"],
@@ -450,6 +453,16 @@ const UNSCOPED_RECORDS: readonly BiffRecordSpec[] = [
   { id: 0x0166, name: "BrtSupSame" },
   { id: 0x0167, name: "BrtSupTabs" },
   { id: 0x0169, name: "BrtPlaceholderName" },
+  // An external link part's cached cells (MS-XLSB 2.4.657–2.4.664): a sheet's table, its rows, a cell a column.
+  // `Start` and `End` rather than `Begin` and `End`, as the specification names them.
+  { id: 0x016b, name: "BrtExternTableStart" },
+  { id: 0x016c, name: "BrtExternTableEnd" },
+  { id: 0x016e, name: "BrtExternRowHdr" },
+  { id: 0x016f, name: "BrtExternCellBlank" },
+  { id: 0x0170, name: "BrtExternCellReal" },
+  { id: 0x0171, name: "BrtExternCellBool" },
+  { id: 0x0172, name: "BrtExternCellError" },
+  { id: 0x0173, name: "BrtExternCellString" },
   { id: 0x029b, name: "BrtSupAddin" },
   {
     id: 0x016a,

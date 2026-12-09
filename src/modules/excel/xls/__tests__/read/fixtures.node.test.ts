@@ -242,6 +242,17 @@ describe("reading a legacy .xls", () => {
     expect(Cell.getValue(Workbook.getWorksheet(withPassword, "Data")!, "B1")).toBe(42);
   });
 
+  it("decrypts XOR obfuscation in a BIFF8 workbook", async () => {
+    // Checked against msoffcrypto-tool, which decrypts the file to the same workbook.
+    const ws = Workbook.getWorksheet(await readXls("enc-xor.xls", { password: "secret" }), "Data")!;
+    expect(Cell.getValue(ws, "A3")).toBe("naïve € ß Œ — “quoted”");
+    expect(Cell.getFormula(ws, "B9")).toBe("SUM(Data:Other!A1)");
+    await expect(readXls("enc-xor.xls")).rejects.toBeInstanceOf(ExcelEncryptedError);
+    await expect(readXls("enc-xor.xls", { password: "wrong" })).rejects.toBeInstanceOf(
+      ExcelDecryptionError
+    );
+  });
+
   it("refuses an RC4 CryptoAPI header whose verifier hash is not SHA-1's", () => {
     const filePass = new Uint8Array(14 + 32 + 4 + 16 + 16 + 4 + 20);
     const view = new DataView(filePass.buffer);
@@ -254,7 +265,7 @@ describe("reading a legacy .xls", () => {
     view.setUint32(46 + 36, 16, true);
     const error = (() => {
       try {
-        decryptWorkbookStream(new Uint8Array(0), filePass, "secret", "test");
+        decryptWorkbookStream(new Uint8Array(0), filePass, "secret", "test", 8);
       } catch (caught) {
         return caught;
       }

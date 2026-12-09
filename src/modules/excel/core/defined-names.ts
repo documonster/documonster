@@ -10,6 +10,11 @@ import {
   type CellRect,
   type CellRegion
 } from "@excel/core/cell-region";
+import {
+  KEPT_ATTRIBUTES_KEY,
+  mergeKeptAttributes,
+  type KeptAttributesByTag
+} from "@excel/core/kept-attributes";
 import { rangeAbsoluteShort, rangeCreate, serialisedSheetName } from "@excel/core/range";
 import { definedNameProblem } from "@excel/core/table-name";
 import { ExcelDefinedNameError, ExcelArgumentError } from "@excel/errors";
@@ -423,6 +428,8 @@ export interface DefinedNamesData {
   hiddenMap: Record<string, boolean>;
   opaqueMap: Record<string, OpaqueEntry>;
   nameForKey: Record<string, string>;
+  /** The attributes each name's `<definedName>` had that nothing here models (`@excel/core/kept-attributes`). */
+  keptMap?: Record<string, KeptAttributesByTag>;
   /** Optional per-instance formula-syntax probe (see createDefinedNames). */
   _explicitProbe: SyntaxProbe | null;
   /**
@@ -635,6 +642,9 @@ export function definedNamesDelete(
   delete dn.formulaMap[key];
   delete dn.opaqueMap[key];
   delete dn.hiddenMap[key];
+  if (dn.keptMap !== undefined) {
+    delete dn.keptMap[key];
+  }
   delete dn.localSheetIdMap[key];
   delete dn.nameForKey[key];
   return had;
@@ -894,12 +904,17 @@ function removeSheetScope(dn: DefinedNamesData, position: number): void {
   dn.matrixMap = remap(dn.matrixMap);
   dn.formulaMap = remap(dn.formulaMap);
   dn.hiddenMap = remap(dn.hiddenMap);
+  if (dn.keptMap !== undefined) {
+    dn.keptMap = remap(dn.keptMap);
+  }
   dn.opaqueMap = remap(dn.opaqueMap, (entry, key) => ({ ...entry, localSheetId: shifted(key) }));
   dn.localSheetIdMap = remap(dn.localSheetIdMap, (_, key) => shifted(key)!);
   dn.nameForKey = remap(dn.nameForKey);
 }
 
 export function definedNamesModel(dn: DefinedNamesData): DefinedNameModel[] {
+  const kept = (sKey: string, entry: DefinedNameModel): DefinedNameModel =>
+    mergeKeptAttributes(entry, { [KEPT_ATTRIBUTES_KEY]: dn.keptMap?.[sKey] });
   // Cell-reference based names from matrixMap
   const cellNames = Object.entries(dn.matrixMap)
     .map(([sKey]) => {
@@ -913,7 +928,7 @@ export function definedNamesModel(dn: DefinedNamesData): DefinedNameModel[] {
       if (hidden) {
         out.hidden = true;
       }
-      return out;
+      return kept(sKey, out);
     })
     .filter((definedName: DefinedNameModel) => definedName.ranges.length);
 
@@ -934,7 +949,7 @@ export function definedNamesModel(dn: DefinedNamesData): DefinedNameModel[] {
       if (dn.hiddenMap[sKey]) {
         result.hidden = true;
       }
-      return result;
+      return kept(sKey, result);
     });
 
   // Opaque names — rawText preserved for round-trip
@@ -950,7 +965,7 @@ export function definedNamesModel(dn: DefinedNamesData): DefinedNameModel[] {
     if (dn.hiddenMap[sKey]) {
       out.hidden = true;
     }
-    return out;
+    return kept(sKey, out);
   });
 
   return [...cellNames, ...formulaNames, ...opaqueNames];
@@ -975,6 +990,7 @@ export function definedNamesSetModel(
   const hiddenMap = (dn.hiddenMap = {} as Record<string, boolean>);
   const opaqueMap = (dn.opaqueMap = {} as Record<string, OpaqueEntry>);
   const nameForKeyMap = (dn.nameForKey = {} as Record<string, string>);
+  const keptMap = (dn.keptMap = {} as Record<string, KeptAttributesByTag>);
 
   // Resolve the probe: an explicit per-instance probe always wins; otherwise
   // the caller's fallback. It is a parameter rather than an import so that the
@@ -991,6 +1007,12 @@ export function definedNamesSetModel(
     }
     if (definedName.hidden) {
       hiddenMap[sKey] = true;
+    }
+    const kept = (definedName as { [KEPT_ATTRIBUTES_KEY]?: KeptAttributesByTag })[
+      KEPT_ATTRIBUTES_KEY
+    ];
+    if (kept !== undefined) {
+      keptMap[sKey] = kept;
     }
 
     // Programmatic API path: formulaExpression already set and no rawText

@@ -281,7 +281,7 @@ const ZONE = /\b(?:Z|GMT|UTC|UT)\b|[+-]\d{2}:?\d{2}(?!\d)|\d(?:\s*[AP]M)?\s+[A-Z
 /**
  * Pattern matching OOXML `_xHHHH_` escape sequences (case-insensitive hex).
  *
- * Per the OOXML spec, `_xHHHH_` encodes a Unicode code point where HHHH is
+ * Per the OOXML spec, `_xHHHH_` encodes a UTF-16 code unit where HHHH is
  * a 4-digit hexadecimal number. The spec uses uppercase, but real-world files
  * from third-party tools (Google Sheets, LibreOffice, etc.) may use lowercase.
  */
@@ -294,79 +294,79 @@ const ooxmlEscapeRegex = /_x([0-9A-Fa-f]{4})_/g;
  * rich text runs, and inline strings. The replacement works left-to-right,
  * so `_x005F_x000D_` correctly decodes to the literal string `_x000D_`
  * (the `_x005F_` decodes to `_`, consuming the match).
+ *
+ * Every escape is decoded, including those for characters XML 1.0 cannot hold (`_x001A_`, `_x0000_`, a surrogate
+ * half): those are what the escape exists for, since they cannot appear in the markup as they are. Excel writes a
+ * cell's U+001A as `_x001A_`, and its XLSB form holds the character itself, so leaving the escape undecoded read the
+ * cell as different text depending on the format. {@link encodeOoxmlEscape} writes such a character back the same way.
  */
 export function decodeOoxmlEscape(text: string): string {
-  return text.replace(ooxmlEscapeRegex, (match, $1) => {
-    const code = parseInt($1, 16);
-    // Reject characters that are invalid in XML 1.0:
-    // - NUL (0x00)
-    // - ASCII control chars except TAB(0x09), LF(0x0A), CR(0x0D)
-    // - DEL (0x7F)
-    // - Lone surrogates (0xD800-0xDFFF)
-    // - Non-characters (0xFFFE, 0xFFFF)
-    if (
-      code === 0 ||
-      (code >= 0x01 && code <= 0x08) ||
-      code === 0x0b ||
-      code === 0x0c ||
-      (code >= 0x0e && code <= 0x1f) ||
-      code === 0x7f ||
-      (code >= 0xd800 && code <= 0xdfff) ||
-      code === 0xfffe ||
-      code === 0xffff
-    ) {
-      // Invalid character — leave the escape sequence as-is
-      return match;
-    }
-    return String.fromCharCode(code);
-  });
+  return text.replace(ooxmlEscapeRegex, (_match, hex: string) =>
+    String.fromCharCode(parseInt(hex, 16))
+  );
+}
+
+/** A code unit as an OOXML escape: `_x001A_`. */
+function ooxmlEscapeOf(ch: string): string {
+  return `_x${ch.charCodeAt(0).toString(16).toUpperCase().padStart(4, "0")}_`;
 }
 
 /**
- * Encode literal `_xHHHH_` patterns in a string for OOXML output.
+ * What {@link encodeOoxmlEscape} rewrites, in order of the alternatives:
  *
- * If a string naturally contains the pattern `_xHHHH_` (e.g., the user typed
- * `_x000D_`), the leading underscore must be escaped as `_x005F_` to prevent
- * readers from misinterpreting it as an escape sequence.
+ * 1. An `_` that would start an escape when read back — followed by `xHHHH` and then either `_` or a character this
+ *    pattern escapes (whose escape begins with `_`). Written as `_x005F_`. Escaping one that would not have been read
+ *    as an escape is harmless: `_x005F_` decodes to `_` wherever it stands.
+ * 2. A surrogate pair, which XML holds as it is; matched only so that alternative 3 does not see its halves.
+ * 3. A code unit XML 1.0 cannot hold (§2.2: C0 controls other than tab, LF and CR, a lone surrogate half, U+FFFE,
+ *    U+FFFF) and DEL, which `xmlEncode` drops. Written as its escape, as Excel writes it, rather than dropped.
+ */
+const ooxmlTextEscapeRegex =
+  // oxlint-disable-next-line no-control-regex -- the control characters are what is escaped.
+  /_(?=x[0-9A-Fa-f]{4}[_\x00-\x08\x0B\x0C\x0E-\x1F\x7F\uD800-\uDFFF\uFFFE\uFFFF])|[\uD800-\uDBFF][\uDC00-\uDFFF]|[\x00-\x08\x0B\x0C\x0E-\x1F\x7F\uD800-\uDFFF\uFFFE\uFFFF]/g;
+
+/**
+ * {@link ooxmlTextEscapeRegex} for an attribute value, which also escapes tab, LF and CR: attribute-value
+ * normalisation (XML 1.0 §3.3.3) reads each of them back as a space.
+ */
+const ooxmlAttrEscapeRegex =
+  // oxlint-disable-next-line no-control-regex -- the control characters are what is escaped.
+  /_(?=x[0-9A-Fa-f]{4}[_\x00-\x1F\x7F\uD800-\uDFFF\uFFFE\uFFFF])|[\uD800-\uDBFF][\uDC00-\uDFFF]|[\x00-\x1F\x7F\uD800-\uDFFF\uFFFE\uFFFF]/g;
+
+function ooxmlEscapeMatch(match: string): string {
+  if (match.length === 2) {
+    return match;
+  }
+  return match === "_" ? "_x005F_" : ooxmlEscapeOf(match);
+}
+
+/**
+ * Encode a string for OOXML element **text** (ST_Xstring).
+ *
+ * A character XML 1.0 cannot hold is written as its `_xHHHH_` escape — as Excel writes it — instead of being dropped
+ * by the XML encoder. If a string naturally contains the pattern `_xHHHH_` (e.g., the user typed `_x000D_`), the
+ * leading underscore is escaped as `_x005F_` so readers do not misinterpret it as an escape sequence.
  *
  * Roundtrip guarantee: `decodeOoxmlEscape(encodeOoxmlEscape(s)) === s`
  */
 export function encodeOoxmlEscape(text: string): string {
-  return text.replace(ooxmlEscapeRegex, "_x005F_x$1_");
+  return text.replace(ooxmlTextEscapeRegex, ooxmlEscapeMatch);
 }
-
-/**
- * Characters that XML attribute-value normalisation replaces with spaces
- * (XML 1.0 §3.3.3). When writing OOXML attribute values we must encode
- * these as `_xHHHH_` so that the original characters survive a round-trip.
- */
-const xmlAttrUnsafeRe = /[\t\n\r]/g;
-const xmlAttrUnsafeMap: Record<string, string> = {
-  "\t": "_x0009_",
-  "\n": "_x000A_",
-  "\r": "_x000D_"
-};
 
 /**
  * Encode a string for safe use in an OOXML **XML attribute** value.
  *
- * Two transformations are applied (order matters):
- * 1. Literal `_xHHHH_` patterns are escaped (`_x005F_xHHHH_`) so readers
- *    do not misinterpret them as escape sequences.
- * 2. Characters that XML attribute-value normalisation would mangle
- *    (`\t`, `\n`, `\r`) are encoded as `_x0009_`, `_x000A_`, `_x000D_`.
+ * Does everything {@link encodeOoxmlEscape} does, and also encodes the characters that XML attribute-value
+ * normalisation would mangle (`\t`, `\n`, `\r`) as `_x0009_`, `_x000A_`, `_x000D_`.
  *
  * This is the write-side counterpart of {@link decodeOoxmlEscape}.
  * Use `encodeOoxmlEscape` for element **text** content and this function
  * for **attribute** values.
+ *
+ * Roundtrip guarantee: `decodeOoxmlEscape(encodeOoxmlAttr(s)) === s`
  */
 export function encodeOoxmlAttr(text: string): string {
-  // Step 1 – protect literal _xHHHH_ patterns (must come first so that
-  // the _xHHHH_ sequences produced in step 2 are not double-escaped).
-  let result = text.replace(ooxmlEscapeRegex, "_x005F_x$1_");
-  // Step 2 – encode characters unsafe in XML attributes.
-  result = result.replace(xmlAttrUnsafeRe, ch => xmlAttrUnsafeMap[ch]);
-  return result;
+  return text.replace(ooxmlAttrEscapeRegex, ooxmlEscapeMatch);
 }
 
 // =============================================================================

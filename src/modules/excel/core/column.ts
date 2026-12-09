@@ -1,3 +1,4 @@
+import { KEPT_ATTRIBUTES_KEY, type KeptAttributesByTag } from "@excel/core/kept-attributes";
 import type { Worksheet } from "@excel/core/worksheet";
 import type { Style, Font, Alignment, CellValue, ColBreak } from "@excel/types";
 import { colCache } from "@excel/utils/col-cache";
@@ -53,6 +54,16 @@ export interface ColumnData {
    */
   customWidth?: boolean;
   style: Partial<Style>;
+  /**
+   * The column's `collapsed` as the file stated it; absent for a column a caller made (see {@link columnCollapsed}).
+   * @internal
+   */
+  _collapsed?: boolean;
+  /**
+   * What the column's `<col>` had that nothing here models (`@excel/core/kept-attributes`).
+   * @internal
+   */
+  _keptAttributes?: KeptAttributesByTag;
 }
 
 /**
@@ -121,6 +132,10 @@ export function columnSetOutlineLevel(c: ColumnData, value: number | undefined):
 }
 
 export function columnCollapsed(c: ColumnData): boolean {
+  // What the file said, where it said anything — see `rowCollapsed`.
+  if (c._collapsed !== undefined) {
+    return c._collapsed;
+  }
   return !!(c.outlineLevel && c.outlineLevel >= (c.worksheet.properties.outlineLevelCol ?? 0));
 }
 
@@ -161,6 +176,8 @@ export function columnEquivalentToModel(c: ColumnData, model: ColumnModel): bool
     columnOutlineLevel(c) === model.outlineLevel &&
     c.bestFit === model.bestFit &&
     c.customWidth === model.customWidth &&
+    columnCollapsed(c) === model.collapsed &&
+    c._keptAttributes === (model as { [KEPT_ATTRIBUTES_KEY]?: unknown })[KEPT_ATTRIBUTES_KEY] &&
     sameStyle(c.style, model.style)
   );
 }
@@ -175,7 +192,7 @@ export function columnIsDefault(c: ColumnData): boolean {
   if (columnOutlineLevel(c)) {
     return false;
   }
-  if (c.bestFit) {
+  if (c.bestFit || c._collapsed === true || c._keptAttributes !== undefined) {
     return false;
   }
   const s = c.style;
@@ -247,7 +264,10 @@ export function columnToModel(columns: readonly ColumnData[]): ColumnModel[] | u
         outlineLevel: columnOutlineLevel(column),
         collapsed: columnCollapsed(column),
         bestFit: column.bestFit,
-        ...(column.customWidth === undefined ? {} : { customWidth: column.customWidth })
+        ...(column.customWidth === undefined ? {} : { customWidth: column.customWidth }),
+        ...(column._keptAttributes === undefined
+          ? {}
+          : { [KEPT_ATTRIBUTES_KEY]: column._keptAttributes })
       };
       cols.push(col);
     } else {

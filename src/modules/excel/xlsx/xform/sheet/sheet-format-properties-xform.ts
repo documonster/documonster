@@ -1,6 +1,25 @@
+import { addKeptAttributes, keepAttributes, withKeptAttributes } from "@excel/core/kept-attributes";
 import { BaseXform } from "@excel/xlsx/xform/base-xform";
-import { parseXsdFloatOrText, parseXsdIntOrText } from "@excel/xlsx/xform/xsd-values";
+import { KEPT_ATTRIBUTE_DEFAULTS } from "@excel/xlsx/xform/kept-attribute-defaults";
+import {
+  parseXsdBoolean,
+  parseXsdFloatOrText,
+  parseXsdIntOrText
+} from "@excel/xlsx/xform/xsd-values";
 import type { ParseOpenTag, XmlAttributes, XmlSink } from "@xml/types";
+
+/**
+ * What a `<sheetFormatPr>`'s model holds; the rest — `baseColWidth`, `zeroHeight`, `thickTop`, `thickBottom` — is kept
+ * as read.
+ */
+const MODELLED = new Set([
+  "defaultRowHeight",
+  "outlineLevelRow",
+  "outlineLevelCol",
+  "defaultColWidth",
+  "baseColWidth",
+  "customHeight"
+]);
 
 interface SheetFormatPropertiesModel {
   defaultRowHeight: number;
@@ -8,6 +27,7 @@ interface SheetFormatPropertiesModel {
   outlineLevelRow: number;
   outlineLevelCol: number;
   defaultColWidth?: number;
+  baseColWidth?: number;
   customHeight?: boolean;
 }
 
@@ -27,6 +47,9 @@ class SheetFormatPropertiesXform extends BaseXform {
         "x14ac:dyDescent":
           model.dyDescent !== undefined && model.dyDescent !== 0 ? model.dyDescent : undefined
       };
+      if (model.baseColWidth !== undefined && model.baseColWidth !== 8) {
+        attributes.baseColWidth = model.baseColWidth;
+      }
       // Only output defaultColWidth if explicitly set
       if (model.defaultColWidth) {
         attributes.defaultColWidth = model.defaultColWidth;
@@ -37,8 +60,9 @@ class SheetFormatPropertiesXform extends BaseXform {
         attributes.customHeight = "1";
       }
 
-      if (Object.values(attributes).some((value: unknown) => value !== undefined)) {
-        xmlStream.leafNode("sheetFormatPr", attributes);
+      const all = addKeptAttributes(attributes as Record<string, unknown>, model, "sheetFormatPr");
+      if (Object.values(all).some((value: unknown) => value !== undefined)) {
+        xmlStream.leafNode("sheetFormatPr", all as XmlAttributes);
       }
     }
   }
@@ -55,9 +79,19 @@ class SheetFormatPropertiesXform extends BaseXform {
       if (node.attributes.defaultColWidth) {
         this.model.defaultColWidth = parseXsdFloatOrText(node.attributes.defaultColWidth);
       }
-      if (node.attributes.customHeight === "1") {
+      // `xsd:unsignedInt`, default 8, which says what leaving it out does.
+      const base = parseXsdIntOrText(node.attributes.baseColWidth);
+      if (base !== undefined && base !== 8) {
+        this.model.baseColWidth = base as number;
+      }
+      if (parseXsdBoolean(node.attributes.customHeight)) {
         this.model.customHeight = true;
       }
+      withKeptAttributes(
+        this.model,
+        "sheetFormatPr",
+        keepAttributes(node.attributes, MODELLED, KEPT_ATTRIBUTE_DEFAULTS.sheetFormatPr)
+      );
       return true;
     }
     return false;

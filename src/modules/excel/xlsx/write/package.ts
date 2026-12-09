@@ -30,6 +30,7 @@ import {
 import { filterDrawingAnchors, isExternalImage } from "@excel/utils/drawing-utils";
 import { rewriteExternalRefs } from "@excel/utils/external-link-formula";
 import { formulaNameSet, hasUnnamedThisRow } from "@excel/utils/future-functions";
+import { headerImageShapeName } from "@excel/utils/header-image-section";
 import { MediaReferenceTracker } from "@excel/utils/media-references";
 import {
   commentsPath,
@@ -1438,7 +1439,7 @@ async function addChartsheets(zip: IZipWriter, model: any): Promise<void> {
             imageRelId: `rId${index + 1}`,
             width: image.width,
             height: image.height,
-            position: image.position,
+            position: headerImageShapeName(image.position ?? "CH", image.applyTo ?? "odd"),
             shape: image.shape
           }));
         const vmlModel =
@@ -1759,6 +1760,10 @@ function prepareModel(workbook: Workbook, model: any, options: any): void {
   // Before any worksheet is prepared: every `addDxfStyle` must see the source table already in place.
   if (model.dxfs && model.styles.seedDxfs) {
     model.styles.seedDxfs(model.dxfs);
+  }
+  // The table styles name `<dxfs>` entries by index, which the seeding above kept where they were.
+  if (model.tableStylesXml !== undefined && model.dxfs && model.styles.setTableStyles) {
+    model.styles.setTableStyles(model.tableStylesXml);
   }
 
   const workbookXform = new WorkbookXform();

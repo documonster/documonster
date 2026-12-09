@@ -11,6 +11,8 @@
  * exactly where the tokenizer throws.
  */
 
+import { cornerKind, rangeCornerEnd } from "@utils/range-corner";
+
 export const enum ScanKind {
   /** A sheet prefix — `Sheet1!`, `'My Sheet'!`, `S1:S3!`. */
   Sheet,
@@ -355,43 +357,40 @@ export function scanFormula(text: string): ScanToken[] | undefined {
       if (first !== "@" && first !== "#" && first !== "[") {
         const close = text.indexOf("]", start + 1);
         let external = false;
+        /** Where the sheet part's `!` is, which the reference is read from, as the tokenizer reads it. */
+        let bang = -1;
         if (close !== -1 && close + 1 < len) {
           const p = close + 1;
           if (text[p] === "'") {
-            external = text[quotedEnd(text, p)] === "!";
+            bang = quotedEnd(text, p);
+            external = text[bang] === "!";
           } else {
-            let q = p;
-            while (isWordPart(text[q])) {
-              q++;
+            const word = (from: number): number => {
+              let q = from;
+              while (isWordPart(text[q])) {
+                q++;
+              }
+              return q;
+            };
+            // A sheet, or a span of sheets `First:Last`.
+            let q = word(p);
+            if (q > p && text[q] === ":" && word(q + 1) > q + 1) {
+              q = word(q + 1);
             }
+            bang = q;
             external = q > p && text[q] === "!";
           }
         }
         if (external) {
-          i = close + 1;
+          i = bang + 1;
           while (i < len && !EXTERNAL_STOP.has(text[i]!)) {
             i++;
           }
           if (text[i] === ":") {
-            let q = i + 1;
-            if (text[q] === "$") {
-              q++;
-            }
-            const columnStart = q;
-            while (isAsciiAlpha(text[q])) {
-              q++;
-            }
-            if (q > columnStart) {
-              if (text[q] === "$") {
-                q++;
-              }
-              const rowStart = q;
-              while (isDigit(text[q])) {
-                q++;
-              }
-              if (q > rowStart) {
-                i = q;
-              }
+            // The second corner of a range, of the first one's kind, as the tokenizer takes it.
+            const end = rangeCornerEnd(text, i + 1, len, cornerKind(text.slice(bang + 1, i)));
+            if (end !== undefined) {
+              i = end;
             }
           }
           push(ScanKind.Other, start, i, value);

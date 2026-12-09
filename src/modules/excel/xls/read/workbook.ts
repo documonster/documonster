@@ -1,5 +1,6 @@
 /**
- * Read a legacy `.xls` workbook — BIFF8 records in an OLE compound file — into a workbook.
+ * Read a legacy `.xls` workbook — BIFF8 records in an OLE compound file, or the BIFF5 records Excel 5.0 and Excel 95
+ * wrote — into a workbook.
  *
  * The shape follows the XLSB reader deliberately, because the two answer the same question for two encodings: the
  * file is read into a scratch workbook through the public cell, row and column setters (so every invariant they keep
@@ -12,9 +13,11 @@
  */
 
 import { readCfb } from "@archive/cfb/cfb";
-import { cellSetComment } from "@excel/core/cell";
+import { cellSetComment, styleHasFormat } from "@excel/core/cell";
 import { dataValidationAdd } from "@excel/core/data-validations";
 import { normalizeLinkRef } from "@excel/core/hyperlink";
+import { imageCreate } from "@excel/core/image";
+import { withKeptAttributes } from "@excel/core/kept-attributes";
 import { loadDefinedNamesModel } from "@excel/core/model-load";
 import { noteAsRead } from "@excel/core/note";
 import {
@@ -35,47 +38,59 @@ import {
 import type { WorkbookData } from "@excel/core/workbook-core";
 import {
   addCellStyle,
-  addWorkbookImage,
   findCellStyleEntry,
   getDefinedNames,
   getWorksheets,
-  isNormalCellStyleName
+  isNormalCellStyleName,
+  registerWorkbookImage
 } from "@excel/core/workbook-core";
 import { addWorksheet, createWorkbook } from "@excel/core/workbook.browser";
 import type { Worksheet } from "@excel/core/worksheet";
 import {
+  addBackgroundImage,
   addConditionalFormatting,
   addImage,
   mergeCells,
   getColumn as worksheetColumn,
   getRow as worksheetRow
 } from "@excel/core/worksheet";
-import { findCell, getCell, setStyledBlankRanges } from "@excel/core/worksheet-core";
 import {
-  ExcelLimitExceededError,
-  ExcelPackageError,
-  ExcelUnsupportedFeatureError,
-  XlsFormulaDecodeError
-} from "@excel/errors";
+  findCell,
+  findRow,
+  getCell,
+  setColumnFormatAsRead,
+  setRowFormatAsRead,
+  setStyledBlankRanges,
+  type WorksheetData
+} from "@excel/core/worksheet-core";
+import { ExcelLimitExceededError, ExcelPackageError, XlsFormulaDecodeError } from "@excel/errors";
 import { setValue } from "@excel/surface/cell";
-import { setStyle as setColumnStyle, setWidth as setColumnWidth } from "@excel/surface/column";
-import { setHeight as setRowHeight, setStyle as setRowStyle } from "@excel/surface/row";
-import type { Font, Style } from "@excel/types";
-import { decodeRange, encodeCell } from "@excel/utils/address";
+import { setWidth as setColumnWidth } from "@excel/surface/column";
+import { setHeight as setRowHeight } from "@excel/surface/row";
+import type { Font, ImageData, Style } from "@excel/types";
+import { decodeCell, decodeRange, encodeCell } from "@excel/utils/address";
 import { type ContainerReadOptions, containerReadLimits } from "@excel/utils/container-errors";
+import { parseHeaderImageShapeName } from "@excel/utils/header-image-section";
 import { basedOnFormat, statePlainFacets } from "@excel/utils/inherited-format";
 import { formatLegacyPasswordHash } from "@excel/utils/legacy-password";
-import { assignNumFmtId, showsDate } from "@excel/utils/num-fmt-id";
-import { setAsideInvalidSheetSettings } from "@excel/utils/sheet-settings-checks";
-import { markStoredOrdinaryFormula } from "@excel/utils/stored-formulas";
-import { slideValidation, validationAnchor } from "@excel/utils/validation-anchor";
 import {
+  anchorForSize,
   anchorSizePoints,
+  DEFAULT_NOTE_HEIGHT_PT,
+  DEFAULT_NOTE_WIDTH_PT,
+  xlsDefaultNoteAnchor,
+  notePositionOf,
+  anchorCorners,
   columnWidthPixels,
   rowHeightPixels,
   type NoteAnchor,
   type SheetPixels
-} from "@excel/xls/biff/note-geometry";
+} from "@excel/utils/note-geometry";
+import { assignNumFmtId, showsDate } from "@excel/utils/num-fmt-id";
+import { setAsideInvalidSheetSettings } from "@excel/utils/sheet-settings-checks";
+import { markStoredOrdinaryFormula } from "@excel/utils/stored-formulas";
+import { slideValidation, validationAnchor } from "@excel/utils/validation-anchor";
+import { applySheetCalc, keptBookSettings } from "@excel/xls/biff/book-settings";
 import type { XlsDocumentProperties } from "@excel/xls/biff/property-set";
 import { type BiffRecord, iterateBiffRecords } from "@excel/xls/biff/reader";
 import { BiffId, BofType } from "@excel/xls/biff/record-ids";
@@ -85,8 +100,10 @@ import {
   isUndecodable,
   type XlsFormulaContext
 } from "@excel/xls/formula/ptg-decode";
+import { BIFF8_MAX_COLUMNS, BIFF8_MAX_ROWS } from "@excel/xls/formula/ptg-encode";
 import { decryptWorkbookStream } from "@excel/xls/read/crypto";
-import { readBlipStore } from "@excel/xls/read/drawing";
+import { readBlipStore, type XlsReadPicture } from "@excel/xls/read/drawing";
+import { externalLinkModels } from "@excel/xls/read/external-books";
 import { readGlobals, type XlsGlobals } from "@excel/xls/read/globals";
 import { readWorksheet, type XlsReadCell, type XlsReadSheet } from "@excel/xls/read/sheet";
 import { buildStyleTable } from "@excel/xls/read/styles";
@@ -180,7 +197,10 @@ function checkStreamLimits(
   }
 }
 
-/** The root `Workbook` stream, refusing a container that does not hold a BIFF8 one. */
+/**
+ * The root workbook stream: `Workbook` (BIFF8), or `Book`, which Excel 5.0 and 95 wrote their BIFF5 records to. A file
+ * holding both — Excel 97's "Microsoft Excel 97 & 5.0/95 Workbook" — is read from `Workbook`, the richer of the two.
+ */
 function workbookStream(
   bytes: Uint8Array,
   source: string,
@@ -200,19 +220,12 @@ function workbookStream(
   checkStreamLimits(entries, zip);
   const atRoot = (name: string) =>
     entries.find(entry => (entry.path ?? []).length === 0 && entry.name.toLowerCase() === name);
-  const book = atRoot("workbook");
+  const book = atRoot("workbook") ?? atRoot("book");
   if (book === undefined) {
-    if (atRoot("book") !== undefined) {
-      throw new ExcelUnsupportedFeatureError(
-        "Read XLS",
-        "the workbook is in the Excel 5.0/95 format (BIFF5), which this reader does not read. " +
-          "Save it from Excel as an Excel 97-2003 workbook or as .xlsx."
-      );
-    }
     throw new ExcelPackageError(
       source,
       "not-a-workbook",
-      "the compound file holds no Workbook stream, so it is not an Excel workbook"
+      "the compound file holds no Workbook or Book stream, so it is not an Excel workbook"
     );
   }
   return {
@@ -233,10 +246,16 @@ function readInto(
 ): XlsReadDiagnostics {
   const located = workbookStream(bytes, source, options.zip);
   let stream = located.stream;
-  const where = `${source}: Workbook stream`;
+  const where = `${source}: workbook stream`;
   let globals = readGlobals(iterateBiffRecords(stream, where), where);
   if (globals.filePass !== undefined) {
-    stream = decryptWorkbookStream(stream, globals.filePass, options.password, source);
+    stream = decryptWorkbookStream(
+      stream,
+      globals.filePass,
+      options.password,
+      source,
+      globals.version
+    );
     // Read again from the start, now that everything after `FilePass` is plaintext.
     const records = iterateBiffRecords(stream, where);
     globals = readGlobals(withoutFilePass(records), where);
@@ -259,7 +278,28 @@ function readInto(
   /** The sheet each of `sharedFormulaCells` is on. */
   const sharedFormulaSheets: { id: number; name: string }[] = [];
 
-  workbook.properties = { ...workbook.properties, date1904: globals.date1904 };
+  // The settings `Backup`, `BookBool`, `CodeName` and the calculation records state, as an XLSX read keeps the
+  // attributes they are. The calculation's are the first sheet's, read below.
+  workbook.properties = withKeptAttributes(
+    { ...workbook.properties, date1904: globals.date1904 },
+    "workbookPr",
+    keptBookSettings(globals.settings).workbookPr
+  );
+  const applyCalcSettings = (): void => {
+    const { calcPr } = keptBookSettings(globals.settings);
+    workbook.calcProperties = withKeptAttributes(
+      { ...workbook.calcProperties, ...globals.settings.calc },
+      "calcPr",
+      calcPr
+    );
+  };
+  applyCalcSettings();
+  let calcSettingsRead = false;
+  if (globals.theme !== undefined) {
+    // As the XLSX reader keeps `xl/theme/theme1.xml`: what the file's theme colours resolve against, and what a
+    // writer writes back.
+    workbook._themes = { theme1: globals.theme };
+  }
   if (globals.window !== undefined) {
     const { hidden, ...view } = globals.window;
     workbook.views = [{ ...view, visibility: hidden ? "hidden" : "visible" }] as never;
@@ -313,7 +353,8 @@ function readInto(
       name: name.name,
       ...(name.sheetIndex === undefined ? {} : { sheetIndex: name.sheetIndex }),
       ...(name.rgce.length === 0 ? { empty: true } : {})
-    }))
+    })),
+    ...(globals.text === undefined ? {} : { biff5: { text: globals.text } })
   };
 
   // Defined names. Decoded against the anchor A1: a name's relative references are offsets from the cell that uses
@@ -388,6 +429,12 @@ function readInto(
   const blips = globals.drawingGroup === undefined ? [] : readBlipStore(globals.drawingGroup);
   /** The model's image id of each BLIP already added, so a picture shown twice is stored once. */
   const imageIds = new Map<number, number>();
+  /** The header/footer pictures' own BLIP store, and the image id of each of its BLIPs already added. */
+  const headerBlips =
+    globals.headerFooterGroup === undefined ? [] : readBlipStore(globals.headerFooterGroup);
+  const headerImageIds = new Map<number, number>();
+  /** Linked pictures' images, by the file they name, so pictures of one file share it. */
+  const linkedImageIds = new Map<string, number>();
   for (const [index, entry] of globals.sheets.entries()) {
     const worksheet = addWorksheet(workbook, entry.name, { state: entry.state });
     const sheet = { id: worksheet.id, name: entry.name };
@@ -418,12 +465,23 @@ function readInto(
       continue;
     }
     const applier = new SheetApplier(worksheet, entry.name, formats, globals, sharedFormulaCells);
+    const filterRange = filterRanges.get(index);
     const read = readWorksheet(
       records,
       entry.name,
       globals.sharedStrings,
       { ...context, sheetIndex: index },
       {
+        strings: globals.strings,
+        ...(globals.text === undefined
+          ? {}
+          : {
+              biff5: {
+                text: globals.text,
+                externalBooks: globals.externalBooks,
+                ...(filterRange === undefined ? {} : { filterRange })
+              }
+            }),
         formulas: policy,
         collapseBlanks: options.blankCells === "collapse",
         date1904: globals.date1904,
@@ -453,6 +511,11 @@ function readInto(
     for (const item of read.lost) {
       dropFromSheet(losses, sheet, item);
     }
+    if (!calcSettingsRead && Object.keys(read.calc).length > 0) {
+      applySheetCalc(globals.settings, read.calc);
+      applyCalcSettings();
+      calcSettingsRead = true;
+    }
     applier.formats(read);
     applySheet(worksheet, entry.name, read, formats, globals, sharedFormulaCells);
     // As the XLSX and XLSB readers do: a setting the format rules out is read as absent and kept as read, so the
@@ -463,32 +526,97 @@ function readInto(
     while (sharedFormulaSheets.length < sharedFormulaCells.length) {
       sharedFormulaSheets.push(sheet);
     }
+    const pixels = sheetPixels(read);
     for (const picture of read.pictures) {
+      if (picture.link !== undefined) {
+        let imageId = linkedImageIds.get(picture.link);
+        if (imageId === undefined) {
+          imageId = registerWorkbookImage(workbook, {
+            extension: linkedImageExtension(picture.link),
+            link: picture.link
+          });
+          linkedImageIds.set(picture.link, imageId);
+        }
+        addImage(worksheet, imageId, {
+          ...anchorCorners(picture.anchor, pixels, { inclusiveEnd: false }),
+          ...(picture.editAs === undefined ? {} : { editAs: picture.editAs }),
+          ...pictureHyperlinks(picture)
+        });
+        continue;
+      }
       const blip = blips[picture.blip - 1];
       if (blip === undefined) {
         dropFromSheet(
           losses,
           sheet,
-          `${entry.name}: a picture in a format the model cannot hold (a metafile, DIB or TIFF, or one stored outside the workbook stream)`
+          `${entry.name}: a picture whose data is stored outside the workbook stream or does not decode`
         );
         continue;
       }
       let imageId = imageIds.get(picture.blip);
       if (imageId === undefined) {
-        imageId = addWorkbookImage(workbook, {
+        // Registered under the extension it has, as the XLSX reader registers a metafile it finds in a package.
+        imageId = registerWorkbookImage(workbook, {
           buffer: blip.data,
           extension: blip.extension
-        } as never);
+        } as ImageData);
         imageIds.set(picture.blip, imageId);
       }
       addImage(worksheet, imageId, {
-        tl: picture.tl,
-        br: picture.br,
+        ...anchorCorners(picture.anchor, pixels, { inclusiveEnd: false }),
+        ...(picture.editAs === undefined ? {} : { editAs: picture.editAs }),
+        ...pictureHyperlinks(picture)
+      });
+    }
+    for (const picture of read.headerPictures) {
+      const section = parseHeaderImageShapeName(picture.name);
+      const blip = headerBlips[picture.blip - 1];
+      if (section === undefined || blip === undefined) {
+        dropFromSheet(
+          losses,
+          sheet,
+          section === undefined
+            ? `${entry.name}: header or footer picture in a section named ${picture.name}`
+            : `${entry.name}: header or footer picture whose data is stored outside the workbook stream or does not decode`
+        );
+        continue;
+      }
+      let imageId = headerImageIds.get(picture.blip);
+      if (imageId === undefined) {
+        imageId = registerWorkbookImage(workbook, {
+          buffer: blip.data,
+          extension: blip.extension
+        } as ImageData);
+        headerImageIds.set(picture.blip, imageId);
+      }
+      // Taken as the file holds it, beside the header and footer text that names it with `&G`.
+      worksheet._media.push(
+        imageCreate(worksheet, {
+          type: "headerImage",
+          imageId: String(imageId),
+          position: section.section,
+          ...(section.pages === "odd" ? {} : { applyTo: section.pages }),
+          headerWidth: picture.width,
+          headerHeight: picture.height
+        })
+      );
+    }
+    if (read.background !== undefined) {
+      addBackgroundImage(
+        worksheet,
+        registerWorkbookImage(workbook, { buffer: read.background, extension: "png" } as ImageData)
+      );
+    }
+    for (const picture of read.biff5Pictures) {
+      const image = { buffer: picture.image.data, extension: picture.image.extension } as ImageData;
+      addImage(worksheet, registerWorkbookImage(workbook, image), {
+        ...anchorCorners(picture.anchor, pixels, { inclusiveEnd: true }),
         ...(picture.editAs === undefined ? {} : { editAs: picture.editAs })
       });
     }
     if (read.autoFilter === true) {
-      const range = filterRanges.get(index);
+      // Excel's `_FilterDatabase` name, or — without one, as Excel reads such a file — the row its arrows stand on.
+      const range = filterRanges.get(index) ?? read.filterArrowRange;
       if (range === undefined) {
         dropFromSheet(
           losses,
@@ -499,6 +627,18 @@ function readInto(
         worksheet.autoFilter = range as never;
       }
     }
+  }
+
+  // BIFF8 lists another workbook in a `SupBook` the globals read; BIFF5 names it in whichever substream refers to it,
+  // so the links are complete once every sheet is read.
+  if (globals.externalBooks.size > 0) {
+    workbook.externalLinks = externalLinkModels(globals.externalBooks);
+  }
+  if (globals.text !== undefined && !globals.text.exact) {
+    dropFromWorkbook(
+      losses,
+      `workbook: text in code page ${globals.text.codePage}, which this reader cannot decode, read as ${globals.text.encoding}`
+    );
   }
 
   const sheets = getWorksheets(workbook);
@@ -556,6 +696,8 @@ function* withoutFilePass(records: Iterable<BiffRecord>): Generator<BiffRecord> 
  * Column and row formatting goes in before the cells it covers: `Column.setStyle` and `Row.setStyle` reach every cell
  * already there, so applying them after would overwrite the format each cell names for itself. Every `ColInfo` and
  * `Row` record precedes the cells of its block, so applying the ones read so far before each cell keeps that order.
+ * Only a column's format is applied here; its width and flags wait for the end of the sheet (`applyColumn`), since
+ * whether a `ColInfo` merely restates the default is known only from `StandardWidth`, which Excel writes last.
  */
 class SheetApplier {
   private columnsApplied = 0;
@@ -591,7 +733,13 @@ class SheetApplier {
   formats(sheet: XlsReadSheet): void {
     const { worksheet, formatTable: formats } = this;
     for (; this.columnsApplied < sheet.columns.length; this.columnsApplied++) {
-      applyColumn(worksheet, sheet.columns[this.columnsApplied], formats);
+      const column = sheet.columns[this.columnsApplied];
+      const style = formats.styleWithNumberFormatId(column.xf);
+      if (Object.keys(style).length > 0) {
+        for (let index = column.first + 1; index <= column.last + 1; index++) {
+          setColumnFormatAsRead(worksheet as WorksheetData, index, style);
+        }
+      }
     }
     for (; this.rowsApplied < sheet.rows.length; this.rowsApplied++) {
       const row = sheet.rows[this.rowsApplied];
@@ -600,23 +748,16 @@ class SheetApplier {
       }
       const style = formats.styleWithNumberFormatId(row.xf);
       if (Object.keys(style).length > 0) {
-        setRowStyle(worksheet, row.row + 1, style);
+        setRowFormatAsRead(worksheet as WorksheetData, row.row + 1, style);
       }
     }
   }
 }
 
-function applyColumn(
-  worksheet: Worksheet,
-  column: XlsReadSheet["columns"][number],
-  formats: XlsFormats
-): void {
+/** A column's width and flags; its format went in with the sheet's cells (`SheetApplier`). */
+function applyColumn(worksheet: Worksheet, column: XlsReadSheet["columns"][number]): void {
   for (let index = column.first + 1; index <= column.last + 1; index++) {
     setColumnWidth(worksheet, index, column.width);
-    const style = formats.styleWithNumberFormatId(column.xf);
-    if (Object.keys(style).length > 0) {
-      setColumnStyle(worksheet, index, style);
-    }
     const target = worksheetColumn(worksheet, index) as unknown as Record<string, unknown>;
     if (!column.customWidth) {
       target.customWidth = false;
@@ -686,11 +827,26 @@ function applySheet(
         {
           texts:
             note.runs.length === 0 ? [{ text: note.text }] : formats.richText(note.text, note.runs),
-          // The box's size, which is what the model holds of its geometry (VML's `width` / `height`) — unless it is the
-          // box Excel gives a new note, two columns by four rows, which a write reproduces without being told.
-          ...(note.anchor === undefined || isDefaultNoteBox(note.anchor)
+          // The box's size and where it starts, which is what the model holds of its geometry — each left out when it
+          // is what a write gives a note without it (`xlsDefaultNoteAnchor`), so a note Excel wrote at its defaults
+          // reads as one without, and any other box keeps its own.
+          ...(note.size !== undefined
+            ? note.size
+            : note.anchor === undefined || isUnsizedAnchor(note.anchor, note, pixels)
+              ? {}
+              : anchorSizePoints(note.anchor, pixels)),
+          ...(note.anchor === undefined || isUnplacedAnchor(note.anchor, note)
             ? {}
-            : anchorSizePoints(note.anchor, pixels))
+            : notePositionOf(
+                { row: note.row, col: note.col },
+                {
+                  col: note.anchor.col1,
+                  dx: Math.round((note.anchor.dx1 / 1024) * pixels.column(note.anchor.col1)),
+                  row: note.anchor.row1,
+                  dy: Math.round((note.anchor.dy1 / 256) * pixels.row(note.anchor.row1))
+                },
+                pixels
+              ))
         } as never,
         note.author === "" ? undefined : note.author
       )
@@ -707,6 +863,11 @@ function applySheet(
       ...(link.tooltip === undefined ? {} : { tooltip: link.tooltip }),
       ...(link.display === undefined ? {} : { display: link.display })
     });
+  }
+
+  // The sheet's columns less those that only restated the default, which the sheet reader dropped once it knew it.
+  for (const column of read.columns) {
+    applyColumn(worksheet, column);
   }
 
   for (const range of read.merges) {
@@ -780,12 +941,19 @@ function applySheet(
   if (read.tabColor !== undefined) {
     properties.tabColor = read.tabColor;
   }
+  if (read.codeName !== undefined) {
+    properties.codeName = read.codeName;
+  }
   if (read.defaultRowHeight !== undefined) {
     properties.defaultRowHeight = read.defaultRowHeight;
   }
   if (read.standardWidth !== undefined) {
     // `StandardWidth` is the default column width with its padding, which is what XLSX's `defaultColWidth` holds.
     properties.defaultColWidth = read.standardWidth;
+  }
+  // `DefColWidth` is the unpadded base it derives from, XLSX's `baseColWidth`.
+  if (read.defaultColWidth !== undefined && read.defaultColWidth !== 8) {
+    properties.baseColWidth = read.defaultColWidth;
   }
   if (read.outlineProperties !== undefined && Object.keys(read.outlineProperties).length > 0) {
     properties.outlineProperties = {
@@ -909,6 +1077,13 @@ function applyCell(
   formats.apply(worksheet, address, cell.xf);
 }
 
+/** Whether the cell at `address` is in a row or a column that has a format of its own. */
+function underFormattedOwner(worksheet: Worksheet, address: string): boolean {
+  const { r, c } = decodeCell(address);
+  const ws = worksheet as WorksheetData;
+  return styleHasFormat(findRow(ws, r + 1)?.style) || styleHasFormat(ws._columns[c]?.style);
+}
+
 /**
  * The style table seen from a cell: which XF is the default, what a format sets beyond it, and whether it shows a
  * date — the rules the XLSB reader applies to its table, with BIFF8's default XF at 15 rather than 0.
@@ -982,7 +1157,12 @@ class XlsFormats {
    */
   apply(worksheet: Worksheet, address: string, xf: number): void {
     const style = this.cellStyleAt(xf);
-    const cell = style === undefined ? findCell(worksheet, address) : getCell(worksheet, address);
+    // A cell in the default format is still a cell where its row or column has a format of its own: it is what keeps
+    // it in the default one, which Excel shows it in — where the sheet holds no cell, the row's or column's shows.
+    const cell =
+      style === undefined && !underFormattedOwner(worksheet, address)
+        ? findCell(worksheet, address)
+        : getCell(worksheet, address);
     if (cell !== undefined) {
       shareCellStyle(cell, style);
     }
@@ -1034,6 +1214,8 @@ class XlsFormats {
       ...(styles.borders[xf] === undefined ? {} : { border: styles.borders[xf] }),
       ...(styles.alignments[xf] === undefined ? {} : { alignment: styles.alignments[xf] }),
       ...(styles.protections[xf] === undefined ? {} : { protection: styles.protections[xf] }),
+      // Beside the facets, where the XLSX reader puts them, for a writer to put back.
+      ...styles.xfFlags[xf],
       ...(styleName === undefined ? {} : { styleName })
     };
     return Object.keys(style).length === 0 ? undefined : style;
@@ -1090,6 +1272,29 @@ function sheetProtection(
   return model;
 }
 
+/**
+ * A picture's hyperlink as the model's image holds one: a URL or file, a place in it after `#`, or — a place in this
+ * workbook — `#` and the place, as the XLSX reader reads an `a:hlinkClick`.
+ */
+function pictureHyperlinks(picture: XlsReadPicture): {
+  hyperlinks?: { hyperlink: string; tooltip?: string };
+} {
+  const link = picture.hyperlink;
+  if (link === undefined || (link.target === undefined && link.location === undefined)) {
+    return {};
+  }
+  const hyperlink = `${link.target ?? ""}${link.location === undefined ? "" : `#${link.location}`}`;
+  return {
+    hyperlinks: { hyperlink, ...(link.tooltip === undefined ? {} : { tooltip: link.tooltip }) }
+  };
+}
+
+/** The extension a linked picture's file has, as the model names a format; PNG when its name does not say. */
+function linkedImageExtension(link: string): ImageData["extension"] {
+  const extension = /\.([a-z0-9]+)(?:[?#].*)?$/i.exec(link)?.[1]?.toLowerCase();
+  return extension === "jpg" || extension === "jpeg" ? "jpeg" : extension === "gif" ? "gif" : "png";
+}
+
 /** A sheet's column widths and row heights in pixels, as its records state them, for measuring a note's box. */
 function sheetPixels(read: XlsReadSheet): SheetPixels {
   // `DefColWidth` counts characters without the padding Excel adds and rounds up to a multiple of 8 pixels.
@@ -1110,7 +1315,37 @@ function sheetPixels(read: XlsReadSheet): SheetPixels {
   };
 }
 
-/** Whether a note's box spans what Excel gives a new note: two columns and four rows. */
-function isDefaultNoteBox(anchor: NoteAnchor): boolean {
-  return anchor.col2 - anchor.col1 === 2 && anchor.row2 - anchor.row1 === 4;
+/** A `.xls` sheet's columns and rows. */
+const BIFF8_LIMITS = { columns: BIFF8_MAX_COLUMNS, rows: BIFF8_MAX_ROWS } as const;
+
+const START = ["col1", "dx1", "row1", "dy1"] as const;
+const BOX = [...START, "col2", "dx2", "row2", "dy2"] as const;
+
+/** Whether a note's box starts where a write starts the box of a note the model has not placed. */
+function isUnplacedAnchor(
+  anchor: NoteAnchor,
+  cell: { readonly row: number; readonly col: number }
+): boolean {
+  const unplaced = xlsDefaultNoteAnchor(cell, BIFF8_LIMITS);
+  return START.every(key => anchor[key] === unplaced[key]);
+}
+
+/**
+ * Whether a note's box is what a write gives a note the model has not sized: the default box, or — for a placed
+ * note — the default size from where it starts.
+ */
+function isUnsizedAnchor(
+  anchor: NoteAnchor,
+  cell: { readonly row: number; readonly col: number },
+  pixels: SheetPixels
+): boolean {
+  const unsized = isUnplacedAnchor(anchor, cell)
+    ? xlsDefaultNoteAnchor(cell, BIFF8_LIMITS)
+    : anchorForSize(
+        anchor,
+        { width: DEFAULT_NOTE_WIDTH_PT, height: DEFAULT_NOTE_HEIGHT_PT },
+        pixels,
+        BIFF8_LIMITS
+      );
+  return BOX.every(key => anchor[key] === unsized[key]);
 }

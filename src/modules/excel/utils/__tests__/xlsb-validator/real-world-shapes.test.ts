@@ -42,7 +42,7 @@ const WORKBOOK_TYPE = "application/vnd.ms-excel.sheet.binary.macroEnabled.main";
 const WORKBOOK = biff([
   ["BrtBeginBook"],
   ["BrtFileVersion", fileVersion()],
-  ["BrtWbProp", workbookProperties(false)],
+  ["BrtWbProp", workbookProperties()],
   ["BrtBeginBookViews"],
   ["BrtBookView", bookView()],
   ["BrtEndBookViews"],

@@ -49,8 +49,8 @@ const EXTENSION_FORMATS: Readonly<Record<string, DocFormat>> = {
   // container to produce — `Workbook.writeFile` defaults to XLSX and would happily put an XLSX package
   // behind an `.xlsb` name. Reading needs no such hint: `Workbook.readFile` detects the container.
   ".xlsb": "xlsb",
-  // Excel 97–2003, for the same reason: written as BIFF8. Read from BIFF8, an HTML table export or an
-  // Excel 2003 XML spreadsheet, whichever the content is.
+  // Excel 97–2003, for the same reason: written as BIFF8. Read from BIFF8, Excel 5.0/95's BIFF5, an HTML table
+  // export or an Excel 2003 XML spreadsheet, whichever the content is.
   ".xls": "xls",
   ".csv": "csv",
   ".odt": "odt",

@@ -39,6 +39,28 @@ export interface StyleFacets {
   readonly border?: Partial<Borders> | undefined;
   readonly alignment?: Partial<Alignment> | undefined;
   readonly protection?: Partial<Protection> | undefined;
+  /** The format's `quotePrefix` and `pivotButton` flags, which a style carries beside its facets — see `xfFlagsOf`. */
+  readonly xfFlags?: XfFlags | undefined;
+}
+
+/**
+ * An XF's own flags beyond its facets: XLSX's `quotePrefix` (the text was typed with a leading apostrophe) and
+ * `pivotButton`, which a read puts on the style beside its facets. XLSB's `BrtXF` holds them as `f123Prefix` and
+ * `fSxButton`, XLS's `XF` likewise.
+ */
+export interface XfFlags {
+  readonly quotePrefix?: true;
+  readonly pivotButton?: true;
+}
+
+/** The flags `style` carries, or `undefined`. */
+export function xfFlagsOf(style: object | undefined): XfFlags | undefined {
+  const flags = style as { quotePrefix?: unknown; pivotButton?: unknown } | undefined;
+  const quotePrefix = flags?.quotePrefix === true;
+  const pivotButton = flags?.pivotButton === true;
+  return quotePrefix || pivotButton
+    ? { ...(quotePrefix ? { quotePrefix } : {}), ...(pivotButton ? { pivotButton } : {}) }
+    : undefined;
 }
 
 /** A cell as the worksheet writer needs it: a position, a value, and the formatting it asked for. */

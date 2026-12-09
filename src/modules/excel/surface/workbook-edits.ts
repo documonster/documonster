@@ -57,6 +57,7 @@ import {
   verifyWorkbookPassword
 } from "@excel/core/workbook.browser";
 import type { Worksheet } from "@excel/core/worksheet";
+import { ExcelStreamStateError } from "@excel/errors";
 import { checkAutoFilter } from "@excel/surface/argument-checks";
 import type { StreamWorkbook, StreamWorksheet } from "@excel/surface/stream-targets";
 import {
@@ -451,13 +452,63 @@ export function registerPerson(
  * filling in `cachedValues`, say — reaches the file, and is checked when the workbook is written.
  */
 export function addExternalLink(
-  wb: WorkbookData,
+  wb: WorkbookData | StreamWorkbook,
   input: AddExternalLinkOptions
 ): ExternalLinkModel {
-  refuseStreamWorkbook(wb, "Workbook.addExternalLink", "writes no external-link parts");
   argumentChecks("Workbook.addExternalLink").required("input", input);
   checkSchema("Workbook.addExternalLink", "input", addExternalLinkOptionsSchema, input);
-  return coreAddExternalLink(wb, input);
+  const writer = asStreamWorkbook(wb);
+  if (writer === undefined) {
+    return coreAddExternalLink(wb as WorkbookData, input);
+  }
+  // A streaming writer writes its links with the workbook part, at commit; a formula into one is written with its
+  // row, so the link is declared before the rows that name it.
+  if (writer._workbookCommitted) {
+    throw new ExcelStreamStateError("Workbook.addExternalLink", "the workbook has been committed");
+  }
+  const link: ExternalLinkModel = {
+    index: writer._externalLinks.length + 1,
+    target: input.target,
+    targetMode: input.targetMode ?? "External",
+    sheetNames: input.sheetNames ? [...input.sheetNames] : [],
+    cachedValues: input.cachedValues ? { ...input.cachedValues } : {}
+  };
+  writer._externalLinks.push(link);
+  return link;
+}
+
+/**
+ * The link to another workbook at a one-based `index`, or the one whose target is `target` (compared case-blind); a
+ * streaming writer's are the ones it has been given.
+ */
+export function getExternalLink(
+  wb: WorkbookData | StreamWorkbook,
+  indexOrTarget: number | string
+): ExternalLinkModel | undefined {
+  const writer = asStreamWorkbook(wb);
+  if (writer === undefined) {
+    return coreGetExternalLink(wb as WorkbookData, indexOrTarget);
+  }
+  if (typeof indexOrTarget !== "number" && typeof indexOrTarget !== "string") {
+    argumentChecks("Workbook.getExternalLink").fail(
+      "indexOrTarget",
+      "a 1-based index or a target",
+      indexOrTarget
+    );
+  }
+  if (typeof indexOrTarget === "number") {
+    return writer._externalLinks[indexOrTarget - 1];
+  }
+  const lower = indexOrTarget.toLowerCase();
+  return writer._externalLinks.find(link => link.target.toLowerCase() === lower);
+}
+
+/** Every link to another workbook, in the order formulas number them. */
+export function listExternalLinks(wb: WorkbookData | StreamWorkbook): ExternalLinkModel[] {
+  const writer = asStreamWorkbook(wb);
+  return writer === undefined
+    ? coreListExternalLinks(wb as WorkbookData)
+    : [...writer._externalLinks];
 }
 
 // --- what only a workbook in memory can do ---
@@ -539,18 +590,6 @@ export const discardUnrecognizedValues = /* @__PURE__ */ workbookOnly(
   "Workbook.discardUnrecognizedValues",
   "was not read from a file, so it holds no unrecognized values",
   coreDiscardUnrecognizedValues
-);
-/** A streaming writer writes no external-link parts. */
-export const getExternalLink = /* @__PURE__ */ workbookOnly(
-  "Workbook.getExternalLink",
-  `${KEEPS_NOTHING} external links`,
-  coreGetExternalLink
-);
-/** A streaming writer writes no external-link parts. */
-export const listExternalLinks = /* @__PURE__ */ workbookOnly(
-  "Workbook.listExternalLinks",
-  `${KEEPS_NOTHING} external links`,
-  coreListExternalLinks
 );
 /** A streaming writer writes no threaded comments, so it has no people to list. */
 export const listPersons = /* @__PURE__ */ workbookOnly(

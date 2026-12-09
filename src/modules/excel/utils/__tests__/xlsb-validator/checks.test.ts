@@ -723,7 +723,7 @@ describe("payload lengths Excel never varies", () => {
     const stream = biff([
       ["BrtBeginBook"],
       ["BrtFileVersion", fileVersion()],
-      ["BrtWbProp", workbookProperties(false)],
+      ["BrtWbProp", workbookProperties()],
       ["BrtBeginBookViews"],
       ["BrtBookView", bookView()],
       ["BrtEndBookViews"],

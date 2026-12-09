@@ -19,6 +19,7 @@
  * engineering, which `spec/record-names.ts` records explicitly.
  */
 
+import type { KeptAttributes } from "@excel/core/kept-attributes";
 import { StyledBlankRuns, type StyledBlankRange } from "@excel/core/styled-blanks";
 import { ExcelLimitExceededError, XlsbParseError } from "@excel/errors";
 import type { Font, HeaderFooter, IgnoredError, Margins } from "@excel/types";
@@ -51,7 +52,7 @@ import {
 } from "@excel/xlsb/conditional-format";
 import { readValidation, type SheetValidation } from "@excel/xlsb/data-validation";
 import {
-  WORKBOOK_FLAG_1904,
+  readWorkbookProperties,
   readBookProtection,
   readIsoPasswordData,
   readBookView,
@@ -108,7 +109,7 @@ type SheetSparklineGroupRead = Omit<SheetSparklineGroup, "sparklines"> & {
   readonly sparklines: SheetSparklineGroup["sparklines"][number][];
 };
 import type { StyleTable } from "@excel/xlsb/styles";
-import { ROW_FLAG_UNSYNCED } from "@excel/xlsb/write/rows";
+import { ROW_FLAG_GHOST_DIRTY, ROW_FLAG_UNSYNCED } from "@excel/xlsb/write/rows";
 import { NodeType } from "@formula/syntax/ast";
 import { printAst } from "@formula/syntax/print";
 import { appendAll } from "@utils/array";
@@ -456,8 +457,10 @@ export interface ReadWorkbook {
    * a cache the workbook no longer declared. Two fields are enough to put it back.
    */
   readonly pivotCaches?: readonly PivotCacheBinding[];
-  /** Iteration and full-calculation-on-load, when the workbook sets either. */
+  /** Iteration and full-calculation-on-load, when the workbook sets either, and the rest kept as XLSX attributes. */
   readonly calcProperties?: CalcPropertiesLike;
+  /** `BrtWbProp`'s flags and code name, as the `<workbookPr>` attributes an XLSX read keeps. */
+  readonly workbookProperties?: KeptAttributes;
   /**
    * Whether the workbook uses the 1904 date system.
    *
@@ -481,6 +484,11 @@ export interface ReadWorkbook {
    * through it. See `PtgContext.externSheets` for why treating `ixti` as a sheet index is wrong.
    */
   readonly externSheets: NonNullable<PtgContext["externSheets"]>;
+  /**
+   * The relationship ids of the external workbooks' link parts, in the order of their `BrtSupBookSrc` records — which
+   * is their ordinal, the `[n]` a formula into one shows.
+   */
+  readonly externalLinkRelIds: readonly (string | undefined)[];
   /**
    * The context every formula in this workbook is decoded against: sheets, the `BrtExternSheet` table, the
    * supporting links it points into, and every defined name with its scope. A worksheet adds its own position.
@@ -603,9 +611,11 @@ export function createWorkbookPartReader(
   const rawNames: RawName[] = [];
   const externSheets: { first: number; last: number; supportingLink?: number }[] = [];
   const supportingLinks: SupportingLink[] = [];
+  const externalLinkRelIds: (string | undefined)[] = [];
   /** One-based positions of `BrtBundleSh` records that did not decode. */
   const malformedSheets: number[] = [];
   let date1904 = false;
+  let workbookProperties: KeptAttributes | undefined;
   let calcProperties: CalcPropertiesLike | undefined;
   const bookViews: (WorkbookViewLike | undefined)[] = [];
   let bookProtectionPassword: IsoPasswordFields | undefined;
@@ -616,8 +626,7 @@ export function createWorkbookPartReader(
     const recordName = recordSpec(record.id)?.name;
     switch (recordName) {
       case "BrtWbProp": {
-        const flags = numberField(decodeRecord(record, part), "flags") ?? 0;
-        date1904 = (flags & WORKBOOK_FLAG_1904) !== 0;
+        ({ date1904, kept: workbookProperties } = readWorkbookProperties(record.payload, part));
         return;
       }
       case "BrtBookView": {
@@ -685,6 +694,7 @@ export function createWorkbookPartReader(
           ordinal: supportingLinks.filter(link => link.kind === "external").length + 1,
           sheetNames: [...((relId === undefined ? undefined : externalSheetNames?.(relId)) ?? [])]
         });
+        externalLinkRelIds.push(relId);
         return;
       }
       case "BrtSupTabs": {
@@ -815,8 +825,10 @@ export function createWorkbookPartReader(
       undecodableNames,
       undefinedNames,
       externSheets,
+      externalLinkRelIds,
       malformedSheets,
       date1904,
+      ...(workbookProperties === undefined ? {} : { workbookProperties }),
       ...(calcProperties === undefined ? {} : { calcProperties }),
       ...(pivotCaches.length === 0 ? {} : { pivotCaches }),
       ...(bookViews.length === 0
@@ -1380,7 +1392,9 @@ export function readWorksheetPart(
       if (currentRow !== undefined && height !== undefined && (flags & ROW_FLAG_UNSYNCED) !== 0) {
         rowHeights.set(currentRow + 1, height / TWIPS_PER_POINT);
       }
-      const rowStyle = numberField(decoded, "ixfe") ?? 0;
+      // The row's format applies only with `fGhostDirty`, as an XLSX row's `s` only with `customFormat`.
+      const rowStyle =
+        (flags & ROW_FLAG_GHOST_DIRTY) !== 0 ? (numberField(decoded, "ixfe") ?? 0) : 0;
       if (currentRow !== undefined && rowStyle !== 0) {
         rowStyles.set(currentRow + 1, rowStyle);
       }

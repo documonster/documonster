@@ -356,6 +356,11 @@ function visitSheetSettings(sheet: Fields, sink: Sink): void {
     }
     f.num(properties, "defaultRowHeight", "properties.defaultRowHeight", { min: 0 });
     f.num(properties, "defaultColWidth", "properties.defaultColWidth", { min: 0 });
+    f.num(properties, "baseColWidth", "properties.baseColWidth", {
+      min: 0,
+      max: 255,
+      integer: true
+    });
     f.num(properties, "dyDescent", "properties.dyDescent");
     f.bool(properties, "showGridLines", "properties.showGridLines");
     f.str(properties, "codeName", "properties.codeName");
@@ -397,6 +402,11 @@ function visitSheetSettings(sheet: Fields, sink: Sink): void {
         "showRuler",
         "showRowColHeaders",
         "showGridLines",
+        "showZeros",
+        "showFormulas",
+        "showOutlineSymbols",
+        "showWhiteSpace",
+        "windowProtection",
         "tabSelected"
       ]) {
         f.bool(view, flag, `${at}.${flag}`);

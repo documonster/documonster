@@ -1,6 +1,7 @@
 /**
- * The BIFF8 record layer ([MS-XLS] 2.1.4): records, their `Continue` records, and the string structures that are
- * split across them.
+ * The BIFF record layer ([MS-XLS] 2.1.4): records, their `Continue` records, and the string structures that are
+ * split across them. BIFF5 (Excel 5.0/95) shares the record framing; its strings are the byte strings of
+ * {@link biff5Strings}.
  *
  * A record is a 2-byte id, a 2-byte length and at most 8,224 bytes of payload. Longer data goes on
  * in `Continue` records that follow it, and the record is read as one logical payload made of fragments. The
@@ -14,6 +15,7 @@
  */
 
 import { XlsParseError } from "@excel/errors";
+import type { CodePageText } from "@excel/xls/biff/code-page";
 import { BiffId } from "@excel/xls/biff/record-ids";
 
 /** One logical record: its id and the payload of the record and every `Continue` after it, fragment by fragment. */
@@ -250,6 +252,38 @@ export function readXlUnicodeString(cursor: BiffCursor, countSize: 1 | 2 = 2): s
 export function readXlUnicodeStringNoCch(cursor: BiffCursor, count: number): string {
   const flags = cursor.u8();
   return cursor.chars(count, (flags & 0x01) !== 0);
+}
+
+/**
+ * How a substream spells a string.
+ *
+ * BIFF8 stores UTF-16, each string opening with an `fHighByte` flag. BIFF5 stores bytes in the workbook's code page
+ * (its `CodePage` record), with no flag. Most records that hold a string are laid out alike in both, so a record reader
+ * takes the spelling from here and is written once; where the two differ in more than the string (a count of another
+ * width), the reader branches on {@link BiffStrings.version}.
+ */
+export interface BiffStrings {
+  readonly version: 5 | 8;
+  /** A counted string: `XLUnicodeString` (16-bit count) or `ShortXLUnicodeString` (8-bit) in BIFF8, bytes in BIFF5. */
+  counted(cursor: BiffCursor, countSize: 1 | 2): string;
+  /** `count` characters whose count the record states elsewhere: `XLUnicodeStringNoCch`, or `count` bytes. */
+  uncounted(cursor: BiffCursor, count: number): string;
+}
+
+export const BIFF8_STRINGS: BiffStrings = {
+  version: 8,
+  counted: readXlUnicodeString,
+  uncounted: readXlUnicodeStringNoCch
+};
+
+/** BIFF5's strings, in the workbook's code page. */
+export function biff5Strings(text: CodePageText): BiffStrings {
+  return {
+    version: 5,
+    counted: (cursor, countSize) =>
+      text.decode(cursor.bytes(countSize === 1 ? cursor.u8() : cursor.u16())),
+    uncounted: (cursor, count) => text.decode(cursor.bytes(count))
+  };
 }
 
 /**

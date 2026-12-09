@@ -54,6 +54,8 @@ const expectations = [
       // style/color data. This is correct — cells referencing borderId 0 should
       // not get a truthy border property.
       model.borders[0] = undefined;
+      // A `<gradientFill>` with neither `type` nor `degree` is a linear gradient at 0°, both attributes' defaults.
+      model.fills[2] = { ...model.fills[2], gradient: "angle", degree: 0 };
       // The parser now preserves the named-style collections for round-trip
       // fidelity: the implicit "Normal" cellStyle and its base cellStyleXf.
       model.cellStyleXfs = [{ numFmtId: 0, fontId: 0, fillId: 0, borderId: 0 }];

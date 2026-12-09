@@ -10,7 +10,7 @@
  */
 
 import type { Mutable } from "@word/core/internal-utils";
-import { attrInt, attrVal, findChildNs } from "@word/reader/parse-utils";
+import { attrInt, attrVal, boolToggle, findChildNs } from "@word/reader/parse-utils";
 import { parsePartXml } from "@word/reader/part-xml";
 import type { PersonInfo, WebSettings } from "@word/types";
 
@@ -37,19 +37,24 @@ export function parseWebSettings(xmlStr: string, maxDepth?: number): WebSettings
     }
     ws.optimizeForBrowser = ofb;
   }
-  if (findChildNs(root, "allowPNG")) {
+  // Not inherited, so off is what absent is: `w:val="0"` reads as no flag.
+  if (boolToggle(root, "allowPNG") === true) {
     ws.allowPng = true;
   }
-  if (findChildNs(root, "relyOnVML")) {
+  // Not inherited, so off is what absent is: `w:val="0"` reads as no flag.
+  if (boolToggle(root, "relyOnVML") === true) {
     ws.relyOnVml = true;
   }
-  if (findChildNs(root, "doNotSaveAsSingleFile")) {
+  // Not inherited, so off is what absent is: `w:val="0"` reads as no flag.
+  if (boolToggle(root, "doNotSaveAsSingleFile") === true) {
     ws.doNotSaveAsSingleFile = true;
   }
-  if (findChildNs(root, "doNotOrganizeInFolder")) {
+  // Not inherited, so off is what absent is: `w:val="0"` reads as no flag.
+  if (boolToggle(root, "doNotOrganizeInFolder") === true) {
     ws.doNotOrganizeInFolder = true;
   }
-  if (findChildNs(root, "useTargetMachineType")) {
+  // Not inherited, so off is what absent is: `w:val="0"` reads as no flag.
+  if (boolToggle(root, "useTargetMachineType") === true) {
     ws.useTargetMachineType = true;
   }
   return ws;

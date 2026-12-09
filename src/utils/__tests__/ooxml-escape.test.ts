@@ -40,6 +40,11 @@ describe("decodeOoxmlEscape", () => {
     expect(decodeOoxmlEscape("_test_")).toBe("_test_");
     expect(decodeOoxmlEscape("_xZZZZ_")).toBe("_xZZZZ_");
   });
+
+  it("decodes the escape of a character XML cannot hold", () => {
+    expect(decodeOoxmlEscape("a_x001A_b")).toBe("a\u001Ab");
+    expect(decodeOoxmlEscape("_xD83D__xDE00_")).toBe("\u{1F600}");
+  });
 });
 
 describe("encodeOoxmlEscape", () => {
@@ -58,8 +63,39 @@ describe("encodeOoxmlEscape", () => {
     expect(encodeOoxmlEscape("_xZZZZ_")).toBe("_xZZZZ_");
   });
 
+  it("writes a character XML cannot hold as its escape, as Excel does, instead of dropping it", () => {
+    expect(encodeOoxmlEscape("a\u001Ab")).toBe("a_x001A_b");
+    expect(encodeOoxmlEscape("\u0000\u0008\u000B\u001F\u007F")).toBe(
+      "_x0000__x0008__x000B__x001F__x007F_"
+    );
+    expect(encodeOoxmlEscape("\uFFFE\uFFFF")).toBe("_xFFFE__xFFFF_");
+  });
+
+  it("keeps tab, LF, CR and surrogate pairs as they are, and escapes a lone surrogate half", () => {
+    expect(encodeOoxmlEscape("a\tb\nc\rd")).toBe("a\tb\nc\rd");
+    expect(encodeOoxmlEscape("\u{1F600}")).toBe("\u{1F600}");
+    expect(encodeOoxmlEscape("a\uD83Db")).toBe("a_xD83D_b");
+    expect(encodeOoxmlEscape("a\uDE00b")).toBe("a_xDE00_b");
+  });
+
+  it("escapes the underscore of a literal _xHHHH that an escaped character would complete", () => {
+    // `_x0041` followed by U+0001 would be written `_x0041_x0001_`, which reads back as `A` + `x0001_`.
+    expect(encodeOoxmlEscape("_x0041\u0001")).toBe("_x005F_x0041_x0001_");
+  });
+
   it("roundtrips correctly with decodeOoxmlEscape", () => {
-    const testCases = ["_x000D_", "_x000a_", "Col3_x000A_new line", "Hello World", ""];
+    const testCases = [
+      "_x000D_",
+      "_x000a_",
+      "Col3_x000A_new line",
+      "Hello World",
+      "",
+      "a\u001Ab",
+      "_x0041\u0001",
+      "__x0041_",
+      "\u0000_x005F_\uD800\uDC00\uDC00",
+      "\uFFFF_xFFFF_"
+    ];
     for (const input of testCases) {
       expect(decodeOoxmlEscape(encodeOoxmlEscape(input))).toBe(input);
     }
@@ -101,7 +137,10 @@ describe("encodeOoxmlAttr", () => {
       "_x000D_",
       "_x000a_\ntest",
       "Hello World",
-      ""
+      "",
+      "a\u001Ab",
+      "_x0041\n",
+      "\u0000\uD800"
     ];
     for (const input of testCases) {
       expect(decodeOoxmlEscape(encodeOoxmlAttr(input))).toBe(input);

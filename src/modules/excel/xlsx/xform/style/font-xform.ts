@@ -92,7 +92,7 @@ class FontXform extends BaseXform {
       {
         tag: this.options.fontNameTag,
         prop: "name",
-        xform: new StringXform({ tag: this.options.fontNameTag, attr: "val" })
+        xform: new StringXform({ tag: this.options.fontNameTag, attr: "val", xstring: true })
       },
       { tag: "family", prop: "family", xform: new IntegerXform({ tag: "family", attr: "val" }) },
       // `0` is ANSI_CHARSET, a value like any other: dropping it left the font without one, and the next write

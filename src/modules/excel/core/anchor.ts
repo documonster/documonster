@@ -2,6 +2,7 @@ import { columnIsCustomWidth } from "@excel/core/column";
 import { checkAnchor } from "@excel/core/feature-handles";
 import type { WorksheetData as Worksheet } from "@excel/core/worksheet-core";
 import { colCache } from "@excel/utils/col-cache";
+import { columnWidthPixels } from "@excel/utils/note-geometry";
 
 /** The persisted OOXML anchor coordinates (native col/row plus EMU offsets). */
 export interface AnchorModel {
@@ -58,29 +59,60 @@ export function isAnchorData(value: unknown): value is AnchorData {
   );
 }
 
-/** Column width (EMU) at the anchor's native column, or the default 640000. */
+/** EMU in a pixel at 96 dpi, and in a point. */
+const EMU_PER_PIXEL = 9525;
+const EMU_PER_POINT = 12700;
+/** A sheet's column when nothing sets one: Excel's 8.43 characters of Calibri 11, 64 pixels. */
+const DEFAULT_COLUMN_PIXELS = 64;
+/** A sheet's row when nothing sets one: 15 points. */
+const DEFAULT_ROW_POINTS = 15;
+
+/**
+ * Width (EMU) of the anchor's native column, as Excel lays it out: its width in characters as pixels at 96 dpi (a
+ * maximum digit width of 7, the conversion the note geometry uses), 0 when hidden; the sheet's default column where the
+ * column sets no width of its own, and 64 pixels without a sheet. A fractional column position is a fraction of this
+ * width, so it is what an XLSX `colOff` measures.
+ */
 export function anchorColWidth(a: AnchorData): number {
   checkAnchor(a);
   // Read `_columns` directly — `getColumn` extends the array as a side effect,
   // and this is a getter reached from read-only paths (`Anchor.col`, PDF export).
-  // A column that does not exist has no custom width, which is the default case.
   const column = a.worksheet?._columns[a.nativeCol];
-  return column && columnIsCustomWidth(column) ? Math.floor(column.width! * 10000) : 640000;
+  if (column?.hidden === true) {
+    return 0;
+  }
+  if (column !== undefined && columnIsCustomWidth(column)) {
+    return columnWidthPixels(column.width!) * EMU_PER_PIXEL;
+  }
+  const sheetDefault = a.worksheet?.properties?.defaultColWidth;
+  return (
+    (typeof sheetDefault === "number" && sheetDefault > 0
+      ? columnWidthPixels(sheetDefault)
+      : DEFAULT_COLUMN_PIXELS) * EMU_PER_PIXEL
+  );
 }
 
-/** Row height (EMU) at the anchor's native row, or the default 180000. */
+/**
+ * Height (EMU) of the anchor's native row: its height in points, 0 when hidden; the sheet's default row height where
+ * the row sets none, and 15 points without a sheet.
+ */
 export function anchorRowHeight(a: AnchorData): number {
   checkAnchor(a);
-  const height = a.worksheet?._rows[a.nativeRow]?.height;
-  return height ? Math.floor(height * 10000) : 180000;
+  const row = a.worksheet?._rows[a.nativeRow];
+  if (row?.hidden === true) {
+    return 0;
+  }
+  const points = row?.height || a.worksheet?.properties?.defaultRowHeight || DEFAULT_ROW_POINTS;
+  return Math.round(points * EMU_PER_POINT);
 }
 
 /** Fractional column position (native col + offset fraction). */
 export function anchorCol(a: AnchorData): number {
   checkAnchor(a);
-  return a.nativeColOff === 0
+  const width = anchorColWidth(a);
+  return a.nativeColOff === 0 || width === 0
     ? a.nativeCol
-    : a.nativeCol + Math.min(anchorColWidth(a) - 1, a.nativeColOff) / anchorColWidth(a);
+    : a.nativeCol + Math.min(width - 1, a.nativeColOff) / width;
 }
 
 /** Set the fractional column position, deriving native col + offset. */
@@ -94,9 +126,10 @@ export function anchorSetCol(a: AnchorData, v: number): void {
 /** Fractional row position (native row + offset fraction). */
 export function anchorRow(a: AnchorData): number {
   checkAnchor(a);
-  return a.nativeRowOff === 0
+  const height = anchorRowHeight(a);
+  return a.nativeRowOff === 0 || height === 0
     ? a.nativeRow
-    : a.nativeRow + Math.min(anchorRowHeight(a) - 1, a.nativeRowOff) / anchorRowHeight(a);
+    : a.nativeRow + Math.min(height - 1, a.nativeRowOff) / height;
 }
 
 /** Set the fractional row position, deriving native row + offset. */

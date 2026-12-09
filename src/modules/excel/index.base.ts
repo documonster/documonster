@@ -306,7 +306,11 @@ export type {
   WatermarkImageModel
 } from "@excel/core/image";
 export type { AnchorInput, AnchorModel } from "@excel/core/anchor";
-export type { HeaderFooterImageEntry, HeaderFooterImageOptions } from "@excel/core/worksheet";
+export type {
+  HeaderFooterImageEntry,
+  HeaderFooterImageOptions,
+  HeaderFooterImageRemoveOptions
+} from "@excel/core/worksheet";
 
 // Defined names, form controls, sparklines, chartsheets.
 export type { DefinedNameModel, SyntaxProbe } from "@excel/core/defined-names";

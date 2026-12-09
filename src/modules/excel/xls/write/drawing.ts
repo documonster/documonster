@@ -83,6 +83,14 @@ interface DrawingIds {
 
 /** The workbook-wide allocator: drawing ids, shape-id clusters, and the `MsoDrawingGroup` they add up to. */
 export class DrawingGroup {
+  /**
+   * @param properties The group's default shape properties: Excel's for the sheets' drawings by default; its
+   * headers' and footers' group carries `fillBlip` and `lineFillBlip` instead.
+   */
+  constructor(
+    private readonly properties: readonly (readonly [number, number])[] = SHEET_GROUP_PROPERTIES
+  ) {}
+
   private readonly drawings: DrawingIds[] = [];
   private nextCluster = 1;
   /** `OfficeArtBStoreContainer` entries (`OfficeArtFBSE`), for pictures. */
@@ -117,8 +125,16 @@ export class DrawingGroup {
 
   /** The `MsoDrawingGroup` record(s): `OfficeArtDggContainer`, its `Continue`s when it is long. */
   write(stream: BiffStreamBuilder): void {
+    const container = this.container();
+    if (container !== undefined) {
+      stream.appendContinued(BiffId.MsoDrawingGroup, container);
+    }
+  }
+
+  /** The `OfficeArtDggContainer`, or nothing when no drawing was allocated. */
+  container(): Uint8Array | undefined {
     if (this.drawings.length === 0) {
-      return;
+      return undefined;
     }
     const clusters: { dgId: number; used: number }[] = [];
     let spidMax = 0;
@@ -144,11 +160,7 @@ export class DrawingGroup {
       children.push(escher(0xf001, 0x0f, this.blips.length, concatUint8Arrays(this.blips)));
     }
     children.push(
-      escherProperties([
-        [0x00bf, 0x00080008], // fFitShapeToText
-        [0x0181, 0x08000041], // fillColor: system colour
-        [0x01c0, 0x08000040] // lineColor: system colour
-      ]),
+      escherProperties(this.properties),
       // `OfficeArtSplitMenuColorContainer`: the colours Excel's drawing menus remember.
       escher(
         0xf11e,
@@ -162,12 +174,21 @@ export class DrawingGroup {
           .toUint8Array()
       )
     );
-    stream.appendContinued(
-      BiffId.MsoDrawingGroup,
-      escher(0xf000, 0x0f, 0, concatUint8Arrays(children))
-    );
+    return escher(0xf000, 0x0f, 0, concatUint8Arrays(children));
   }
 }
+
+const SHEET_GROUP_PROPERTIES: readonly (readonly [number, number])[] = [
+  [0x00bf, 0x00080008], // fFitShapeToText
+  [0x0181, 0x08000041], // fillColor: system colour
+  [0x01c0, 0x08000040] // lineColor: system colour
+];
+
+/** The default properties of the headers' and footers' drawing group, as Excel writes them: no fill or line BLIP. */
+export const HEADER_FOOTER_GROUP_PROPERTIES: readonly (readonly [number, number])[] = [
+  [0x4186, 0], // fillBlip
+  [0x41c5, 0] // lineFillBlip
+];
 
 /**
  * A sheet's drawing records — `MsoDrawing`, `Obj`, and for a text shape `MsoDrawing` + `TxO` + `Continue`s — for

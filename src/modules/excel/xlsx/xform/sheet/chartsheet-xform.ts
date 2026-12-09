@@ -133,6 +133,8 @@ export interface ChartsheetModel {
     width?: number;
     height?: number;
     position: "LH" | "CH" | "RH" | "LF" | "CF" | "RF";
+    /** The even pages' or the first page's header or footer; absent for the odd (and every) page's. */
+    applyTo?: "even" | "first";
   }>;
   /** Drawing relationship reference */
   drawing?: { rId: string };
@@ -650,7 +652,7 @@ function definedAttrs(
 }
 
 function parseBool(value: string | undefined): boolean | undefined {
-  return value === undefined ? undefined : value === "1" || value === "true";
+  return parseXsdBoolean(value);
 }
 
 function parseMargin(value: string | undefined): number | undefined {

@@ -1,7 +1,7 @@
 import type { Color } from "@excel/types";
 import { BaseXform } from "@excel/xlsx/xform/base-xform";
 import { ColorXform } from "@excel/xlsx/xform/style/color-xform";
-import { parseBoolean } from "@utils/utils";
+import { parseXsdBoolean } from "@excel/xlsx/xform/xsd-values";
 import type { ParseOpenTag, XmlSink } from "@xml/types";
 
 interface EdgeModel {
@@ -25,11 +25,14 @@ class EdgeXform extends BaseXform {
   declare public map: { color: ColorXform };
   declare private defaultColor: Partial<Color> | undefined;
   declare public parser?: BaseXform;
+  /** See {@link BorderXform.differential}: an edge that is there is recorded, with no line or with one. */
+  declare private differential: boolean;
 
-  constructor(name: string) {
+  constructor(name: string, differential = false) {
     super();
 
     this.name = name;
+    this.differential = differential;
     this.map = {
       color: new ColorXform()
     };
@@ -59,12 +62,15 @@ class EdgeXform extends BaseXform {
     switch (node.name) {
       case this.name: {
         const { style } = node.attributes;
-        if (style) {
+        // `none` is the default: an edge that spells it out has no line, as one that leaves it out has none. In a
+        // differential format the edge being there is itself the instruction — to take the line away — so it is
+        // recorded with no style.
+        if (style && style !== "none") {
           this.model = {
             style
           };
         } else {
-          this.model = undefined;
+          this.model = this.differential ? {} : undefined;
         }
         return true;
       }
@@ -142,23 +148,36 @@ class BorderXform extends BaseXform {
    * carried them, before they were modelled; anything the schema adds later would do it again.
    */
   declare private unknownDepth: number;
+  /**
+   * Whether this is the border of a differential format (`<dxf>`), which states only what it changes. An edge it
+   * holds is an instruction even with no line — `<left/>` takes the cell's left border away — and an edge it does
+   * not hold leaves the cell's as it is; a `diagonalUp="0"` it spells out is one too. Excel saves `<right/>` and
+   * `<left/><right/>` in a `<dxf>` as two formats (`style-inheritance.node.test.ts`). A cell's format has every edge,
+   * so there an edge with no line is no edge, and writing all four is what Excel does.
+   */
+  declare private differential: boolean;
 
-  constructor() {
+  constructor(differential = false) {
     super();
 
     this.unknownDepth = 0;
+    this.differential = differential;
     this.map = {
-      top: new EdgeXform("top"),
-      left: new EdgeXform("left"),
-      bottom: new EdgeXform("bottom"),
-      right: new EdgeXform("right"),
-      diagonal: new EdgeXform("diagonal"),
-      vertical: new EdgeXform("vertical"),
-      horizontal: new EdgeXform("horizontal")
+      top: new EdgeXform("top", differential),
+      left: new EdgeXform("left", differential),
+      bottom: new EdgeXform("bottom", differential),
+      right: new EdgeXform("right", differential),
+      diagonal: new EdgeXform("diagonal", differential),
+      vertical: new EdgeXform("vertical", differential),
+      horizontal: new EdgeXform("horizontal", differential)
     };
   }
 
   render(xmlStream: XmlSink, model: BorderModel): void {
+    if (this.differential) {
+      this.renderDifferential(xmlStream, model);
+      return;
+    }
     const { color } = model;
     xmlStream.openNode("border");
     if (model.diagonal && model.diagonal.style) {
@@ -196,6 +215,41 @@ class BorderXform extends BaseXform {
     xmlStream.closeNode();
   }
 
+  /** A differential format's border: only the edges it holds, and the diagonal flags it states. */
+  private renderDifferential(xmlStream: XmlSink, model: BorderModel): void {
+    xmlStream.openNode("border");
+    const flag = (value: boolean | undefined) =>
+      value === undefined ? undefined : value ? "1" : "0";
+    const up = flag(model.diagonal?.up);
+    const down = flag(model.diagonal?.down);
+    if (up !== undefined) {
+      xmlStream.addAttribute("diagonalUp", up);
+    }
+    if (down !== undefined) {
+      xmlStream.addAttribute("diagonalDown", down);
+    }
+    for (const key of [
+      "left",
+      "right",
+      "top",
+      "bottom",
+      "diagonal",
+      "vertical",
+      "horizontal"
+    ] as const) {
+      const edge = model[key];
+      // A diagonal with no line is its flags alone, written above.
+      if (edge && (key !== "diagonal" || edge.style !== undefined)) {
+        this.map[key].render(
+          xmlStream,
+          !edge.color && model.color ? { ...edge, color: model.color } : edge,
+          model.color
+        );
+      }
+    }
+    xmlStream.closeNode();
+  }
+
   parseOpen(node: ParseOpenTag): boolean {
     if (this.parser) {
       this.parser.parseOpen(node);
@@ -209,8 +263,11 @@ class BorderXform extends BaseXform {
       case "border":
         this.reset();
         this.unknownDepth = 0;
-        this.diagonalUp = parseBoolean(node.attributes.diagonalUp);
-        this.diagonalDown = parseBoolean(node.attributes.diagonalDown);
+        // Neither has a default: a cell's format reads one left out as off, a differential format as unstated.
+        this.diagonalUp =
+          parseXsdBoolean(node.attributes.diagonalUp) ?? (this.differential ? undefined : false);
+        this.diagonalDown =
+          parseXsdBoolean(node.attributes.diagonalDown) ?? (this.differential ? undefined : false);
         return true;
       default:
         this.parser = this.map[node.name];
@@ -260,7 +317,20 @@ class BorderXform extends BaseXform {
       add("right", this.map.right.model);
       add("top", this.map.top.model);
       add("bottom", this.map.bottom.model);
-      add("diagonal", this.map.diagonal.model, { up: this.diagonalUp, down: this.diagonalDown });
+      const flags = {
+        ...(this.diagonalUp === undefined ? {} : { up: this.diagonalUp }),
+        ...(this.diagonalDown === undefined ? {} : { down: this.diagonalDown })
+      };
+      if (this.differential) {
+        // A diagonal is drawn by the flags, so in a differential format a `<diagonal/>` with no line states nothing
+        // and the flags state something without it: Excel saves `<border><diagonal/></border>` as an empty format,
+        // and `<border diagonalUp="0"><diagonal/></border>` as `<border diagonalUp="0"/>`.
+        const edge =
+          this.map.diagonal.model?.style === undefined ? undefined : this.map.diagonal.model;
+        add("diagonal", edge ?? (Object.keys(flags).length > 0 ? {} : undefined), flags);
+      } else {
+        add("diagonal", this.map.diagonal.model, flags);
+      }
       add("vertical", this.map.vertical.model);
       add("horizontal", this.map.horizontal.model);
       this.model = hasContent ? model : undefined;

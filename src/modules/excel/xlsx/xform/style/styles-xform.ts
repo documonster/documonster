@@ -19,6 +19,7 @@ import { SHORT_DATE_NUM_FMT_ID } from "@excel/xlsx/defaultnumformats";
 import { BaseXform } from "@excel/xlsx/xform/base-xform";
 import type { WriterNamespaces } from "@excel/xlsx/xform/fragment-namespaces";
 import { ListXform } from "@excel/xlsx/xform/list-xform";
+import { PreservedSubtreeXform } from "@excel/xlsx/xform/preserved-xml-xform";
 import { StaticXform } from "@excel/xlsx/xform/static-xform";
 import { BorderXform } from "@excel/xlsx/xform/style/border-xform";
 import type { CellStyleModel } from "@excel/xlsx/xform/style/cell-style-xform";
@@ -53,6 +54,11 @@ interface StylesModel {
   fills?: (string | Fill)[];
   dxfs?: DxfStyle[];
   /**
+   * The `<tableStyles>` as read: custom table and pivot styles, whose elements name `<dxfs>` entries by index —
+   * which a write keeps (`seedDxfs`), so the XML is written back as it came.
+   */
+  tableStylesXml?: string;
+  /**
    * Named-style base xf pool (OOXML `cellStyleXfs`). Index 0 is always the
    * built-in "Normal" style. Dual-mode like `styles`: rendered XML strings in
    * the write/manager role, StyleRef objects in the parse/read role.
@@ -62,9 +68,11 @@ interface StylesModel {
   cellStyles?: CellStyleModel[];
 }
 
-/** xf-level boolean attributes (pivotButton + apply* flags). */
+/** xf-level boolean attributes (pivotButton, quotePrefix + apply* flags). */
 interface XfFlags {
   pivotButton?: boolean;
+  /** The cell's text was typed with a leading apostrophe, which Excel keeps out of the value and shows nowhere. */
+  quotePrefix?: boolean;
   applyNumberFormat?: boolean;
   applyFont?: boolean;
   applyFill?: boolean;
@@ -116,6 +124,7 @@ interface StyleIndex {
  */
 const XF_FLAGS = [
   "pivotButton",
+  "quotePrefix",
   "applyNumberFormat",
   "applyFont",
   "applyFill",
@@ -291,6 +300,8 @@ class StylesXform extends BaseXform {
   declare public map: Record<string, BaseXform>;
   declare public model: StylesModel;
   declare private index?: StyleIndex;
+  /** The `<tableStyles>` to write, from {@link setTableStyles}. */
+  declare private tableStylesXml?: string;
   /**
    * `addStyleModel` memo, keyed by style *content* — see {@link styleModelKey}.
    *
@@ -391,7 +402,7 @@ class StylesXform extends BaseXform {
         count: true,
         childXform: new CellStyleXform()
       }),
-      tableStyles: StylesXform.STATIC_XFORMS.tableStyles,
+      tableStyles: new PreservedSubtreeXform(),
       extLst: StylesXform.STATIC_XFORMS.extLst
     };
 
@@ -528,7 +539,9 @@ class StylesXform extends BaseXform {
         continue;
       }
       const existingIndex = this._namedStyleIds.has(key)
-        ? this.model.cellStyles!.findIndex(cs => excelNameKey(cs.name) === key)
+        ? this.model.cellStyles!.findIndex(
+            cs => cs.name !== undefined && excelNameKey(cs.name) === key
+          )
         : -1;
       const name = existingIndex >= 0 ? this.model.cellStyles![existingIndex].name : style.name;
       const ref = this._buildStyleRef(style);
@@ -730,7 +743,12 @@ class StylesXform extends BaseXform {
 
     this.map.dxfs.render(xmlStream, renderModel.dxfs);
 
-    StylesXform.STATIC_XFORMS.tableStyles.render(xmlStream);
+    // A workbook's own table styles, where it was read with any; otherwise Excel's defaults with none of its own.
+    if (this.tableStylesXml !== undefined) {
+      xmlStream.writeRaw(this.tableStylesXml);
+    } else {
+      StylesXform.STATIC_XFORMS.tableStyles.render(xmlStream);
+    }
     StylesXform.STATIC_XFORMS.extLst.render(xmlStream);
 
     xmlStream.closeNode();
@@ -784,6 +802,11 @@ class StylesXform extends BaseXform {
         add("dxfs", this.map.dxfs);
         add("cellStyleXfs", this.map.cellStyleXfs);
         add("cellStyles", this.map.cellStyles);
+        const tableStyles = this.map.tableStyles.model as string | undefined;
+        if (tableStyles !== undefined && /<(?:\w+:)?tableStyle\b/.test(tableStyles)) {
+          this.model.tableStylesXml = tableStyles;
+        }
+        this.map.tableStyles.reset();
 
         // preserve the default (first) font from the original file
         const fontsModel = this.map.fonts.model as Partial<Font>[] | undefined;
@@ -1004,12 +1027,14 @@ class StylesXform extends BaseXform {
     if (style.xfId) {
       const cellStyles = this.model.cellStyles;
       if (cellStyles) {
-        const named = cellStyles.find(cs => cs.xfId === style.xfId);
+        const named = cellStyles.find(cs => cs.xfId === style.xfId && cs.name !== undefined);
         if (named) {
           // A file can carry two styles whose names differ only in case; Excel keeps the first and points the cells
           // of the other at it, and so does this (see `getNamedStyles`).
-          const key = excelNameKey(named.name);
-          model.styleName = cellStyles.find(cs => excelNameKey(cs.name) === key)!.name;
+          const key = excelNameKey(named.name!);
+          model.styleName = cellStyles.find(
+            cs => cs.name !== undefined && excelNameKey(cs.name) === key
+          )!.name;
         }
       }
     }
@@ -1176,6 +1201,10 @@ class StylesXform extends BaseXform {
     // kept — what Excel does on opening such a file — and cells styled with the other are re-pointed at it.
     const seen = new Set<string>([NORMAL_STYLE_KEY]);
     for (const cs of cellStyles) {
+      // A style the file gives no name (the schema allows it) is not one a cell can be given by name.
+      if (cs.name === undefined) {
+        continue;
+      }
       const key = excelNameKey(cs.name);
       if (cs.builtinId === 0 || seen.has(key)) {
         continue;
@@ -1242,6 +1271,11 @@ class StylesXform extends BaseXform {
    * Must run before any {@link addDxfStyle} call. A hole in the source table is kept as an empty format so
    * that the entries after it keep their index.
    */
+  /** Write `xml` — the `<tableStyles>` a workbook was read with — in place of the default one. */
+  setTableStyles(xml: string | undefined): void {
+    this.tableStylesXml = xml;
+  }
+
   seedDxfs(dxfs: readonly (DxfStyle | undefined)[]): void {
     if (!this.model.dxfs || this.model.dxfs.length > 0) {
       return;

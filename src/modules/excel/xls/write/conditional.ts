@@ -1,6 +1,7 @@
 /**
  * Conditional formatting: a `CondFmt` record per formatted range set, followed by up to three `CF` rules
- * ([MS-XLS] 2.4.56, 2.4.42), each with its differential format as a `DXFN` (2.5.70) — font, border and fill.
+ * ([MS-XLS] 2.4.56, 2.4.42), each with its differential format as a `DXFN` (2.5.70) — font, alignment, border, fill
+ * and protection.
  *
  * BIFF8 expresses two rule kinds, a comparison of the cell's value (`cellIs`) and a formula (`expression`), and at
  * most three rules per range, which is the limit Excel 97–2003 had.
@@ -20,7 +21,7 @@
  * cell of the range set (`PtgRefN` / `PtgAreaN`), as for a data validation.
  */
 import type { WorksheetModel } from "@excel/core/worksheet";
-import type { BorderStyle, Cfvo, Color, Fill, Font, Style } from "@excel/types";
+import type { Alignment, BorderStyle, Cfvo, Color, Fill, Font, Style } from "@excel/types";
 import { DATABAR_MAX_LENGTH, DATABAR_MIN_LENGTH } from "@excel/utils/databar-lengths";
 import { refuseDifferentialNumFmtId } from "@excel/utils/num-fmt-id";
 import { BiffId } from "@excel/xls/biff/record-ids";
@@ -33,6 +34,12 @@ import {
 } from "@excel/xls/formula/ptg-encode";
 import type { Palette } from "@excel/xls/write/palette";
 import { encodeColorExtProps, type WrittenStyles } from "@excel/xls/write/styles";
+import {
+  DIFFERENTIAL_HORIZONTAL_ALIGNMENT,
+  DIFFERENTIAL_READING_ORDER,
+  DIFFERENTIAL_VERTICAL_ALIGNMENT,
+  textRotationValue
+} from "@excel/xlsb/alignment";
 import { boundingTopLeft, tryDecodeRange, type BiffRange } from "@excel/xlsb/binary";
 import { borderStyleValue } from "@excel/xlsb/border";
 import { CF_OPER, CFVO_TYPE, ICON_SET } from "@excel/xlsb/conditional-format";
@@ -197,6 +204,9 @@ export function prepareConditionalFormats(
       const style = rule.style as Partial<Style> | undefined;
       if (style?.numFmt !== undefined) {
         lose(`${label} rule number format (an Excel 2007 addition)`);
+      }
+      if (style?.border?.vertical !== undefined || style?.border?.horizontal !== undefined) {
+        lose(`${label} rule inner border (a DXFN has the four outer edges and the diagonal only)`);
       }
       for (const color of styleColors(style)) {
         const rgb = palette.resolve(color);
@@ -534,7 +544,10 @@ function cfExPayload(
   styles: WrittenStyles
 ): Uint8Array {
   const format = dxfn(rule.style, styles);
-  const extension = encodeColorExtProps(dxfColorEntries(rule.style));
+  const extension = withExtProps(
+    encodeColorExtProps(dxfColorEntries(rule.style)),
+    gradientExtension(rule.style?.fill)
+  );
   // A format that changes nothing — `dxfn`'s flags and no block — is not written, as Excel writes no `DXFN12` for a
   // rule without one.
   const hasDxf = format.length > DXFN_HEADER_LENGTH || extension !== undefined;
@@ -572,6 +585,75 @@ function cfExPayload(
   return concatUint8Arrays(parts);
 }
 
+/** Extension properties, their count in front, with `extra` after the colours `encodeColorExtProps` gave. */
+function withExtProps(
+  colors: Uint8Array | undefined,
+  extra: Uint8Array | undefined
+): Uint8Array | undefined {
+  if (extra === undefined) {
+    return colors;
+  }
+  const count =
+    colors === undefined ? 0 : new DataView(colors.buffer, colors.byteOffset).getUint16(0, true);
+  return concatUint8Arrays([
+    new BinaryWriter().writeUint16(count + 1).toUint8Array(),
+    colors?.subarray(2) ?? new Uint8Array(0),
+    extra
+  ]);
+}
+
+/**
+ * An `XFExtGradient` `ExtProp` ([MS-XLS] 2.5.283, type 6): the `GradientFill` (2.5.155) — its kind, angle and the
+ * path's rectangle — then the stops (`GradStop`, 2.5.157), each a colour, a position and a tint. Laid out as Excel
+ * writes it into a conditional format's `DXFN12`.
+ */
+function gradientExtension(fill: Fill | undefined): Uint8Array | undefined {
+  if (fill?.type !== "gradient") {
+    return undefined;
+  }
+  const path = fill.gradient === "path";
+  const center = (
+    fill as { center?: { left?: number; top?: number; right?: number; bottom?: number } }
+  ).center;
+  const left = path ? (center?.left ?? 0) : 0;
+  const top = path ? (center?.top ?? 0) : 0;
+  const body = new BinaryWriter()
+    .writeUint32(path ? 1 : 0)
+    .writeFloat64(path ? 0 : ((fill as { degree?: number }).degree ?? 0))
+    .writeFloat64(left)
+    .writeFloat64(path ? (center?.right ?? left) : 0)
+    .writeFloat64(top)
+    .writeFloat64(path ? (center?.bottom ?? top) : 0)
+    .writeUint32(fill.stops?.length ?? 0);
+  for (const stop of fill.stops ?? []) {
+    const color = stop.color ?? {};
+    if (typeof color.theme === "number") {
+      body.writeUint16(3).writeUint32(color.theme);
+    } else if (typeof color.argb === "string" && /^[0-9A-Fa-f]{8}$/.test(color.argb)) {
+      const value = Number.parseInt(color.argb.slice(2), 16);
+      body
+        .writeUint16(2)
+        .writeUint8((value >>> 16) & 0xff)
+        .writeUint8((value >>> 8) & 0xff)
+        .writeUint8(value & 0xff)
+        .writeUint8(0xff);
+    } else if (typeof color.indexed === "number") {
+      body.writeUint16(1).writeUint32(color.indexed);
+    } else {
+      body.writeUint16(0).writeUint32(0);
+    }
+    body.writeFloat64(stop.position).writeFloat64(color.tint ?? 0);
+  }
+  const bytes = body.toUint8Array();
+  return concatUint8Arrays([
+    new BinaryWriter()
+      .writeUint16(0x0006)
+      .writeUint16(bytes.length + 4)
+      .toUint8Array(),
+    bytes
+  ]);
+}
+
 /** The `ExtProp` types of a differential format's colours, as the `DXFN` paints them. */
 function dxfColorEntries(
   style: Partial<Style> | undefined
@@ -588,6 +670,10 @@ function dxfColorEntries(
     [0x08, border?.bottom?.color],
     [0x09, border?.left?.color],
     [0x0a, border?.right?.color],
+    [
+      0x0b,
+      (style?.border as { diagonal?: { color?: Partial<Color> } } | undefined)?.diagonal?.color
+    ],
     [0x0d, style?.font?.color]
   ];
 }
@@ -609,14 +695,16 @@ function cfPayload(rule: PreparedRule, styles: WrittenStyles): Uint8Array {
 
 /**
  * `DXFN`: which parts of the format are present (`ibitAtr*`), which of their fields are left unspecified (the
- * `*Ninch` bits, set by default), then the font, border and fill blocks that are present, in that order.
+ * `*Ninch` bits, set by default), then the font, alignment, border, fill and protection blocks that are present, in
+ * that order.
  */
 /** The length of a `DXFN` that holds its flags and nothing else. */
 const DXFN_HEADER_LENGTH = 6;
 
 function dxfn(style: Partial<Style> | undefined, styles: WrittenStyles): Uint8Array {
   refuseDifferentialNumFmtId(style);
-  let flags = 0x003fffff; // every field "not specified"
+  // Every field "not specified": bits 0–21, and `iReadingOrderNinch`, bit 31.
+  let flags = 0x803fffff;
   const blocks: Uint8Array[] = [];
   const icv = (color: Partial<Color> | undefined): number | undefined => {
     const rgb = styles.palette.resolve(color);
@@ -627,7 +715,14 @@ function dxfn(style: Partial<Style> | undefined, styles: WrittenStyles): Uint8Ar
     flags |= 1 << 26;
     blocks.push(fontBlock(font, icv(font.color)));
   }
-  const border = style?.border as Partial<Record<Side, unknown>> | undefined;
+  const alignment = style?.alignment;
+  if (alignment !== undefined && Object.keys(alignment).length > 0) {
+    flags |= 1 << 27;
+    const block = alignmentBlock(alignment);
+    flags &= ~block.stated;
+    blocks.push(block.bytes);
+  }
+  const border = style?.border as Partial<Record<Side | "diagonal", unknown>> | undefined;
   if (border !== undefined && Object.keys(border).length > 0) {
     flags |= 1 << 28;
     const sides: readonly [Side, number][] = [
@@ -652,6 +747,16 @@ function dxfn(style: Partial<Style> | undefined, styles: WrittenStyles): Uint8Ar
     const right = edge("right");
     const top = edge("top");
     const bottom = edge("bottom");
+    // The diagonal is drawn by its two directions, each behind its own `*Ninch`; its line goes with them.
+    const diagonal = border.diagonal as
+      | { style?: BorderStyle; color?: Partial<Color>; up?: boolean; down?: boolean }
+      | undefined;
+    if (diagonal?.down !== undefined) {
+      flags &= ~(1 << 14);
+    }
+    if (diagonal?.up !== undefined) {
+      flags &= ~(1 << 15);
+    }
     blocks.push(
       new BinaryWriter()
         .writeUint32(
@@ -660,16 +765,37 @@ function dxfn(style: Partial<Style> | undefined, styles: WrittenStyles): Uint8Ar
             (top.style << 8) |
             (bottom.style << 12) |
             (left.color << 16) |
-            (right.color << 23)) >>>
+            (right.color << 23) |
+            (diagonal?.down === true ? 1 << 30 : 0) |
+            (diagonal?.up === true ? 1 << 31 : 0)) >>>
             0
         )
-        .writeUint32((top.color | (bottom.color << 7)) >>> 0)
+        .writeUint32(
+          (top.color |
+            (bottom.color << 7) |
+            ((icv(diagonal?.color) ?? 0x40) << 14) |
+            (borderStyleValue(diagonal?.style) << 21)) >>>
+            0
+        )
         .toUint8Array()
     );
   }
   const fill = style?.fill as
     | (Fill & { pattern?: string; fgColor?: Partial<Color>; bgColor?: Partial<Color> })
     | undefined;
+  if (fill?.type === "gradient") {
+    // A gradient is the `XFExtGradient` of the `CFEx`'s `DXFN12` (`gradientExtension`); here, for Excel 97–2003 and as
+    // the fallback, it is solid in its first stop's colour — what Excel writes.
+    flags |= 1 << 29;
+    flags &= ~((1 << 16) | (1 << 17) | (1 << 18));
+    const background = icv(fill.stops?.[0]?.color) ?? 0x41;
+    blocks.push(
+      new BinaryWriter()
+        .writeUint16(1 << 10)
+        .writeUint16((0x40 | (background << 7)) & 0x3fff)
+        .toUint8Array()
+    );
+  }
   if (fill !== undefined && fill.type === "pattern") {
     flags |= 1 << 29;
     const pattern = fillPatternValue(fill.pattern ?? "solid") ?? 1;
@@ -692,6 +818,23 @@ function dxfn(style: Partial<Style> | undefined, styles: WrittenStyles): Uint8Ar
         .toUint8Array()
     );
   }
+  const protection = style?.protection;
+  if (protection?.locked !== undefined || protection?.hidden !== undefined) {
+    flags |= 1 << 30;
+    if (protection.locked !== undefined) {
+      flags &= ~(1 << 8);
+    }
+    if (protection.hidden !== undefined) {
+      flags &= ~(1 << 9);
+    }
+    blocks.push(
+      new BinaryWriter()
+        .writeUint16(
+          (protection.locked === true ? 0x01 : 0) | (protection.hidden === true ? 0x02 : 0)
+        )
+        .toUint8Array()
+    );
+  }
   return concatUint8Arrays([
     new BinaryWriter()
       .writeUint32(flags >>> 0)
@@ -699,6 +842,74 @@ function dxfn(style: Partial<Style> | undefined, styles: WrittenStyles): Uint8Ar
       .toUint8Array(),
     ...blocks
   ]);
+}
+
+/**
+ * `DXFALC` ([MS-XLS] 2.5.74): the fields the alignment states, and the `DXFN` `*Ninch` bits to clear for them —
+ * `iReadingOrderNinch` is bit 31, the rest are bits 0–6.
+ */
+function alignmentBlock(alignment: Partial<Alignment>): { bytes: Uint8Array; stated: number } {
+  let stated = 0;
+  let bits = 0;
+  const horizontal =
+    alignment.horizontal === undefined
+      ? -1
+      : DIFFERENTIAL_HORIZONTAL_ALIGNMENT.indexOf(alignment.horizontal);
+  if (horizontal >= 0) {
+    stated |= 1 << 0;
+    bits |= horizontal;
+  }
+  const vertical =
+    alignment.vertical === undefined
+      ? -1
+      : DIFFERENTIAL_VERTICAL_ALIGNMENT.indexOf(alignment.vertical);
+  if (vertical >= 0) {
+    stated |= 1 << 1;
+    bits |= vertical << 4;
+  }
+  if (alignment.wrapText !== undefined) {
+    stated |= 1 << 2;
+    bits |= alignment.wrapText ? 0x08 : 0;
+  }
+  const rotation =
+    alignment.textRotation === undefined ? undefined : textRotationValue(alignment.textRotation);
+  if (rotation !== undefined) {
+    stated |= 1 << 3;
+    bits |= rotation << 8;
+  }
+  if (alignment.justifyLastLine !== undefined) {
+    stated |= 1 << 4;
+    bits |= alignment.justifyLastLine ? 0x80 : 0;
+  }
+  const indent = alignment.indent;
+  if (indent !== undefined && Number.isInteger(indent) && indent >= 0 && indent <= 15) {
+    stated |= 1 << 5;
+    bits |= indent << 16;
+  }
+  if (alignment.shrinkToFit !== undefined) {
+    stated |= 1 << 6;
+    bits |= alignment.shrinkToFit ? 1 << 20 : 0;
+  }
+  const readingOrder =
+    alignment.readingOrder === undefined
+      ? -1
+      : DIFFERENTIAL_READING_ORDER.indexOf(alignment.readingOrder);
+  if (readingOrder >= 0) {
+    stated |= 1 << 31;
+    bits |= readingOrder << 22;
+  }
+  const relative = alignment.relativeIndent;
+  const relativeIndent =
+    relative !== undefined && Number.isInteger(relative) && relative >= -15 && relative <= 15
+      ? relative
+      : 255;
+  return {
+    bytes: new BinaryWriter()
+      .writeUint32(bits >>> 0)
+      .writeInt32(relativeIndent)
+      .toUint8Array(),
+    stated: stated >>> 0
+  };
 }
 
 /** `DXFFntD`: 118 bytes; a field the format leaves alone is marked in `tsNinch` / `f*Ninch` or set to −1. */
@@ -749,8 +960,12 @@ function styleColors(style: Partial<Style> | undefined): Partial<Color>[] {
   const border = style?.border as
     | Record<string, { color?: Partial<Color> } | undefined>
     | undefined;
-  for (const side of ["left", "right", "top", "bottom"]) {
+  for (const side of ["left", "right", "top", "bottom", "diagonal"]) {
     out.push(border?.[side]?.color);
+  }
+  // A gradient's `DXFN` is painted solid in its first stop's colour (see `dxfn`).
+  if (style?.fill?.type === "gradient") {
+    out.push(style.fill.stops?.[0]?.color);
   }
   return out.filter((color): color is Partial<Color> => color !== undefined);
 }

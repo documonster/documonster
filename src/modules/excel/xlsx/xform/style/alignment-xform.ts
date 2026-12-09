@@ -1,5 +1,6 @@
 import { BaseXform } from "@excel/xlsx/xform/base-xform";
-import { validInt, parseBoolean } from "@utils/utils";
+import { parseXsdBoolean, parseXsdUnsignedInt } from "@excel/xlsx/xform/xsd-values";
+import { validInt } from "@utils/utils";
 import type { ParseOpenTag, XmlSink } from "@xml/types";
 
 const Enums = {
@@ -215,14 +216,16 @@ class AlignmentXform extends BaseXform {
       }
     }
     add(attributes.horizontal, "horizontal", attributes.horizontal);
+    // `bottom` is the schema's default: a cell's format that spells it out says what one that leaves it out does. A
+    // differential format's is an instruction to reset, and is kept.
     add(
-      attributes.vertical,
+      this.differential || attributes.vertical !== "bottom" ? attributes.vertical : undefined,
       "vertical",
       attributes.vertical === "center" ? "middle" : attributes.vertical
     );
-    add(attributes.wrapText, "wrapText", parseBoolean(attributes.wrapText));
-    add(attributes.shrinkToFit, "shrinkToFit", parseBoolean(attributes.shrinkToFit));
-    add(attributes.justifyLastLine, "justifyLastLine", parseBoolean(attributes.justifyLastLine));
+    add(attributes.wrapText, "wrapText", parseXsdBoolean(attributes.wrapText));
+    add(attributes.shrinkToFit, "shrinkToFit", parseXsdBoolean(attributes.shrinkToFit));
+    add(attributes.justifyLastLine, "justifyLastLine", parseXsdBoolean(attributes.justifyLastLine));
     add(attributes.indent, "indent", validInt(attributes.indent));
     add(attributes.relativeIndent, "relativeIndent", validInt(attributes.relativeIndent));
     add(
@@ -231,9 +234,16 @@ class AlignmentXform extends BaseXform {
       textRotationXform.toModel(attributes.textRotation)
     );
     // `0` is *context*, not left-to-right: reading every value but "2" as `ltr` turned a reset into an override.
-    add(attributes.readingOrder, "readingOrder", READING_ORDER_NAMES[attributes.readingOrder]);
+    // An `xsd:unsignedInt`, so `+2` and `02` are `2`.
+    const readingOrder = parseXsdUnsignedInt(attributes.readingOrder);
+    add(
+      attributes.readingOrder,
+      "readingOrder",
+      readingOrder === undefined ? undefined : READING_ORDER_NAMES[String(readingOrder)]
+    );
 
-    this.model = valid ? model : null;
+    // `undefined`, not `null`: an alignment that states nothing is no alignment, and the facet's type has no `null`.
+    this.model = valid ? model : undefined;
   }
 
   parseText(): void {}

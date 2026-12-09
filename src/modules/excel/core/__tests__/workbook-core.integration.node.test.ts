@@ -123,7 +123,7 @@ describe("Workbook", () => {
       expect(Workbook.getWorksheet(wb2, "This & That")).toBeTruthy();
     });
 
-    it('removes "vertical tab" and other invalid control characters', async () => {
+    it('keeps "vertical tab" and other characters XML cannot hold, written as _xHHHH_ escapes as Excel does', async () => {
       const filename = testFilePath("invalid-control-chars.workbook");
       const wb = Workbook.create();
       const ws = Workbook.addWorksheet(wb, "Sheet1");
@@ -136,8 +136,8 @@ describe("Workbook", () => {
       const wb2 = Workbook.create();
       await Workbook.readFile(wb2, filename);
       const ws2 = Workbook.getWorksheet(wb2, "Sheet1")!;
-      expect(Cell.getValue(ws2, "A1")).toBe("Hello, World!");
-      expect(Cell.getValue(ws2, "A2")).toBe("Hello, World!");
+      expect(Cell.getValue(ws2, "A1")).toBe("Hello, \x01World!");
+      expect(Cell.getValue(ws2, "A2")).toBe("Hello, \x0bWorld!");
     });
 
     it("special cell values produce a valid file", async () => {

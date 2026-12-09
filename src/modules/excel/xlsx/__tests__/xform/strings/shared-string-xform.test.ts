@@ -136,6 +136,25 @@ const expectations = [
     tests: ["render", "renderIn", "parse"]
   },
   {
+    title: "a character XML cannot hold is read from and written as its escape (_x001A_)",
+    create() {
+      return new SharedStringXform();
+    },
+    preparedModel: "a\u001Ab",
+    xml: "<si><t>a_x001A_b</t></si>",
+    parsedModel: "a\u001Ab",
+    tests: ["render", "renderIn", "parse"]
+  },
+  {
+    title: "an escape inside a rich-text run is decoded",
+    create() {
+      return new SharedStringXform();
+    },
+    xml: "<si><r><t>a_x001A_</t></r><r><t>_x000A_b</t></r></si>",
+    parsedModel: { richText: [{ text: "a\u001A" }, { text: "\nb" }] },
+    tests: ["parse"]
+  },
+  {
     title: "text before runs, as the first run",
     create() {
       return new SharedStringXform();

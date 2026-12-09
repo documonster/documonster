@@ -199,10 +199,13 @@ function preserveSpPr(
   const off = elements(xfrm).find(c => localName(c) === "off");
   const ext = elements(xfrm).find(c => localName(c) === "ext");
   const offAttrs = off ? attrsExcept(off) : undefined;
+  // Compared as the numbers they are: `+1905000` is the width `1905000` is.
   const extDiffers =
     ext !== undefined &&
-    (ext.attributes["cx"] !== String(shape.width) || ext.attributes["cy"] !== String(shape.height));
-  const offDiffers = offAttrs !== undefined && (offAttrs["x"] !== "0" || offAttrs["y"] !== "0");
+    (Number(ext.attributes["cx"]) !== shape.width || Number(ext.attributes["cy"]) !== shape.height);
+  const offDiffers =
+    offAttrs !== undefined &&
+    (Number(offAttrs["x"] ?? 0) !== 0 || Number(offAttrs["y"] ?? 0) !== 0);
   if (offDiffers || extDiffers || !off || !ext) {
     kept.xfrm = {
       ...(off ? { off: offAttrs ?? {} } : {}),

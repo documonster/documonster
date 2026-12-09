@@ -76,16 +76,35 @@ export function noteModel(n: NoteData): NoteModel {
   return result;
 }
 
+/** Whether a note's box is the one every note is written with unless it says otherwise. */
+function isDefaultBox(note: NoteConfig): boolean {
+  const defaults = DEFAULT_CONFIGS.note;
+  const inset = note.margins?.inset;
+  return (
+    note.width === undefined &&
+    note.height === undefined &&
+    note.left === undefined &&
+    note.top === undefined &&
+    (note.margins?.insetmode ?? defaults.margins!.insetmode) === defaults.margins!.insetmode &&
+    (inset === undefined ||
+      (inset.length === defaults.margins!.inset!.length &&
+        inset.every((value, index) => value === defaults.margins!.inset![index]))) &&
+    (note.protection?.locked ?? defaults.protection!.locked) === defaults.protection!.locked &&
+    (note.protection?.lockText ?? defaults.protection!.lockText) ===
+      defaults.protection!.lockText &&
+    (note.editAs ?? defaults.editAs) === defaults.editAs
+  );
+}
+
 /** Build a note record from a persisted {@link NoteModel}. */
 export function noteFromModel(model: NoteModel): NoteData {
   const { note } = model;
   const { texts } = note;
-  // A single, plain text run with no extra box geometry can be flattened
-  // back to a simple string. Custom width/height must keep the full config
-  // so the sizing survives the model round-trip.
-  const hasCustomSize = note.width !== undefined || note.height !== undefined;
+  // A single, plain text run in the default box can be flattened back to a simple string. Anything else about the
+  // box — its size, margins, protection or how it moves with its cells — keeps the full config, so it survives the
+  // model round-trip. (`anchor` is the anchor as read, which nothing writes, so it does not count.)
   const payload =
-    texts && texts.length === 1 && Object.keys(texts[0]).length === 1 && !hasCustomSize
+    texts && texts.length === 1 && Object.keys(texts[0]).length === 1 && isDefaultBox(note)
       ? texts[0].text
       : note;
   return { note: payload, author: model.author };

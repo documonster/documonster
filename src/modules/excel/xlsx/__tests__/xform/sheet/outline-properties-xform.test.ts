@@ -40,8 +40,18 @@ const expectations = [
     },
     preparedModel: { summaryBelow: true, summaryRight: false },
     xml: '<outlinePr summaryBelow="1" summaryRight="0"/>',
-    parsedModel: { summaryBelow: true, summaryRight: false },
+    // `true` is the default: a file that spells it out says what one that leaves it out does.
+    parsedModel: { summaryRight: false },
     tests: ["render", "renderIn", "parse"]
+  },
+  {
+    title: "xsd:boolean spellings",
+    create() {
+      return new OutlinePropertiesXform();
+    },
+    xml: '<outlinePr summaryBelow="false" summaryRight="true"/>',
+    parsedModel: { summaryBelow: false },
+    tests: ["parse"]
   }
 ];
 

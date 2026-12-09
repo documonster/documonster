@@ -15,7 +15,9 @@ import type { Mutable } from "@word/core/internal-utils";
 import { parseParagraphProperties } from "@word/reader/paragraph-section-parsers";
 import {
   attrInt,
+  attrOnOff,
   attrVal,
+  boolToggle,
   findChildNs,
   findChildrenNs,
   serializeElement
@@ -101,8 +103,8 @@ export function* stylesOfPart(doc: XmlDocument): Steps<ParsedStyles> {
     const s: Mutable<StyleDef> & Record<string, unknown> = {} as Mutable<StyleDef>;
     s.type = attrVal(styleEl, "type") as StyleDef["type"];
     s.styleId = attrVal(styleEl, "styleId") ?? "";
-    s.isDefault = attrVal(styleEl, "default") === "1";
-    if (attrVal(styleEl, "customStyle") === "1") {
+    s.isDefault = attrOnOff(styleEl, "default") ?? false;
+    if (attrOnOff(styleEl, "customStyle")) {
       s.customStyle = true;
     }
 
@@ -129,22 +131,28 @@ export function* stylesOfPart(doc: XmlDocument): Steps<ParsedStyles> {
       s.uiPriority = attrInt(uiPrEl, "val");
     }
 
-    if (findChildNs(styleEl, "qFormat")) {
+    // Not inherited, so off is what absent is: `w:val="0"` reads as no flag.
+    if (boolToggle(styleEl, "qFormat") === true) {
       s.qFormat = true;
     }
-    if (findChildNs(styleEl, "semiHidden")) {
+    // Not inherited, so off is what absent is: `w:val="0"` reads as no flag.
+    if (boolToggle(styleEl, "semiHidden") === true) {
       s.semiHidden = true;
     }
-    if (findChildNs(styleEl, "unhideWhenUsed")) {
+    // Not inherited, so off is what absent is: `w:val="0"` reads as no flag.
+    if (boolToggle(styleEl, "unhideWhenUsed") === true) {
       s.unhideWhenUsed = true;
     }
-    if (findChildNs(styleEl, "hidden")) {
+    // Not inherited, so off is what absent is: `w:val="0"` reads as no flag.
+    if (boolToggle(styleEl, "hidden") === true) {
       s.hidden = true;
     }
-    if (findChildNs(styleEl, "locked")) {
+    // Not inherited, so off is what absent is: `w:val="0"` reads as no flag.
+    if (boolToggle(styleEl, "locked") === true) {
       s.locked = true;
     }
-    if (findChildNs(styleEl, "autoRedefine")) {
+    // Not inherited, so off is what absent is: `w:val="0"` reads as no flag.
+    if (boolToggle(styleEl, "autoRedefine") === true) {
       s.autoRedefine = true;
     }
 

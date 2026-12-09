@@ -25,6 +25,12 @@ const TWIPS_PER_POINT = 20;
  */
 export const ROW_FLAG_UNSYNCED = 1 << 5;
 
+/**
+ * `fGhostDirty` — bit 6 of the same byte: whether the row's `ixfe` applies, XLSX's `customFormat`. Without it Excel
+ * ignores the row's format, as it ignores an XLSX row's `s` without `customFormat`.
+ */
+export const ROW_FLAG_GHOST_DIRTY = 1 << 6;
+
 /** Excel's default row height, in twips — 15 points. */
 const DEFAULT_ROW_HEIGHT_TWIPS = 300;
 
@@ -85,7 +91,8 @@ export function encodeRowHeader(
         (Math.max(0, Math.min(7, Math.trunc(row.outlineLevel ?? 0))) & 0x07) |
           (row.collapsed === true ? 1 << 3 : 0) |
           (row.hidden === true ? 1 << 4 : 0) |
-          (row.heightPoints === undefined ? 0 : ROW_FLAG_UNSYNCED)
+          (row.heightPoints === undefined ? 0 : ROW_FLAG_UNSYNCED) |
+          (styleIndex === 0 ? 0 : ROW_FLAG_GHOST_DIRTY)
       )
       .writeUint8(0)
       .writeUint32(1)

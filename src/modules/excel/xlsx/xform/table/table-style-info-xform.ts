@@ -1,4 +1,9 @@
 import { BaseXform } from "@excel/xlsx/xform/base-xform";
+import {
+  formatXstringAttribute,
+  parseXsdBoolean,
+  parseXstring
+} from "@excel/xlsx/xform/xsd-values";
 import type { ParseOpenTag, XmlSink } from "@xml/types";
 
 interface TableStyleModel {
@@ -27,7 +32,7 @@ class TableStyleInfoXform extends BaseXform<TableStyleModel> {
 
   render(xmlStream: XmlSink, model: TableStyleModel): void {
     xmlStream.leafNode(this.tag, {
-      name: model.theme ? model.theme : undefined,
+      name: model.theme ? formatXstringAttribute(model.theme) : undefined,
       showFirstColumn: model.showFirstColumn ? "1" : "0",
       showLastColumn: model.showLastColumn ? "1" : "0",
       showRowStripes: model.showRowStripes ? "1" : "0",
@@ -39,11 +44,11 @@ class TableStyleInfoXform extends BaseXform<TableStyleModel> {
     if (node.name === this.tag) {
       const { attributes } = node;
       this.model = {
-        theme: attributes.name ? attributes.name : null,
-        showFirstColumn: attributes.showFirstColumn === "1",
-        showLastColumn: attributes.showLastColumn === "1",
-        showRowStripes: attributes.showRowStripes === "1",
-        showColumnStripes: attributes.showColumnStripes === "1"
+        theme: attributes.name ? parseXstring(attributes.name)! : null,
+        showFirstColumn: parseXsdBoolean(attributes.showFirstColumn) ?? false,
+        showLastColumn: parseXsdBoolean(attributes.showLastColumn) ?? false,
+        showRowStripes: parseXsdBoolean(attributes.showRowStripes) ?? false,
+        showColumnStripes: parseXsdBoolean(attributes.showColumnStripes) ?? false
       };
       return true;
     }

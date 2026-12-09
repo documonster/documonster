@@ -1,9 +1,13 @@
 import { missingRuleFormula } from "@excel/core/conditional-formula";
+import { addKeptAttributes, keepAttributes, withKeptAttributes } from "@excel/core/kept-attributes";
 import type { ConditionalFormattingOptions, ConditionalFormattingRule } from "@excel/types";
 import type { BaseXform } from "@excel/xlsx/xform/base-xform";
 import { CompositeXform } from "@excel/xlsx/xform/composite-xform";
+import { KEPT_ATTRIBUTE_DEFAULTS } from "@excel/xlsx/xform/kept-attribute-defaults";
 import { CfRuleXform } from "@excel/xlsx/xform/sheet/cf/cf-rule-xform";
 import type { ParseOpenTag, XmlSink } from "@xml/types";
+
+const MODELLED = new Set(["sqref"]);
 
 class ConditionalFormattingXform extends CompositeXform<ConditionalFormattingOptions> {
   constructor() {
@@ -29,7 +33,10 @@ class ConditionalFormattingXform extends CompositeXform<ConditionalFormattingOpt
       return;
     }
 
-    xmlStream.openNode(this.tag, { sqref: model.ref });
+    xmlStream.openNode(
+      this.tag,
+      addKeptAttributes({ sqref: model.ref }, model, "conditionalFormatting")
+    );
 
     rules.forEach(rule => {
       (rule as ConditionalFormattingRule & { ref?: string }).ref = model.ref;
@@ -40,10 +47,12 @@ class ConditionalFormattingXform extends CompositeXform<ConditionalFormattingOpt
   }
 
   createNewModel({ attributes }: ParseOpenTag): ConditionalFormattingOptions {
-    return {
-      ref: attributes.sqref,
-      rules: []
-    };
+    return withKeptAttributes(
+      { ref: attributes.sqref, rules: [] },
+      "conditionalFormatting",
+      // `pivot` is kept as read.
+      keepAttributes(attributes, MODELLED, KEPT_ATTRIBUTE_DEFAULTS.conditionalFormatting)
+    );
   }
 
   onParserClose(name: string, parser: BaseXform): void {

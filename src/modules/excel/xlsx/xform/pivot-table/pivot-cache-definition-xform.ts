@@ -9,6 +9,7 @@ import type { WriterNamespaces } from "@excel/xlsx/xform/fragment-namespaces";
 import { renderCacheField } from "@excel/xlsx/xform/pivot-table/cache-field";
 import { CacheFieldXform } from "@excel/xlsx/xform/pivot-table/cache-field-xform";
 import { RawXmlCollector } from "@excel/xlsx/xform/pivot-table/raw-xml-collector";
+import { formatXstringAttribute, parseXstring } from "@excel/xlsx/xform/xsd-values";
 import type { ParseOpenTag, XmlSink } from "@xml/types";
 import { StdDocAttributes } from "@xml/writer";
 
@@ -113,8 +114,8 @@ class PivotCacheDefinitionXform extends BaseXform<ParsedCacheDefinition | null> 
     // When source is a named Table, reference it by name (dynamic range tracking).
     // Otherwise, reference by sheet + cell range (static).
     const worksheetSourceAttrs: Record<string, string | undefined> = source.tableName
-      ? { name: source.tableName }
-      : { ref: rangeShortRange(source.dimensions), sheet: source.name };
+      ? { name: formatXstringAttribute(source.tableName) }
+      : { ref: rangeShortRange(source.dimensions), sheet: formatXstringAttribute(source.name) };
     xmlStream.leafNode("worksheetSource", worksheetSourceAttrs);
     xmlStream.closeNode();
 
@@ -178,8 +179,8 @@ class PivotCacheDefinitionXform extends BaseXform<ParsedCacheDefinition | null> 
       // 1. name: references a named Table
       // 2. ref + sheet: references a cell range on a worksheet
       const worksheetSourceAttrs: Record<string, string | undefined> = sourceTableName
-        ? { name: sourceTableName }
-        : { ref: sourceRef, sheet: sourceSheet };
+        ? { name: formatXstringAttribute(sourceTableName) }
+        : { ref: sourceRef, sheet: formatXstringAttribute(sourceSheet) };
       // BUG-28: Preserve r:id for external connections
       if (model.worksheetSourceRId) {
         worksheetSourceAttrs["r:id"] = model.worksheetSourceRId;
@@ -278,8 +279,8 @@ class PivotCacheDefinitionXform extends BaseXform<ParsedCacheDefinition | null> 
       case "worksheetSource":
         if (this.inCacheSource && this.model) {
           this.model.sourceRef = attributes.ref;
-          this.model.sourceSheet = attributes.sheet;
-          this.model.sourceTableName = attributes.name;
+          this.model.sourceSheet = parseXstring(attributes.sheet);
+          this.model.sourceTableName = parseXstring(attributes.name);
           // Preserve r:id for external connections (BUG-28)
           if (attributes["r:id"]) {
             this.model.worksheetSourceRId = attributes["r:id"];

@@ -18,7 +18,7 @@ import {
   getColumn
 } from "@excel/core/worksheet";
 import { getRow, findRow } from "@excel/core/worksheet-core";
-import { Cell, Workbook } from "@excel/index";
+import { Cell, Column, Row, Workbook } from "@excel/index";
 import { describe, it, expect } from "vitest";
 
 describe("Worksheet", () => {
@@ -297,6 +297,52 @@ describe("Worksheet", () => {
       await Workbook.read(wb2, buffer);
 
       expect(Cell.getStyle(Workbook.getWorksheet(wb2, "test")!, "A1").numFmt).toBe("0.000");
+    });
+
+    // =========================================================================
+    // Where a formatted row meets a formatted column
+    // =========================================================================
+
+    // Excel shows a cell the sheet does not hold in its row's format, whole, when the row has one, and in its
+    // column's otherwise; formatting a row over a formatted column, or a column over a formatted row, makes the cell
+    // where they meet, in both. `style-inheritance.node.test.ts` holds the reading half of this to Excel itself.
+    describe("where a formatted row meets a formatted column", () => {
+      const BOLD = { bold: true };
+      const YELLOW = { type: "pattern", pattern: "solid", fgColor: { argb: "FFFFFF00" } } as const;
+
+      it.each([
+        [
+          "the column first",
+          (ws: Parameters<typeof Row.setFont>[0]) => {
+            Column.setFill(ws, "F", YELLOW);
+            Row.setFont(ws, 3, BOLD);
+          }
+        ],
+        [
+          "the row first",
+          (ws: Parameters<typeof Row.setFont>[0]) => {
+            Row.setFont(ws, 3, BOLD);
+            Column.setFill(ws, "F", YELLOW);
+          }
+        ]
+      ])("formatting %s makes the cell where they meet, in both", (_order, format) => {
+        const ws = Workbook.addWorksheet(Workbook.create(), "S");
+        format(ws);
+        expect(Cell.has(ws, "F3")).toBe(true);
+        expect(Cell.getFont(ws, "F3")).toEqual(BOLD);
+        expect(Cell.getFill(ws, "F3")).toEqual(YELLOW);
+      });
+
+      it("shows a cell it does not hold in the row's format, whole, where the row has one", () => {
+        const ws = Workbook.addWorksheet(Workbook.create(), "S");
+        Column.setFill(ws, "F", YELLOW);
+        Row.setFont(ws, 3, BOLD);
+        expect(Cell.getFont(ws, "G3")).toEqual(BOLD);
+        expect(Cell.getFill(ws, "G3")).toBeUndefined();
+        expect(Cell.getFill(ws, "F4")).toEqual(YELLOW);
+        expect(Cell.getFont(ws, "F4")).toBeUndefined();
+        expect(Cell.has(ws, "G3")).toBe(false);
+      });
     });
   });
 });

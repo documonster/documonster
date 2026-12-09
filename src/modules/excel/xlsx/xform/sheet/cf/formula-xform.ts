@@ -1,5 +1,6 @@
 import { fromFileFormula, toFileFormula } from "@excel/utils/future-functions";
 import { BaseXform } from "@excel/xlsx/xform/base-xform";
+import { formatXstringText, parseXstring } from "@excel/xlsx/xform/xsd-values";
 import type { XmlSink } from "@xml/types";
 
 class FormulaXform extends BaseXform<string> {
@@ -8,7 +9,11 @@ class FormulaXform extends BaseXform<string> {
   }
 
   render(xmlStream: XmlSink, model?: string): void {
-    xmlStream.leafNode(this.tag, undefined, model === undefined ? undefined : toFileFormula(model));
+    xmlStream.leafNode(
+      this.tag,
+      undefined,
+      model === undefined ? undefined : formatXstringText(toFileFormula(model))
+    );
   }
 
   parseOpen(): void {
@@ -21,7 +26,7 @@ class FormulaXform extends BaseXform<string> {
 
   parseClose(name: string): boolean {
     if (name === this.tag && typeof this.model === "string") {
-      this.model = fromFileFormula(this.model);
+      this.model = fromFileFormula(parseXstring(this.model)!);
     }
     return name !== this.tag;
   }

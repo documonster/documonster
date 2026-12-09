@@ -1,6 +1,7 @@
 import { XlsxParseError } from "@excel/errors";
 import { BaseXform } from "@excel/xlsx/xform/base-xform";
 import { PreservedLeafXform, PreservedSubtreeXform } from "@excel/xlsx/xform/preserved-xml-xform";
+import { parseXsdBoolean } from "@excel/xlsx/xform/xsd-values";
 import type { ParseOpenTag, XmlSink } from "@xml/types";
 
 export interface FilterColumnModel {
@@ -105,10 +106,8 @@ class FilterColumnXform extends BaseXform<FilterColumnModel> {
             // the model honest about whether the button shows, at the cost of
             // normalising which attribute expresses it.
             filterButton:
-              attributes.hiddenButton !== "1" &&
-              attributes.hiddenButton !== "true" &&
-              attributes.showButton !== "0" &&
-              attributes.showButton !== "false",
+              !(parseXsdBoolean(attributes.hiddenButton) ?? false) &&
+              (parseXsdBoolean(attributes.showButton) ?? true),
             ...(Object.keys(namespaceAttributes).length > 0 ? { namespaceAttributes } : {})
           };
         }

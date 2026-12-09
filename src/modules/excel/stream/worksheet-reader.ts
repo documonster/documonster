@@ -11,7 +11,7 @@ import { Enums } from "@excel/core/enums";
 import type { RangeData } from "@excel/core/range";
 import { rangeCreate, rangeExpandRow } from "@excel/core/range";
 import type { RowData } from "@excel/core/row";
-import { rowCreate, rowDimensions } from "@excel/core/row";
+import { rowCreate, rowDimensions, rowSetSettings } from "@excel/core/row";
 import { columnCreate, columnFromModel, rowGetCell } from "@excel/core/worksheet";
 import type { Worksheet } from "@excel/core/worksheet";
 import { ExcelError, ExcelStreamStateError } from "@excel/errors";
@@ -24,8 +24,10 @@ import { createPartDecoder } from "@excel/utils/part-decoder";
 import { slideFormula } from "@excel/utils/shared-formula";
 import type { SharedStringValue } from "@excel/utils/shared-strings";
 import { createPrefixNormalizer } from "@excel/xlsx/xform/namespace-prefixes";
-import { readCellColumn, readRowNumber } from "@excel/xlsx/xform/sheet/cell-reference";
+import { readCellColumn } from "@excel/xlsx/xform/sheet/cell-reference";
 import { CellXform, formulaResultAsValue } from "@excel/xlsx/xform/sheet/cell-xform";
+import { readColModel, type ColModel } from "@excel/xlsx/xform/sheet/col-xform";
+import { readRowModel } from "@excel/xlsx/xform/sheet/row-xform";
 import { EventEmitter } from "@utils/event-emitter";
 import { SaxParser } from "@xml/sax";
 import type { ParseOpenTag, XmlSaxTag } from "@xml/types";
@@ -35,12 +37,7 @@ import type { ParseOpenTag, XmlSaxTag } from "@xml/types";
 // ============================================================================
 
 /** Column model from parsed XML */
-interface ParsedColumnModel {
-  min: number;
-  max: number;
-  width: number;
-  styleId: number;
-}
+type ParsedColumnModel = ColModel & { style?: Partial<Style> };
 
 /** Hyperlink reference from worksheet XML */
 export interface WorksheetHyperlink {
@@ -437,36 +434,30 @@ class WorksheetReader extends EventEmitter {
 
           case "col":
             if (inCols) {
-              cols!.push({
-                min: parseInt(node.attributes.min, 10),
-                max: parseInt(node.attributes.max, 10),
-                width: parseFloat(node.attributes.width),
-                styleId: parseInt(node.attributes.style ?? "0", 10)
-              });
+              // Read as the full reader reads it, its format included: this reader had its own reading, which kept the
+              // width and the format's index and dropped the rest — a hidden column came back shown, its format gone.
+              const col = readColModel(node.attributes);
+              const style = col.styleId ? styles.getStyleModel(col.styleId) : undefined;
+              cols!.push(style ? { ...col, style } : col);
             }
             break;
 
           case "row":
             if (inRows) {
-              const r = readRowNumber(node.attributes.r, lastRowNumber);
-              lastRowNumber = r;
+              // Read as the full reader reads it — hidden, outline, collapsed and the attributes kept as read included,
+              // which this reader's own reading of the element dropped.
+              const model = readRowModel(node.attributes, lastRowNumber);
+              lastRowNumber = model.number;
               lastCellCol = 0;
-              row = rowCreate(this as unknown as Worksheet, r);
-              if (node.attributes.ht) {
-                row.height = parseFloat(node.attributes.ht);
-              }
-              if (node.attributes.customHeight === "1") {
-                row.customHeight = true;
-              }
-              if (node.attributes.s !== undefined) {
-                const styleId = parseInt(node.attributes.s, 10);
-                const style = styles.getStyleModel(styleId);
-                if (style) {
-                  row.style = copyStyle(style) ?? {};
-                }
-              }
+              row = rowCreate(this as unknown as Worksheet, model.number);
+              const style = model.styleId ? styles.getStyleModel(model.styleId) : undefined;
+              rowSetSettings(row, {
+                ...model,
+                ...(style ? { style: copyStyle(style) ?? {} } : {})
+              });
             }
             break;
+
           case "c":
             if (row) {
               // See `cell-reference.ts`, shared with the full reader.

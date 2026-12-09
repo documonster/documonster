@@ -1,5 +1,6 @@
 import type { AnchorData, AnchorModel } from "@excel/core/anchor";
 import { anchorClone, anchorCreate, anchorModel } from "@excel/core/anchor";
+import type { KeptAttributesByTag } from "@excel/core/kept-attributes";
 import type { Worksheet } from "@excel/core/worksheet";
 import { ExcelImageError } from "@excel/errors";
 import { colCache } from "@excel/utils/col-cache";
@@ -85,6 +86,12 @@ export interface PlacedImageModel {
   xfrmExtCx?: number;
   xfrmExtCy?: number;
   rawSpPr?: unknown;
+  /**
+   * What the picture's markup had that nothing here models — its name, alternative text, locks, `hidden` — by
+   * element (`@excel/core/kept-attributes`). Round-trip-only.
+   * @internal
+   */
+  keptAttributes?: KeptAttributesByTag;
 }
 
 export type ImageModel =
@@ -126,6 +133,11 @@ export interface ImageModelInput {
   rawSpPr?: unknown;
   /** See `vmlShape` on {@link HeaderImageModel}. */
   vmlShape?: unknown;
+  /**
+   * See `keptAttributes` on {@link PlacedImageModel}.
+   * @internal
+   */
+  keptAttributes?: KeptAttributesByTag;
 }
 
 /**
@@ -157,6 +169,11 @@ export interface WorksheetImage {
   rawSpPr?: unknown;
   /** See `vmlShape` on {@link HeaderImageModel}. */
   vmlShape?: unknown;
+  /**
+   * See `keptAttributes` on {@link PlacedImageModel}.
+   * @internal
+   */
+  keptAttributes?: KeptAttributesByTag;
 }
 
 /** Create an image record, optionally hydrating it from a model input. */
@@ -224,7 +241,8 @@ export function imageModel(img: WorksheetImage): ImageModel {
         xfrmOffY: img.xfrmOffY,
         xfrmExtCx: img.xfrmExtCx,
         xfrmExtCy: img.xfrmExtCy,
-        rawSpPr: img.rawSpPr
+        rawSpPr: img.rawSpPr,
+        ...(img.keptAttributes === undefined ? {} : { keptAttributes: img.keptAttributes })
       };
     }
     default:
@@ -233,9 +251,8 @@ export function imageModel(img: WorksheetImage): ImageModel {
 }
 
 /** Hydrate an image record from a model input (mutates in place). */
-export function applyImageModel(
-  img: WorksheetImage,
-  {
+export function applyImageModel(img: WorksheetImage, model: ImageModelInput): void {
+  const {
     type,
     imageId,
     range,
@@ -251,8 +268,7 @@ export function applyImageModel(
     xfrmExtCy,
     rawSpPr,
     vmlShape
-  }: ImageModelInput
-): void {
+  } = model;
   img.type = type;
   img.imageId = imageId;
   img.opacity = opacity;
@@ -266,6 +282,7 @@ export function applyImageModel(
   img.xfrmExtCy = xfrmExtCy;
   img.rawSpPr = rawSpPr;
   img.vmlShape = vmlShape;
+  img.keptAttributes = model.keptAttributes;
 
   if (type === "image") {
     if (typeof range === "string") {

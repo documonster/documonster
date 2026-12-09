@@ -239,9 +239,10 @@ describe("reads do not mutate the workbook", () => {
   });
 
   describe("Cell value readers", () => {
-    // B is a styled column and row 3 a styled row, so a cell created at B3, B10 or
-    // E3 would carry a style and be written out — the case that changed the bytes.
-    const absent = ["B3", "B10", "E3", "Z100"] as const;
+    // B is a styled column and row 3 a styled row, so a cell created at B10 or E3 would carry a style and be
+    // written out — the case that changed the bytes. B3, where they meet, the sheet holds: formatting one over the
+    // other made it, as Excel does.
+    const absent = ["B10", "E3", "Z100"] as const;
 
     it("answer for a missing cell as for an empty one, without creating it", async () => {
       const { wb, ws } = styledSheet();

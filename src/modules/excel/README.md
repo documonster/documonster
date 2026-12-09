@@ -764,6 +764,11 @@ Cell.setNote(worksheet, "C1", {
   height: 120
 });
 
+// Place the box: its top-left corner in points from the cell's top-left corner (negative is left of or above it).
+// Measured from the cell, it moves with the cell when rows or columns are inserted. Absent, the box sits where
+// Excel puts a new note's — a column right of the cell, a row above it.
+Cell.setNote(worksheet, "E5", { texts: [{ text: "Over here" }], left: -120, top: 30 });
+
 // The author goes in the options; read the note back without creating anything
 Cell.setNote(worksheet, "D1", "Reviewed", { author: "Alice" });
 Cell.getNote(worksheet, "D1"); // "Reviewed"
@@ -2760,8 +2765,9 @@ share the mistake.
 
 `.xls` is a format choice too. Reading detects what Excel itself opens under that extension:
 
-- a genuine Excel 97–2003 workbook (BIFF8 in an OLE compound file), including one with a password to open (RC4 and
-  RC4 CryptoAPI; pass `password`);
+- a genuine Excel 97–2003 workbook (BIFF8 in an OLE compound file), including one with a password to open (RC4,
+  RC4 CryptoAPI and XOR obfuscation; pass `password`);
+- an Excel 5.0/95 workbook (BIFF5), which Excel still opens and saves — read, not written;
 - an HTML table export — a whole page or a bare `<table>`, `<thead>` or `<tr>` fragment, in its declared charset;
 - an Excel 2003 XML spreadsheet (SpreadsheetML).
 
@@ -2783,11 +2789,15 @@ row heights, merged cells, hidden and very hidden sheets, hidden rows and column
 titles, data validations (a list fed by a name on a hidden sheet included), conditional formatting (cell-value
 and formula rules, colour scales, data bars and icon sets), autofilters,
 comments, hyperlinks, freeze panes, tab colours, headers and footers, protection and document properties are read and
-written; pictures are read. `{ password }` reads and writes a `.xls` with a password to open (RC4 CryptoAPI, what
-Excel writes; RC4 is read too). A written file declares itself as Excel does, so Excel opens it without asking to
+written — pictures included (PNG, JPEG, EMF, WMF, PICT, TIFF and BMP as they are, a GIF as the PNG of its first frame,
+as Excel saves one, and a linked picture as its link), the pictures of headers and footers on odd, even and first
+pages, a sheet's background picture (as the bitmap Excel stores), and links to other workbooks with the values cached
+of them.
+`{ password }` reads and writes a `.xls` with a password to open (RC4 CryptoAPI, what
+Excel writes; RC4 and XOR obfuscation are read too). A written file declares itself as Excel does, so Excel opens it without asking to
 recalculate and recalculates it silently.
 
-What the `.xls` writer does not carry — pictures, tables, pivot tables, charts, sparklines, and the conditional-format rules
+What the `.xls` writer does not carry — tables, pivot tables, charts, sparklines, and the conditional-format rules
 an `.xls` cannot hold (top-10, above-average, text, dates …) among them — is reported by the writer and, as with XLSB, refused unless the write passes
 `{ unsupported: "ignore" }`; the reader lists what it passed over in `Workbook.readWithDiagnostics` (for the HTML and SpreadsheetML formats, in
 `lost`, with the text encoding the file was read in as `encoding` and the elements passed over as `unknownElements`), and
@@ -2797,6 +2807,17 @@ password known only by its SHA-512 hash — a sheet read from an XLSX Excel save
 with a character outside ASCII, whose verifier depends on the code page of the machine that typed it (a password longer
 than 15 characters is hashed whole, as Excel hashes it). The grid is
 65,536 rows by 256 columns.
+
+An Excel 5.0/95 workbook is read into the same model: values and formulas (3D references, names, add-in functions and
+references into other workbooks included, with the links and their cached values), styles, number formats, column
+widths, row heights, hidden sheets, rows and columns, outlines, defined names, print areas and titles, page setup and
+breaks, headers and footers, freeze panes, notes, pictures (a bitmap as PNG, a Windows metafile as WMF), autofilters and protection. Its text is decoded in the code page the
+file names, as Windows decodes it — the Windows, DOS and Mac pages and Johab included (a code page it does not know is read as
+Windows-1252, and reported). The format has no
+merged cells, hyperlinks, validations or conditional formats, so a file has none to read; what it holds and the model
+cannot — a Macintosh metafile, and its drawing objects — is reported. A password to open (XOR obfuscation,
+the only kind it has) is read with `password`. A workbook read from one is written as `.xls` in BIFF8, the only
+`.xls` this library writes.
 
 HTML cells are typed as Excel types them, in the conventions the file states rather than a guessed locale. Excel's own
 `x:num` / `x:str` / `mso-number-format` hints are honoured first. Otherwise numbers are read with grouping (`3,200.00`),

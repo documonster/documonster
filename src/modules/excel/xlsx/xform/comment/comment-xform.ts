@@ -11,6 +11,9 @@ interface NoteText {
 
 interface CommentNote {
   texts: NoteText[];
+  /** The box's size in points, which the VML shape states. */
+  width?: number;
+  height?: number;
 }
 
 export interface CommentModel {
@@ -22,6 +25,8 @@ export interface CommentModel {
   author?: string;
   /** Decoded cell address, attached during streaming comment writes. */
   refAddress?: { row: number; col: number };
+  /** The note box's VML `x:Anchor`, which the writer computes from its size and the sheet's cells. */
+  vmlAnchor?: readonly number[];
 }
 
 class CommentXform extends BaseXform<CommentModel> {

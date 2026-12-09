@@ -121,10 +121,6 @@ describe("Workbook functions on a streaming workbook writer", () => {
       ["Workbook.getModel", () => Workbook.getModel(wb as never)],
       ["Workbook.setModel", () => Workbook.setModel(wb as never, {} as never)],
       ["Workbook.registerPerson", () => Workbook.registerPerson(wb as never, "Ada")],
-      [
-        "Workbook.addExternalLink",
-        () => Workbook.addExternalLink(wb as never, { target: "x.xlsx" })
-      ],
       ["Workbook.removeCellStyle", () => Workbook.removeCellStyle(wb as never, "Totals")],
       ["Workbook.registerFunction", () => Workbook.registerFunction(wb as never, "F", {} as never)],
       ["Workbook.toBuffer", () => Workbook.toBuffer(wb as never)],

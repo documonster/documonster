@@ -21,9 +21,11 @@
  * - **The short date 14, and 22, the short date with the time**, are the locale's short date
  *   ({@link LocaleForms.shortDate}), which is what Excel shows them in. Excel takes it from the system, so two
  *   machines in one locale can disagree — Excel for Windows in the US shows 14 as `9/21/2026`, from Windows' own
- *   short date — and the form here is one machine's. US English is Excel for Mac's (16.115, macOS region `en_US`),
- *   which shows 14 as `m/d/yy` and 22 as `m/d/yy h:mm`; the others are LibreOffice's, which gives each locale the
- *   short date of its own locale data.
+ *   short date — and the form here is one machine's: Excel for Mac's (16.115), with the macOS region and the
+ *   interface language set to each locale in turn (`excel-shows-regions.json`, which
+ *   `style-inheritance.node.test.ts` holds these forms to). LibreOffice's, which these were until then, differ in
+ *   five locales: `yyyy-m-d` for China where Excel shows `yyyy/m/d`, `yyyy-mm-dd` for Korea where it shows
+ *   `yyyy.m.d`, and the same for Japan, Thailand and Australia in their zeros and years.
  *
  * Measured with 45000.75 and -1234.5 in a cell of each id, for the nine locales below: every text then matches Excel
  * for Mac or LibreOffice, except an accounting format's `*` fill, which only a renderer that knows the cell's width
@@ -62,7 +64,7 @@ export const DEFAULT_DISPLAY_LOCALE: ExcelDisplayLocale = "en-US";
 type CurrencyStyle = "western" | "japanese";
 
 interface LocaleForms {
-  /** The short date, 14 — and with the time, 22 ({@link LocaleForms.shortDateTime}). */
+  /** The short date, 14 — and with the time, 22 ({@link LocaleForms.shortDateTime}): Excel for Mac's in the locale. */
   readonly shortDate: string;
   /** The short date with the time, 22. */
   readonly shortDateTime: string;
@@ -99,14 +101,14 @@ const LOCALE_FORMS: Readonly<Record<ExcelDisplayLocale, LocaleForms>> = {
     currencyStyle: "western"
   },
   "en-AU": {
-    shortDate: "d/mm/yyyy",
-    shortDateTime: "d/mm/yyyy h:mm",
+    shortDate: "d/m/yyyy",
+    shortDateTime: "d/m/yyyy h:mm",
     symbol: "$",
     currencyStyle: "western"
   },
   "zh-CN": {
-    shortDate: "yyyy-m-d",
-    shortDateTime: "yyyy-m-d h:mm",
+    shortDate: "yyyy/m/d",
+    shortDateTime: "yyyy/m/d hh:mm",
     symbol: "¥",
     currencyStyle: "western",
     dollar: "\\$",
@@ -118,7 +120,7 @@ const LOCALE_FORMS: Readonly<Record<ExcelDisplayLocale, LocaleForms>> = {
   },
   "zh-TW": {
     shortDate: "yyyy/m/d",
-    shortDateTime: "yyyy/m/d hh:mm",
+    shortDateTime: "yyyy/m/d h:mm",
     symbol: "$",
     currencyStyle: "western",
     dollar: '"US$"',
@@ -145,16 +147,16 @@ const LOCALE_FORMS: Readonly<Record<ExcelDisplayLocale, LocaleForms>> = {
     }
   },
   "ja-JP": {
-    shortDate: "yyyy/mm/dd",
-    shortDateTime: "yyyy/mm/dd h:mm",
+    shortDate: "yyyy/m/d",
+    shortDateTime: "yyyy/m/d h:mm",
     symbol: "¥",
     currencyStyle: "japanese",
     dollar: "\\$",
     standard: "ja-jp"
   },
   "ko-KR": {
-    shortDate: "yyyy-mm-dd",
-    shortDateTime: "yyyy-mm-dd h:mm",
+    shortDate: "yyyy.m.d",
+    shortDateTime: "yyyy.m.d h:mm",
     symbol: "₩",
     currencyStyle: "western",
     dollar: "\\$",
@@ -162,8 +164,8 @@ const LOCALE_FORMS: Readonly<Record<ExcelDisplayLocale, LocaleForms>> = {
     corrections: each([34, 52, 55], "yyyy/mm/dd")
   },
   "th-TH": {
-    shortDate: "d/m/yyyy",
-    shortDateTime: "d/m/yyyy h:mm",
+    shortDate: "d/m/yy",
+    shortDateTime: "d/m/yy hh:mm",
     symbol: "฿",
     currencyStyle: "western",
     standard: "th-th"

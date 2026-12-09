@@ -13,38 +13,39 @@ import { describe, it, expect, beforeEach } from "vitest";
 
 describe("Anchor", () => {
   describe("colWidth", () => {
-    it("should colWidth equals 640000 when worksheet is undefined", () => {
-      const anchor = anchorCreate();
-      expect(anchorColWidth(anchor)).toBe(640000);
+    // A column's width in EMU as Excel lays it out: characters → pixels at a maximum digit width of 7, 9525 EMU each.
+    it("is Excel's default column, 64 pixels, without a worksheet", () => {
+      expect(anchorColWidth(anchorCreate())).toBe(64 * 9525);
     });
-    it("should colWidth equals 640000 when column has not set custom width", () => {
-      const anchor = anchorCreate(testUtils.createSheetMock());
-      expect(anchorColWidth(anchor)).toBe(640000);
+    it("is the default column where the column sets no width", () => {
+      expect(anchorColWidth(anchorCreate(testUtils.createSheetMock()))).toBe(64 * 9525);
     });
-    it("should colWidth equals column width", () => {
+    it("is the sheet's default column width where the sheet sets one", () => {
+      const worksheet = testUtils.createSheetMock();
+      worksheet.properties.defaultColWidth = 20;
+      expect(anchorColWidth(anchorCreate(worksheet))).toBe(140 * 9525);
+    });
+    it("is the column's own width, and nothing when it is hidden", () => {
       const worksheet = testUtils.createSheetMock();
       const anchor = anchorCreate(worksheet);
       getColumn(worksheet, anchor.nativeCol + 1).width! = 10;
-      expect(anchorColWidth(anchor)).toBe(
-        getColumn(worksheet, anchor.nativeCol + 1).width! * 10000
-      );
+      expect(anchorColWidth(anchor)).toBe(70 * 9525);
+      getColumn(worksheet, anchor.nativeCol + 1).hidden = true;
+      expect(anchorColWidth(anchor)).toBe(0);
     });
   });
   describe("rowHeight", () => {
-    it("should rowHeight equals 180000 when worksheet is undefined", () => {
-      const anchor = anchorCreate();
-      expect(anchorRowHeight(anchor)).toBe(180000);
+    // A row's height in EMU: points, 12700 EMU each.
+    it("is Excel's default row, 15 points, without a worksheet", () => {
+      expect(anchorRowHeight(anchorCreate())).toBe(15 * 12700);
     });
-    it("should rowHeight equals 180000 when row has not set height", () => {
-      const anchor = anchorCreate(testUtils.createSheetMock());
-      expect(anchorRowHeight(anchor)).toBe(180000);
+    it("is the default row where the row sets no height", () => {
+      expect(anchorRowHeight(anchorCreate(testUtils.createSheetMock()))).toBe(15 * 12700);
     });
-    it("should rowHeight equals row height", () => {
+    it("is the row's own height", () => {
       const worksheet = testUtils.createSheetMock();
       getRow(worksheet, 1).height! = 10;
-
-      const anchor = anchorCreate(worksheet);
-      expect(anchorRowHeight(anchor)).toBe(getRow(worksheet, 1).height! * 10000);
+      expect(anchorRowHeight(anchorCreate(worksheet))).toBe(10 * 12700);
     });
   });
   describe("resize worksheet`s cells", () => {

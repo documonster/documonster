@@ -1,4 +1,5 @@
 import { Enums } from "@excel/core/enums";
+import { keepAttributes, keptAttributesOf, withKeptAttributes } from "@excel/core/kept-attributes";
 import { rangeCreate, rangeExpandToAddress, rangeRange } from "@excel/core/range";
 import { ExcelInvalidValueTypeError, ExcelError } from "@excel/errors";
 import type { RichText, Style } from "@excel/types";
@@ -10,10 +11,22 @@ import { showsDate } from "@excel/utils/num-fmt-id";
 import { slideFormula } from "@excel/utils/shared-formula";
 import { isStoredOrdinaryFormula, markStoredOrdinaryFormula } from "@excel/utils/stored-formulas";
 import { BaseXform } from "@excel/xlsx/xform/base-xform";
+import { KEPT_ATTRIBUTE_DEFAULTS } from "@excel/xlsx/xform/kept-attribute-defaults";
 import { RichTextXform } from "@excel/xlsx/xform/strings/rich-text-xform";
 import { SharedStringXform } from "@excel/xlsx/xform/strings/shared-string-xform";
-import { parseXsdBoolean, parseXsdFloat, parseXsdInt } from "@excel/xlsx/xform/xsd-values";
-import { dateToExcel, excelToDateIfInRange, decodeOoxmlEscape, parseOoxmlDate } from "@utils/utils";
+import {
+  parseXsdBoolean,
+  parseXsdFloat,
+  parseXsdInt,
+  parseXsdUnsignedInt
+} from "@excel/xlsx/xform/xsd-values";
+import {
+  dateToExcel,
+  excelToDateIfInRange,
+  decodeOoxmlEscape,
+  encodeOoxmlEscape,
+  parseOoxmlDate
+} from "@utils/utils";
 import type { XmlAttributes } from "@xml/types";
 
 function getValueType(v) {
@@ -72,6 +85,12 @@ function parseSharedStringIndex(address: string, text: string): number {
  * A `t="b"` cell's `<v>`, or a formula's cached boolean: `1` or `0` — or `true` / `false`, the other spelling of an
  * `xsd:boolean`. It was read as "not zero", so `false` read as `true`, and so did any text at all.
  */
+/** A shared formula's index as the number it is, so every spelling of one index names one fill; text it is not kept. */
+function sharedIndexOf(si: string | undefined): string | undefined {
+  const index = parseXsdUnsignedInt(si);
+  return index === undefined ? si : String(index);
+}
+
 function parseBooleanValue(address: string, text: string): boolean {
   const value = parseXsdBoolean(text);
   if (value === undefined) {
@@ -228,6 +247,15 @@ export function writesDynamicArray(model: { readonly isDynamicArray?: boolean })
 export function overlappedArrayRange(model: object): ArrayRange | undefined {
   return overlappedArrays.get(model);
 }
+
+/**
+ * What a `<c>`'s model holds — and `vm`, which names value metadata this writer does not write, so it is not kept to
+ * name a record that is not there. The rest — `ph` — is kept as read.
+ */
+const CELL_MODELLED = new Set(["r", "s", "t", "cm", "vm"]);
+
+/** What an `<f>`'s model holds; the rest — a data table's `r1`, `r2`, `dt2D`, …, and `ca`, `aca`, `bx` — is kept. */
+const FORMULA_MODELLED = new Set(["t", "ref", "si"]);
 
 class CellXform extends BaseXform {
   declare private richTextXform: RichTextXform;
@@ -437,7 +465,9 @@ class CellXform extends BaseXform {
       return;
     }
     const own = model.formula ?? arrayEvaluatedFollowers.get(model);
-    const formula = own === undefined ? undefined : toFileFormula(own, { table });
+    // `<f>` is `ST_Formula`, an `ST_Xstring`: a character XML cannot hold is written as its `_xHHHH_` escape.
+    const formula =
+      own === undefined ? undefined : encodeOoxmlEscape(toFileFormula(own, { table }));
     // A dynamic array set with no range of its own (`{ formula, isDynamicArray: true }`) is one over its own cell, as
     // the XLSB writer writes it: `cm` alone on an ordinary `<f>` is metadata naming an array formula that is not one.
     const asArray =
@@ -447,6 +477,7 @@ class CellXform extends BaseXform {
         model.shareType === undefined &&
         model.sharedFormula === undefined);
     let attrs: XmlAttributes | null = null;
+    const keptOnFormula = keptAttributesOf(model, "f");
     switch (asArray ? "array" : model.shareType) {
       case "shared":
         attrs = {
@@ -463,6 +494,11 @@ class CellXform extends BaseXform {
         };
         break;
 
+      // A what-if data table: the cells it fills, and the input cells (`r1`, `r2`) and flags kept with it.
+      case "dataTable":
+        attrs = { t: "dataTable", ref: model.ref };
+        break;
+
       default:
         if (model.si !== undefined) {
           attrs = {
@@ -473,6 +509,9 @@ class CellXform extends BaseXform {
         break;
     }
 
+    if (keptOnFormula !== undefined) {
+      attrs = { ...attrs, ...keptOnFormula };
+    }
     switch (getValueType(model.result)) {
       case Enums.ValueType.Null: // ?
         xmlStream.leafNode("f", attrs, formula);
@@ -482,7 +521,7 @@ class CellXform extends BaseXform {
         // oddly, formula results don't ever use shared strings
         xmlStream.addAttribute("t", "str");
         xmlStream.leafNode("f", attrs, formula);
-        xmlStream.leafNode("v", null, model.result);
+        xmlStream.leafNode("v", null, encodeOoxmlEscape(model.result));
         break;
 
       case Enums.ValueType.Number:
@@ -523,7 +562,7 @@ class CellXform extends BaseXform {
     switch (getValueType(result)) {
       case Enums.ValueType.String:
         xmlStream.addAttribute("t", "str");
-        xmlStream.leafNode("v", null, result);
+        xmlStream.leafNode("v", null, encodeOoxmlEscape(result));
         break;
       case Enums.ValueType.Number:
         xmlStream.leafNode("v", null, result);
@@ -562,6 +601,12 @@ class CellXform extends BaseXform {
     // Dynamic array formulas require the cm attribute linking to xl/metadata.xml
     if (model.cm) {
       xmlStream.addAttribute("cm", model.cm);
+    }
+    const keptOnCell = keptAttributesOf(model, "c");
+    if (keptOnCell !== undefined) {
+      for (const [name, value] of Object.entries(keptOnCell)) {
+        xmlStream.addAttribute(name, value);
+      }
     }
 
     switch (model.type) {
@@ -610,7 +655,7 @@ class CellXform extends BaseXform {
           xmlStream.closeNode("is");
         } else {
           xmlStream.addAttribute("t", "str");
-          xmlStream.leafNode("v", null, model.value);
+          xmlStream.leafNode("v", null, encodeOoxmlEscape(model.value));
         }
         break;
 
@@ -690,6 +735,11 @@ class CellXform extends BaseXform {
         if (node.attributes.cm) {
           this.model.cm = parseInt(node.attributes.cm, 10);
         }
+        withKeptAttributes(
+          this.model,
+          "c",
+          keepAttributes(node.attributes, CELL_MODELLED, KEPT_ATTRIBUTE_DEFAULTS.c)
+        );
         return true;
 
       case "f":
@@ -701,9 +751,16 @@ class CellXform extends BaseXform {
         }
         this.hasFormulaElement = true;
         this.currentNode = "f";
-        this.model.si = node.attributes.si;
-        this.model.shareType = node.attributes.t;
+        // `xsd:unsignedInt`: a fill's members name their master by the number, which `+0` and `00` spell as `0` does.
+        this.model.si = sharedIndexOf(node.attributes.si);
+        // `normal` is the default: a formula that spells it out is an ordinary formula, as one that leaves it out is.
+        this.model.shareType = node.attributes.t === "normal" ? undefined : node.attributes.t;
         this.model.ref = node.attributes.ref;
+        withKeptAttributes(
+          this.model,
+          "f",
+          keepAttributes(node.attributes, FORMULA_MODELLED, KEPT_ATTRIBUTE_DEFAULTS.f)
+        );
         return true;
 
       case "v":
@@ -769,8 +826,13 @@ class CellXform extends BaseXform {
 
     const { model } = this;
     if (typeof model.formula === "string") {
-      // `_xlfn.ANCHORARRAY(A1)` is how the file spells the spill-range operator `A1#`.
-      model.formula = fromFileFormula(model.formula);
+      // `_xlfn.ANCHORARRAY(A1)` is how the file spells the spill-range operator `A1#`; the text is an `ST_Xstring`, so
+      // its `_xHHHH_` escapes are decoded first.
+      model.formula = fromFileFormula(decodeOoxmlEscape(model.formula));
+    }
+    // A `t="str"` cell's `<v>` — a string value or a formula's string result — is an `ST_Xstring` too.
+    if (this.t === "str" && typeof model.value === "string" && model.value.includes("_x")) {
+      model.value = decodeOoxmlEscape(model.value);
     }
     if (this.parser) {
       // An `<is>` still open: the cell is being ended early, by a `<c>` nested in it (see `RowXform`). What it already
@@ -819,8 +881,8 @@ class CellXform extends BaseXform {
           model.value = parseSharedStringIndex(model.address, model.value);
           break;
         case "str":
+          // Its `_xHHHH_` escapes were decoded when the cell closed.
           model.type = Enums.ValueType.String;
-          // Value already decoded by SAX parser — no xmlDecode needed
           break;
         case "inlineStr":
           // An inline string written in `<v>` rather than `<is>`: its `_xHHHH_` escapes are decoded here.
@@ -855,28 +917,25 @@ class CellXform extends BaseXform {
           model.value = parseNumberValue(model.address, model.value);
           break;
       }
-    } else if (model.styleId !== undefined) {
-      // `s="0"` is a style like any other: the default one, which a blank cell carries to stand apart from a
-      // styled row or column.
-      model.type = Enums.ValueType.Null;
     } else {
-      model.type = Enums.ValueType.Merge;
+      // A blank cell, in its format — the default one when it names none, since `s` defaults to 0: that is what sets
+      // it apart from a styled row or column. A merged cell's covered part is one too; the merge itself, read from
+      // `<mergeCells>`, is what makes it part of its master.
+      model.type = Enums.ValueType.Null;
     }
     return false;
   }
 
   reconcile(model, options) {
-    const style =
-      model.styleId !== undefined && options.styles && options.styles.getStyleModel(model.styleId);
+    // A cell with no `s` has the workbook's default format, `cellXfs[0]` (ECMA-376 §18.3.1.4), and so does one whose
+    // `s` names it. It is not copied onto the cell: a style with nothing of its own *is* the default format, as it is
+    // for a cell made since, and the writer writes the default back. It still decides what the value is — a serial
+    // number under a default date format is a date.
+    const style = model.styleId ? options.styles?.getStyleModel(model.styleId) : undefined;
     if (style) {
       model.style = style;
     }
-    // A cell with no `s` has the workbook's default format, `cellXfs[0]` (ECMA-376 §18.3.1.4). It is not copied onto
-    // the cell: a style with nothing of its own *is* the default format, as it is for a cell made since, and the writer
-    // writes the default back. It still decides what the value is — a serial number under a default date format is a
-    // date.
-    const format =
-      style || (model.styleId === undefined ? options.styles?.getDefaultStyleModel?.() : undefined);
+    const format = style || (model.styleId ? undefined : options.styles?.getDefaultStyleModel?.());
     if (model.styleId !== undefined) {
       model.styleId = undefined;
     }

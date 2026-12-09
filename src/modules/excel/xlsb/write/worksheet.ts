@@ -283,6 +283,8 @@ export interface WriteWorksheetPartOptions {
   /** Resolves a rule's style to its `dxfId`. Built across the whole workbook before any sheet is written. */
   readonly dxfIndex?: {
     readonly indexOf: (style: unknown) => number;
+    /** Whether a style left without a `dxfId` had something to apply (see `DxfTable.isLost`). */
+    readonly isLost: (style: unknown) => boolean;
     /** Where a `dxfId` stated by preserved XML (a `<colorFilter>`) lands in the written table. */
     readonly fromSource?: (sourceId: number) => number | undefined;
   };

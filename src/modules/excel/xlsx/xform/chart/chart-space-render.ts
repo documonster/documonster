@@ -103,6 +103,7 @@ import {
   C15_DATA_LABELS_RANGE_EXT_URI,
   C15_CHART_NAMESPACE
 } from "@excel/xlsx/xform/chart/chart-space-constants";
+import { formatXstringAttribute, formatXstringText } from "@excel/xlsx/xform/xsd-values";
 import { xmlValue } from "@xml/encode";
 import type { XmlSink } from "@xml/types";
 import { StdDocAttributes } from "@xml/writer";
@@ -1287,7 +1288,7 @@ export function renderSeriesTx(
     renderStrRef(xml, tx.strRef);
   } else if (tx.value !== undefined) {
     xml.openNode("c:v");
-    xml.writeText(tx.value);
+    xml.writeText(formatXstringText(tx.value));
     xml.closeNode();
   }
   xml.closeNode();
@@ -1344,7 +1345,7 @@ export function renderStrRef(xml: XmlSink, ref: StringReference): void {
 export function renderNumCache(xml: XmlSink, cache: NumberCache): void {
   xml.openNode("c:numCache");
   if (cache.formatCode) {
-    xml.leafNode("c:formatCode", undefined, cache.formatCode);
+    xml.leafNode("c:formatCode", undefined, formatXstringText(cache.formatCode));
   }
   // ptCount: prefer the explicit value from the model (preserves the
   // "declared N points but M ≤ N have values" OOXML convention for
@@ -1362,7 +1363,7 @@ export function renderNumCache(xml: XmlSink, cache: NumberCache): void {
     if (pt.value != null) {
       const attrs: Record<string, string> = { idx: xmlValue(pt.index, "idx") };
       if (pt.formatCode) {
-        attrs.formatCode = pt.formatCode;
+        attrs.formatCode = formatXstringAttribute(pt.formatCode);
       }
       xml.openNode("c:pt", attrs);
       xml.openNode("c:v");
@@ -1381,7 +1382,7 @@ export function renderStrCache(xml: XmlSink, cache: StringCache): void {
   for (const pt of cache.points) {
     xml.openNode("c:pt", { idx: xmlValue(pt.index, "idx") });
     xml.openNode("c:v");
-    xml.writeText(pt.value);
+    xml.writeText(formatXstringText(pt.value));
     xml.closeNode();
     xml.closeNode();
   }
@@ -1391,7 +1392,7 @@ export function renderStrCache(xml: XmlSink, cache: StringCache): void {
 export function renderNumLit(xml: XmlSink, lit: NumberLiteral): void {
   xml.openNode("c:numLit");
   if (lit.formatCode) {
-    xml.leafNode("c:formatCode", undefined, lit.formatCode);
+    xml.leafNode("c:formatCode", undefined, formatXstringText(lit.formatCode));
   }
   // `CT_NumData` requires `ptCount` per ECMA-376 §21.2.2.163 (same
   // convention as `CT_NumRef/numCache`). Fall back to `points.length`
@@ -1426,7 +1427,7 @@ export function renderStrLit(xml: XmlSink, lit: StringLiteral): void {
   for (const pt of lit.points) {
     xml.openNode("c:pt", { idx: xmlValue(pt.index, "idx") });
     xml.openNode("c:v");
-    xml.writeText(pt.value);
+    xml.writeText(formatXstringText(pt.value));
     xml.closeNode();
     xml.closeNode();
   }
@@ -1448,7 +1449,7 @@ export function renderMultiLvlStrRef(xml: XmlSink, ref: MultiLevelStringReferenc
       for (const pt of level.points) {
         xml.openNode("c:pt", { idx: xmlValue(pt.index, "idx") });
         xml.openNode("c:v");
-        xml.writeText(pt.value);
+        xml.writeText(formatXstringText(pt.value));
         xml.closeNode();
         xml.closeNode();
       }
@@ -1542,7 +1543,7 @@ export function renderDataLabelEntry(
   }
   if (e.numFmt) {
     xml.leafNode("c:numFmt", {
-      formatCode: e.numFmt.formatCode,
+      formatCode: formatXstringAttribute(e.numFmt.formatCode),
       ...(e.numFmt.sourceLinked !== undefined
         ? { sourceLinked: e.numFmt.sourceLinked ? "1" : "0" }
         : {})
@@ -1614,7 +1615,7 @@ export function renderDataLabels(
   }
   if (dl.numFmt) {
     xml.leafNode("c:numFmt", {
-      formatCode: dl.numFmt.formatCode,
+      formatCode: formatXstringAttribute(dl.numFmt.formatCode),
       ...(dl.numFmt.sourceLinked !== undefined
         ? { sourceLinked: dl.numFmt.sourceLinked ? "1" : "0" }
         : {})
@@ -1783,7 +1784,7 @@ export function renderTrendline(xml: XmlSink, t: Trendline): void {
     }
     if (t.trendlineLbl.numFmt) {
       xml.leafNode("c:numFmt", {
-        formatCode: t.trendlineLbl.numFmt.formatCode,
+        formatCode: formatXstringAttribute(t.trendlineLbl.numFmt.formatCode),
         ...(t.trendlineLbl.numFmt.sourceLinked !== undefined
           ? { sourceLinked: t.trendlineLbl.numFmt.sourceLinked ? "1" : "0" }
           : {})
@@ -1941,7 +1942,7 @@ export function renderAxis(xml: XmlSink, ax: ChartAxis): void {
   }
   if (ax.numFmt) {
     xml.leafNode("c:numFmt", {
-      formatCode: ax.numFmt.formatCode,
+      formatCode: formatXstringAttribute(ax.numFmt.formatCode),
       ...(ax.numFmt.sourceLinked !== undefined
         ? { sourceLinked: ax.numFmt.sourceLinked ? "1" : "0" }
         : {})

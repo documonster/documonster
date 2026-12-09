@@ -1,3 +1,4 @@
+import { zlibSync } from "@archive/compression/compress";
 import { BiffCursor } from "@excel/xls/biff/reader";
 import type { XlsFormulaContext } from "@excel/xls/formula/ptg-decode";
 import { XlsConditionalFormatReader } from "@excel/xls/read/conditional-formatting";
@@ -103,6 +104,7 @@ function art(verInst: number, type: number, body: number[]): number[] {
   ];
 }
 const u16 = (value: number): number[] => [value & 0xff, value >> 8];
+const u32 = (value: number): number[] => [...u16(value & 0xffff), ...u16(value >>> 16)];
 
 describe("pictures", () => {
   const png = [0x89, 0x50, 0x4e, 0x47, 1, 2, 3];
@@ -131,7 +133,66 @@ describe("pictures", () => {
     ]);
     const drawing = Uint8Array.from(art(0x000f, 0xf002, art(0x000f, 0xf003, shape)));
     expect(readDrawingPictures(drawing)).toEqual([
-      { blip: 1, tl: { col: 3.5, row: 1 }, br: { col: 5, row: 4.5 }, editAs: "oneCell" }
+      {
+        blip: 1,
+        anchor: { col1: 3, dx1: 512, row1: 1, dy1: 0, col2: 5, dx2: 0, row2: 4, dy2: 128 },
+        editAs: "oneCell"
+      }
+    ]);
+  });
+
+  it("reads a metafile BLIP, DEFLATE-compressed or not", () => {
+    const emf = [0x01, 0x00, 0x00, 0x00, 0x58, 0x00, 0x00, 0x00, 7, 7, 7, 7];
+    // UID, then `OfficeArtMetafileHeader`: the size, the bounds and the point size, the saved size, the compression.
+    const header = (saved: number, compression: number): number[] => [
+      ...new Array(16).fill(0),
+      ...u32(emf.length),
+      ...new Array(24).fill(0),
+      ...u32(saved),
+      compression,
+      0xfe
+    ];
+    const deflated = Array.from(zlibSync(Uint8Array.from(emf)));
+    const store = (blip: number[]): Uint8Array =>
+      Uint8Array.from(
+        art(
+          0x000f,
+          0xf000,
+          art(0x001f, 0xf001, art(0x0022, 0xf007, [2, 2, ...new Array(34).fill(0), ...blip]))
+        )
+      );
+    expect(
+      readBlipStore(store(art(0x3d40, 0xf01a, [...header(deflated.length, 0), ...deflated])))
+    ).toEqual([{ extension: "emf", data: Uint8Array.from(emf) }]);
+    expect(
+      readBlipStore(store(art(0x2160, 0xf01b, [...header(emf.length, 0xfe), ...emf])))
+    ).toEqual([{ extension: "wmf", data: Uint8Array.from(emf) }]);
+  });
+
+  it("reads a linked picture, which names its file instead of a BLIP", () => {
+    const url = "http://example.com/a.jpg";
+    const name = [...url].flatMap(character => u16(character.charCodeAt(0))).concat([0, 0]);
+    // `pibName` (complex, 0x4105 | 0x8000) and `pibFlags` 13: a file, not saved, linked.
+    const opt = art(0x0023, 0xf00b, [
+      ...u16(0xc105),
+      ...u32(name.length),
+      ...u16(0x0106),
+      ...u32(13),
+      ...name
+    ]);
+    const anchor = art(0x0000, 0xf010, [...u16(0), ...[2, 0, 0, 0, 4, 0, 9, 0].flatMap(u16)]);
+    const shape = art(0x000f, 0xf004, [
+      ...art(0x4b2, 0xf00a, new Array(8).fill(0)),
+      ...opt,
+      ...anchor
+    ]);
+    const drawing = Uint8Array.from(art(0x000f, 0xf002, art(0x000f, 0xf003, shape)));
+    expect(readDrawingPictures(drawing)).toEqual([
+      {
+        blip: 0,
+        link: url,
+        anchor: { col1: 2, dx1: 0, row1: 0, dy1: 0, col2: 4, dx2: 0, row2: 9, dy2: 0 }
+      }
     ]);
   });
 });

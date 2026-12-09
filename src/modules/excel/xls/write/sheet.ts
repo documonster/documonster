@@ -1,6 +1,9 @@
+import type { KeptAttributes } from "@excel/core/kept-attributes";
 import type { WorksheetModel } from "@excel/core/worksheet";
 import type { DataValidationRule } from "@excel/types";
 import { encodeCell } from "@excel/utils/address";
+import { parseLegacyPasswordHash } from "@excel/utils/legacy-password";
+import { slideFormula } from "@excel/utils/shared-formula";
 /**
  * One worksheet substream ([MS-XLS] 2.1.7.20.5, `WORKSHEETCONTENT`).
  *
@@ -13,8 +16,7 @@ import { encodeCell } from "@excel/utils/address";
  * Cells are written in blocks of 32 rows — the `Row` records, then the cells of those rows, then a `DbCell` that
  * points back at them — which is the layout `Index` and `DbCell` describe and Excel relies on to seek.
  */
-import { parseLegacyPasswordHash } from "@excel/utils/legacy-password";
-import { slideFormula } from "@excel/utils/shared-formula";
+import { codeNameRecord, sheetCalcRecords } from "@excel/xls/biff/book-settings";
 import { BiffId, BofType, MAX_RECORD_DATA } from "@excel/xls/biff/record-ids";
 import {
   bofPayload,
@@ -32,11 +34,18 @@ import {
   type Biff8FormulaContext
 } from "@excel/xls/formula/ptg-encode";
 import { prepareAutoFilter } from "@excel/xls/write/autofilter";
+import { appendBackground } from "@excel/xls/write/background";
 import { prepareConditionalFormats } from "@excel/xls/write/conditional";
 import { writeSheetDrawing, type DrawingGroup } from "@excel/xls/write/drawing";
+import {
+  appendHeaderFooterPicture,
+  headerFooterDrawing,
+  prepareHeaderPictureShapes
+} from "@excel/xls/write/header-pictures";
 import { encodeHyperlinks } from "@excel/xls/write/hyperlinks";
 import { prepareNotes } from "@excel/xls/write/notes";
 import type { Palette } from "@excel/xls/write/palette";
+import { preparePictureShapes, type XlsPictures } from "@excel/xls/write/pictures";
 import type { WrittenStyles } from "@excel/xls/write/styles";
 import {
   boundingTopLeft,
@@ -90,6 +99,13 @@ export interface WorksheetInput {
   /** Tab position. */
   readonly index: number;
   readonly date1904: boolean;
+  /** The workbook's calculation settings, which every sheet's calculation records state. */
+  readonly calc?: {
+    readonly kept?: KeptAttributes;
+    readonly iterate?: boolean;
+    readonly iterateCount?: number;
+    readonly iterateDelta?: number;
+  };
   readonly strings: SharedStringTable;
   readonly formats: CellFormatTable;
   readonly formula: Biff8FormulaContext;
@@ -102,6 +118,13 @@ export interface WorksheetInput {
   readonly palette: Palette;
   /** The workbook's drawing-id allocator, for the sheet's notes and other shapes. */
   readonly drawings: DrawingGroup;
+  /** The workbook's images, in the drawing group's BLIP store, for the sheet's pictures. */
+  readonly pictures: XlsPictures;
+  /** The headers' and footers' drawing group, and their images in its BLIP store. */
+  readonly headerDrawings: DrawingGroup;
+  readonly headerPictures: XlsPictures;
+  /** The sheet's background as a `BkHim` payload, or why it cannot be written; absent when it has none. */
+  readonly background?: { readonly payload: Uint8Array } | { readonly reason: string };
 }
 
 /** A sheet visited and ready to be laid out. */
@@ -462,8 +485,17 @@ export function prepareWorksheet(input: WorksheetInput): PreparedWorksheet {
   const hyperlinks = encodeHyperlinks(worksheet, lose);
   const notes = prepareNotes(worksheet, formats, lose);
   const autoFilter = prepareAutoFilter(worksheet, loseSheet);
-  const shapeCount = notes.count + (autoFilter?.shapes.length ?? 0);
+  const pictures = preparePictureShapes(worksheet, input.pictures, loseSheet);
+  const shapeCount = notes.count + (autoFilter?.shapes.length ?? 0) + pictures.length;
   const drawingIds = shapeCount === 0 ? undefined : input.drawings.allocate(shapeCount);
+  if (input.background !== undefined && "reason" in input.background) {
+    loseSheet(input.background.reason);
+  }
+  const headerShapes = prepareHeaderPictureShapes(worksheet, input.headerPictures, loseSheet);
+  const headerDrawing =
+    headerShapes.length === 0
+      ? undefined
+      : headerFooterDrawing(headerShapes, input.headerDrawings.allocate(headerShapes.length));
 
   // ---------------------------------------------------------------------------------------------------------------
   // Data validations.
@@ -620,6 +652,11 @@ export function prepareWorksheet(input: WorksheetInput): PreparedWorksheet {
     | {
         showGridLines?: boolean;
         showRowColHeaders?: boolean;
+        showFormulas?: boolean;
+        showZeros?: boolean;
+        showOutlineSymbols?: boolean;
+        showWhiteSpace?: boolean;
+        windowProtection?: boolean;
         rightToLeft?: boolean;
         zoomScale?: number;
         activeCell?: string;
@@ -633,6 +670,13 @@ export function prepareWorksheet(input: WorksheetInput): PreparedWorksheet {
   }
   if (view?.style === "pageLayout") {
     loseSheet("page layout view");
+  }
+  // BIFF8's `Window2` has no flag for either; Excel 2007 keeps them in records this writer does not emit.
+  if (view?.showWhiteSpace === false) {
+    loseSheet("view: page-layout white space hidden");
+  }
+  if (view?.windowProtection === true) {
+    loseSheet("view: window protection");
   }
   const tabColor = worksheet.properties?.tabColor;
   const setup = worksheet.pageSetup;
@@ -698,12 +742,9 @@ export function prepareWorksheet(input: WorksheetInput): PreparedWorksheet {
     }
     const indexAt = stream.append(BiffId.Index, index.toUint8Array());
 
-    stream.append(BiffId.CalcCount, u16(100));
-    stream.append(BiffId.CalcMode, u16(1));
-    stream.append(BiffId.RefMode, u16(1));
-    stream.append(BiffId.Iteration, u16(0));
-    stream.append(BiffId.Delta, new BinaryWriter().writeFloat64(0.001).toUint8Array());
-    stream.append(BiffId.CalcSaveRecalc, u16(1));
+    for (const [id, payload] of sheetCalcRecords(input.calc?.kept, input.calc)) {
+      stream.append(id, payload);
+    }
     stream.append(BiffId.PrintRowCol, u16(setup?.showRowColHeaders ? 1 : 0));
     stream.append(BiffId.PrintGrid, u16(setup?.showGridLines ? 1 : 0));
     stream.append(BiffId.GridSet, u16(1));
@@ -763,6 +804,10 @@ export function prepareWorksheet(input: WorksheetInput): PreparedWorksheet {
       }
     }
     stream.append(BiffId.Setup, setupPayload());
+    // The background (`BACKGROUND`), after the page setup and before the protection, as the grammar has it.
+    if (input.background !== undefined && "payload" in input.background) {
+      appendBackground(stream, input.background.payload);
+    }
 
     const protection = worksheet.sheetProtection;
     if (protection?.sheet === true) {
@@ -775,7 +820,12 @@ export function prepareWorksheet(input: WorksheetInput): PreparedWorksheet {
       );
     }
 
-    const defColWidthAt = stream.append(BiffId.DefColWidth, u16(8));
+    // `DefColWidth` is XLSX's `baseColWidth`: the unpadded width a default column derives from.
+    const baseWidth = (worksheet.properties as { baseColWidth?: number } | undefined)?.baseColWidth;
+    const defColWidthAt = stream.append(
+      BiffId.DefColWidth,
+      u16(typeof baseWidth === "number" && baseWidth > 0 ? Math.min(255, Math.round(baseWidth)) : 8)
+    );
     stream.patchUint32(indexAt + 12, base + defColWidthAt - 4);
     for (const column of columns) {
       let flags = 0;
@@ -902,9 +952,15 @@ export function prepareWorksheet(input: WorksheetInput): PreparedWorksheet {
       // Notes first: their `Note` records name their objects by the ids 1..n this order gives them.
       writeSheetDrawing(
         stream,
-        [...notes.shapes(styles), ...(autoFilter?.shapes ?? [])],
+        [...notes.shapes(styles), ...(autoFilter?.shapes ?? []), ...pictures],
         drawingIds
       );
+    }
+    // The header and footer pictures' drawing, between the sheet's objects and their notes, as Excel puts it.
+    if (headerDrawing !== undefined) {
+      appendHeaderFooterPicture(stream, headerDrawing, "drawing");
+    }
+    if (drawingIds !== undefined) {
       for (const note of notes.records()) {
         stream.append(BiffId.Note, note);
       }
@@ -999,6 +1055,14 @@ export function prepareWorksheet(input: WorksheetInput): PreparedWorksheet {
       for (const validation of validations) {
         stream.append(BiffId.DV, validation);
       }
+    }
+
+    // After `DVal` and before `SheetExt`, where [MS-XLS]'s sheet grammar puts it.
+    const codeName = codeNameRecord(
+      (worksheet.properties as { codeName?: string } | undefined)?.codeName
+    );
+    if (codeName !== undefined) {
+      stream.append(BiffId.CodeName, codeName);
     }
 
     if (tabRgb !== undefined) {
@@ -1146,13 +1210,14 @@ export function prepareWorksheet(input: WorksheetInput): PreparedWorksheet {
 
   function window2Payload(): Uint8Array {
     let flags = 0;
+    flags |= view?.showFormulas === true ? 0x0001 : 0; // fDspFmla
     flags |= view?.showGridLines === false ? 0 : 0x0002;
     flags |= view?.showRowColHeaders === false ? 0 : 0x0004;
     flags |= pane?.frozen === true ? 0x0008 | 0x0100 : 0;
-    flags |= 0x0010; // fDspZeros
+    flags |= view?.showZeros === false ? 0 : 0x0010; // fDspZeros
     flags |= 0x0020; // fDefaultHdr
     flags |= view?.rightToLeft === true ? 0x0040 : 0;
-    flags |= 0x0080; // fDspGuts
+    flags |= view?.showOutlineSymbols === false ? 0 : 0x0080; // fDspGuts
     flags |= input.selected ? 0x0200 : 0;
     flags |= input.active ? 0x0400 : 0;
     flags |= view?.style === "pageBreakPreview" ? 0x0800 : 0;

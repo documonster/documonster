@@ -235,7 +235,8 @@ export interface PdfHeaderFooterContent {
 
 export interface PdfHeaderFooterImage {
   data: Uint8Array;
-  format: "jpeg" | "png";
+  /** As {@link PdfSheetImage.format}: a metafile is drawn as vectors. */
+  format: "jpeg" | "png" | "emf" | "wmf";
   width: number;
   height: number;
   position: "LH" | "CH" | "RH" | "LF" | "CF" | "RF";
@@ -286,7 +287,11 @@ export interface PdfAnchorRange {
 /** An image embedded in a sheet. */
 export interface PdfSheetImage {
   data: Uint8Array;
-  format: "jpeg" | "png";
+  /**
+   * `jpeg` and `png` are embedded as images; `emf` and `wmf` (Windows metafiles) are drawn as vectors, stretched over
+   * the range, and left out — with an `onWarning` — when the data is not a metafile this reads.
+   */
+  format: "jpeg" | "png" | "emf" | "wmf";
   range: PdfAnchorRange;
 }
 
@@ -821,8 +826,11 @@ export interface PdfDocumentOptions {
    *   output is now a function of what the machine has installed — the same input
    *   on a bare container embeds nothing. Supply the font, or set
    *   {@link disableFontAutoDiscovery}, if the bytes have to be reproducible.
+   * - **a picture in a format a page cannot draw** (a workbook's EMF, WMF, TIFF or PICT): only
+   *   PNG and JPEG embed — a GIF's first frame and a BMP are embedded as PNG — so the picture
+   *   is left out, named by its sheet.
    *
-   * Without this callback neither condition is visible.
+   * Without this callback none of these is visible.
    *
    * The callback is synchronous and may fire more than once per export.
    */
@@ -1651,10 +1659,10 @@ export interface LayoutHeadings {
  * A positioned image on a PDF page.
  */
 export interface LayoutImage {
-  /** Image data bytes (JPEG or PNG) */
+  /** Image data bytes (JPEG, PNG, or an EMF or WMF drawn as vectors) */
   data: Uint8Array;
   /** Image format */
-  format: "jpeg" | "png";
+  format: "jpeg" | "png" | "emf" | "wmf";
   /** Rectangle in page coordinates (PDF points, origin bottom-left) */
   rect: PdfLayoutRect;
 }

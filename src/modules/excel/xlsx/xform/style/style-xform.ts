@@ -2,6 +2,7 @@ import type { Alignment, Protection } from "@excel/types";
 import { BaseXform } from "@excel/xlsx/xform/base-xform";
 import { AlignmentXform } from "@excel/xlsx/xform/style/alignment-xform";
 import { ProtectionXform } from "@excel/xlsx/xform/style/protection-xform";
+import { parseXsdBoolean } from "@excel/xlsx/xform/xsd-values";
 import type { ParseOpenTag, XmlSink } from "@xml/types";
 
 // <xf numFmtId="[numFmtId]" fontId="[fontId]" fillId="[fillId]" borderId="[xf.borderId]" xfId="[xfId]">
@@ -20,6 +21,7 @@ interface StyleModel {
   checkbox?: boolean;
   xfComplementIndex?: number;
   pivotButton?: boolean;
+  quotePrefix?: boolean;
   applyNumberFormat?: boolean;
   applyFont?: boolean;
   applyFill?: boolean;
@@ -86,6 +88,9 @@ class StyleXform extends BaseXform {
     if (model.pivotButton) {
       xmlStream.addAttribute("pivotButton", "1");
     }
+    if (model.quotePrefix) {
+      xmlStream.addAttribute("quotePrefix", "1");
+    }
 
     /**
      * Rendering tags causes close of XML stream.
@@ -131,8 +136,11 @@ class StyleXform extends BaseXform {
         if (this.xfId) {
           this.model.xfId = parseInt(node.attributes.xfId, 10);
         }
-        if (node.attributes.pivotButton === "1") {
+        if (parseXsdBoolean(node.attributes.pivotButton)) {
           this.model.pivotButton = true;
+        }
+        if (parseXsdBoolean(node.attributes.quotePrefix)) {
+          this.model.quotePrefix = true;
         }
         // Preserve apply* flags from original file
         const applyFlags = [
@@ -144,7 +152,7 @@ class StyleXform extends BaseXform {
           "applyProtection"
         ] as const;
         for (const flag of applyFlags) {
-          if (node.attributes[flag] === "1") {
+          if (parseXsdBoolean(node.attributes[flag])) {
             this.model[flag] = true;
           }
         }

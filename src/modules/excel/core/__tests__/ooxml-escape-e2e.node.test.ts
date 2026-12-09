@@ -2,9 +2,11 @@ import * as fs from "fs";
 import * as path from "path";
 import { fileURLToPath } from "url";
 
+import { extractAll } from "@archive/unzip/extract";
+import { requireEntryText } from "@excel/__tests__/helpers/zip-text";
 import { getWorksheets } from "@excel/core/workbook";
 import { addTable, getTable } from "@excel/core/worksheet";
-import { Cell, Workbook } from "@excel/index";
+import { Cell, DefinedNames, Table, Workbook, Worksheet } from "@excel/index";
 /**
  * End-to-end test for OOXML _xHHHH_ escape decoding in table column headers.
  *
@@ -72,5 +74,104 @@ describe("OOXML _xHHHH_ escape in table column headers", () => {
     const table = getTable(ws2, "TestTable")!;
     expect(table.table.columns[2].name).toBe("Col3\nnew line");
     expect(Cell.getValue(ws2, "C1")).toBe("Col3\nnew line");
+  });
+});
+
+// Issue #283: Excel stores a character XML 1.0 cannot hold — U+001A here — as its `_xHHHH_` escape. It was read as
+// the literal escape (and, inside a rich-text run, no escape was decoded at all), and written by dropping the character.
+describe("OOXML _xHHHH_ escape of a character XML cannot hold", () => {
+  it("reads it as the character and writes it back as the escape", async () => {
+    const wb = Workbook.create();
+    const ws = Workbook.addWorksheet(wb, "Sheet1");
+    Cell.setValue(ws, "A1", "a\u001Ab");
+    Cell.setValue(ws, "A2", {
+      richText: [{ text: "a\u001A" }, { text: "b", font: { bold: true } }]
+    });
+    Cell.setValue(ws, "A3", "x\u0000y\u001Fz");
+
+    const entries = await extractAll(await Workbook.toBuffer(wb));
+    const sst = requireEntryText(entries, "xl/sharedStrings.xml");
+    expect(sst).toContain("<t>a_x001A_b</t>");
+    expect(sst).toContain("<r><t>a_x001A_</t></r>");
+    expect(sst).toContain("<t>x_x0000_y_x001F_z</t>");
+
+    const ws2 = Workbook.getWorksheet(await Workbook.read(await Workbook.toBuffer(wb)), "Sheet1")!;
+    expect(Cell.getValue(ws2, "A1")).toBe("a\u001Ab");
+    expect(Cell.getValue(ws2, "A2")).toEqual({
+      richText: [{ text: "a\u001A" }, { text: "b", font: { bold: true } }]
+    });
+    expect(Cell.getValue(ws2, "A3")).toBe("x\u0000y\u001Fz");
+  });
+});
+
+// Every `ST_Xstring` field the model holds is read with its escapes decoded and written with them, as Excel writes it.
+// `ooxml-escape-excel.xlsx` is Excel 16 for Mac's save of a workbook this library wrote, whose every such field held a
+// line feed, U+001A and the literal text `_x0041_`: a cell, a formula, a number format, a note, a link's text and
+// tooltip, a validation's messages, a header and footer, a table column's name and totals label, a defined name and a
+// sheet name. Excel read each back as written — which is what the first test checks this reader does too.
+describe("OOXML _xHHHH_ escapes across every ST_Xstring field", () => {
+  const value = (tag: string) => `${tag}<\n>\u001A_x0041_`;
+  const read = async (bytes: Uint8Array) => {
+    const wb = await Workbook.read(bytes);
+    const ws = Workbook.getWorksheet(wb, "Data")!;
+    const link = Cell.getValue(ws, "A5") as { text: string; tooltip: string };
+    const validation = Cell.getValidation(ws, "A6") as unknown as Record<string, string>;
+    const table = Table.get(ws, "Tbl")!;
+    return {
+      sheets: Workbook.getWorksheets(wb).map(sheet => Worksheet.getName(sheet)),
+      cell: Cell.getValue(ws, "A1"),
+      formula: Cell.getFormula(ws, "A2"),
+      numFmt: Cell.getNumFmt(ws, "A3"),
+      note: (Cell.getNote(ws, "A4") as { texts: { text: string }[] }).texts[0]!.text,
+      link: [link.text, link.tooltip],
+      validation: [
+        validation.promptTitle,
+        validation.prompt,
+        validation.errorTitle,
+        validation.error
+      ],
+      header: [ws.headerFooter?.oddHeader, ws.headerFooter?.oddFooter],
+      table: [table.table.columns[0]!.name, table.table.columns[0]!.totalsRowLabel],
+      name: DefinedNames.get(Workbook.getDefinedNames(wb) as never, "Txt")?.rawText
+    };
+  };
+  const expected = {
+    sheets: ["Data", "Sheet_x0041_"],
+    cell: value("cell"),
+    formula: `"${value("fml")}"`,
+    numFmt: '"nf_x0041_"0',
+    note: value("note"),
+    link: [value("disp"), value("tip")],
+    validation: [value("pt"), value("pr"), value("et"), value("er")],
+    header: [value("&Chead"), value("&Cfoot")],
+    table: [value("col"), value("lbl")],
+    name: `"${value("dn")}"`
+  };
+
+  it("reads what Excel wrote", async () => {
+    const bytes = fs.readFileSync(
+      path.join(__dirname, "../../__tests__/data/ooxml-escape-excel.xlsx")
+    );
+    expect(await read(bytes)).toEqual(expected);
+  });
+
+  it("writes every field so that it reads back unchanged, in Excel's spelling", async () => {
+    const bytes = fs.readFileSync(
+      path.join(__dirname, "../../__tests__/data/ooxml-escape-excel.xlsx")
+    );
+    const saved = await Workbook.toBuffer(await Workbook.read(bytes));
+    expect(await read(saved)).toEqual(expected);
+    const entries = await extractAll(saved);
+    const sheet = requireEntryText(entries, "xl/worksheets/sheet1.xml");
+    // Attribute values: the line feed escaped too, as attribute normalisation would read it as a space.
+    expect(sheet).toContain('tooltip="tip&lt;_x000A_&gt;_x001A__x005F_x0041_"');
+    expect(sheet).toContain("<oddHeader>&amp;Chead&lt;\n&gt;_x001A__x005F_x0041_</oddHeader>");
+    expect(sheet).toContain("<f>&quot;fml&lt;\n&gt;_x001A__x005F_x0041_&quot;</f>");
+    expect(requireEntryText(entries, "xl/workbook.xml")).toContain(
+      '<sheet name="Sheet_x005F_x0041_"'
+    );
+    expect(requireEntryText(entries, "xl/styles.xml")).toContain(
+      'formatCode="&quot;nf_x005F_x0041_&quot;0"'
+    );
   });
 });

@@ -11,6 +11,7 @@ import { formulaArgument } from "@formula/arguments";
 import { FormulaParseError } from "@formula/errors";
 import type { ErrorToken, Token } from "@formula/syntax/token-types";
 import { isSpillOperator, SPILL_OPERATOR, TokenType } from "@formula/syntax/token-types";
+import { cornerKind, rangeCornerEnd } from "@utils/range-corner";
 import { check, s } from "@utils/schema";
 
 // ============================================================================
@@ -785,6 +786,8 @@ function tokenizeInto(
         // Validate: after the closing ], we must see a sheet name (or quoted
         // sheet name) followed by `!`. Otherwise this isn't an external ref.
         let isExternal = false;
+        /** Where the sheet part's `!` is: the reference after it is consumed from there. */
+        let bang = -1;
         if (hasClose && scan < len) {
           let p = scan;
           if (formula[p] === "'") {
@@ -804,15 +807,30 @@ function tokenizeInto(
             }
             if (p < len && formula[p] === "!") {
               isExternal = true;
+              bang = p;
             }
           } else {
-            // Unquoted sheet name — identifier chars, then !
+            // Unquoted sheet name — identifier chars, then !; or a span of sheets, `First:Last!`, which Excel writes
+            // unquoted too (`[1]Sheet1:Sheet2!A1`).
+            const sheetName = (from: number): number => {
+              let at = from;
+              while (at < len && (isAlphaNumOrUnderscore(formula[at]) || formula[at] === "$")) {
+                at++;
+              }
+              return at;
+            };
             const sheetStart = p;
-            while (p < len && (isAlphaNumOrUnderscore(formula[p]) || formula[p] === "$")) {
-              p++;
+            p = sheetName(p);
+            if (p > sheetStart && p < len && formula[p] === ":") {
+              const lastStart = p + 1;
+              const lastEnd = sheetName(lastStart);
+              if (lastEnd > lastStart) {
+                p = lastEnd;
+              }
             }
             if (p > sheetStart && p < len && formula[p] === "!") {
               isExternal = true;
+              bang = p;
             }
           }
         }
@@ -822,9 +840,9 @@ function tokenizeInto(
           // External workbook references are unsupported — consume the full
           // ref syntax (including any `:CELL` range suffix) so downstream
           // tokens aren't polluted, then emit a single `#REF!` error token.
-          // The boundary logic preserved here matches the pre-simplification
-          // tokenizer exactly so the range of characters consumed is stable.
-          i = scan;
+          // Consumed from past the sheet part's `!`, so a quoted sheet name with a space or a `First:Last` span is
+          // taken whole; then the reference, up to the next operator.
+          i = bang + 1;
           while (
             i < len &&
             formula[i] !== "+" &&
@@ -847,31 +865,12 @@ function tokenizeInto(
           ) {
             i++;
           }
-          // Extend consumption through `:CELL` if this is a range form
-          // like [Book]Sheet!A1:A5. Without this, `:` would split the
-          // external ref and pollute downstream tokens.
+          // Extend consumption through the second corner of a range — `A1:A5`, a whole column `A:C` or a whole row
+          // `1:3`, of the same kind as the first — so `:` does not split the external reference.
           if (i < len && formula[i] === ":") {
-            let q = i + 1;
-            // Optional $ absolute markers, column letters, optional $, row digits
-            if (q < len && formula[q] === "$") {
-              q++;
-            }
-            const colStart = q;
-            while (q < len && isAsciiAlpha(formula[q])) {
-              q++;
-            }
-            if (q > colStart) {
-              if (q < len && formula[q] === "$") {
-                q++;
-              }
-              const rowStart = q;
-              while (q < len && isDigit(formula[q])) {
-                q++;
-              }
-              if (q > rowStart) {
-                // Valid `:CELL` suffix — consume it as part of the ref
-                i = q;
-              }
+            const end = rangeCornerEnd(formula, i + 1, len, cornerKind(formula.slice(bang + 1, i)));
+            if (end !== undefined) {
+              i = end;
             }
           }
           tokens.push({

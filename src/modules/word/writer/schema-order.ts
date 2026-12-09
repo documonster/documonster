@@ -11,9 +11,20 @@
 import { DocxWriteError } from "@word/errors";
 import { OOXML_SEQUENCES, type OoxmlSequenceType } from "@word/writer/ooxml-sequences";
 import { sequenceRanks } from "@xml/sequence-order";
+import type { XmlSink } from "@xml/types";
 
 /** A child to emit: its name (`w:spacing`), and how to write it. `false`/`undefined` stand for "nothing to write". */
 export type OrderedChild = readonly [localName: string, render: () => void] | false | undefined;
+
+/**
+ * A `CT_OnOff` child: nothing when the value is absent, `<name/>` when on, and `<name w:val="0"/>` when off — which is
+ * not the same as nothing where the property is inherited, since it turns off what a style turned on.
+ */
+export function onOffChild(xml: XmlSink, name: string, value: boolean | undefined): OrderedChild {
+  return (
+    value !== undefined && [name, () => xml.leafNode(name, value ? undefined : { "w:val": "0" })]
+  );
+}
 
 /** Each content model's positions by child local name — shared with the order check (`order-check.ts`). */
 export const SEQUENCE_RANKS = sequenceRanks(OOXML_SEQUENCES);

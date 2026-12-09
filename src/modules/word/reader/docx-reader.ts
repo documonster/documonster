@@ -8,6 +8,7 @@
 import { unzipZip } from "@archive/read-archive";
 import { appendAll } from "@utils/array";
 import type { SchemaMatches } from "@utils/schema";
+import { parseXsdBoolean } from "@utils/xsd-boolean";
 import { runSteps } from "@utils/yield";
 import type { Steps } from "@utils/yield";
 import { RelType, ContentType } from "@word/constants";
@@ -409,10 +410,10 @@ function parseDrawingShape(
           shape.rotation = n;
         }
       }
-      if (xfrmEl.attributes["flipH"] === "1") {
+      if (parseXsdBoolean(xfrmEl.attributes["flipH"])) {
         shape.flipHorizontal = true;
       }
-      if (xfrmEl.attributes["flipV"] === "1") {
+      if (parseXsdBoolean(xfrmEl.attributes["flipV"])) {
         shape.flipVertical = true;
       }
     }
@@ -529,7 +530,7 @@ function parseDrawingShape(
   }
 
   // Behind doc
-  if (anchorEl.attributes["behindDoc"] === "1") {
+  if (parseXsdBoolean(anchorEl.attributes["behindDoc"])) {
     shape.behindDoc = true;
   }
 
@@ -947,7 +948,8 @@ function parseSdtProperties(sdtPrEl: XmlElement | undefined): Mutable<SdtPropert
     if (findChildNs(sdtPrEl, "bibliography")) {
       props.bibliography = true;
     }
-    if (findChildNs(sdtPrEl, "temporary")) {
+    // Not inherited, so off is what absent is: `w:val="0"` reads as no flag.
+    if (boolToggle(sdtPrEl, "temporary") === true) {
       props.temporary = true;
     }
     // w15: repeating section
@@ -974,7 +976,7 @@ function parseSdtProperties(sdtPrEl: XmlElement | undefined): Mutable<SdtPropert
       }
       const noInsDelAttr = rsEl.attributes["w15:doNotAllowInsertDeleteSection"];
       if (noInsDelAttr !== undefined && rs.allowInsertDelete === undefined) {
-        rs.allowInsertDelete = noInsDelAttr === "0";
+        rs.allowInsertDelete = parseXsdBoolean(noInsDelAttr) === false;
       }
       props.repeatingSection = rs;
     }
@@ -2740,6 +2742,55 @@ function noteTypesById(xmlStr: string, elementName: string): Map<number, string>
     }
   }
   return types;
+}
+
+/**
+ * Give a normal note the file numbers -1 or 0 an id of its own, and every reference to it with it. The model reserves
+ * those two for the separators (`FootnoteDef.id`), which the reader drops and the writer adds, so a file whose note
+ * there has no `w:type` — the schema's default is `normal` — read as a note the writer then refused as a duplicate of
+ * its own separator.
+ */
+function renumberReservedNotes(
+  notes: { id: number; type?: NoteType }[] | undefined,
+  referenceType: "footnoteRef" | "endnoteRef",
+  roots: readonly unknown[]
+): void {
+  const reserved = notes?.filter(note => note.id <= 0 && (note.type ?? "normal") === "normal");
+  if (!notes || !reserved || reserved.length === 0) {
+    return;
+  }
+  let next = Math.max(0, ...notes.map(note => note.id)) + 1;
+  const renumbered = new Map<number, number>();
+  for (const note of reserved) {
+    renumbered.set(note.id, next);
+    note.id = next++;
+  }
+  const seen = new Set<object>();
+  const visit = (value: unknown): void => {
+    if (
+      value === null ||
+      typeof value !== "object" ||
+      seen.has(value) ||
+      ArrayBuffer.isView(value)
+    ) {
+      return;
+    }
+    seen.add(value);
+    if (value instanceof Map) {
+      value.forEach(visit);
+      return;
+    }
+    if (Array.isArray(value)) {
+      value.forEach(visit);
+      return;
+    }
+    const node = value as { type?: unknown; id?: unknown };
+    if (node.type === referenceType && typeof node.id === "number" && renumbered.has(node.id)) {
+      node.id = renumbered.get(node.id)!;
+    }
+    Object.values(value).forEach(visit);
+  };
+  roots.forEach(visit);
 }
 
 function parseNotesXml(
@@ -4613,6 +4664,9 @@ function readDocxEntries(
     }
     opaqueParts.push({ path, data, contentType, relationships });
   }
+
+  renumberReservedNotes(footnotes, "footnoteRef", [body, headers, footers, footnotes, endnotes]);
+  renumberReservedNotes(endnotes, "endnoteRef", [body, headers, footers, footnotes, endnotes]);
 
   return {
     ...(docType ? { docType } : {}),

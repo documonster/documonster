@@ -86,7 +86,7 @@ class CfRuleExtXform extends CompositeXform {
       type: "iconSet",
       priority: model.priority,
       stopIfTrue: BaseXform.toBoolAttribute(model.stopIfTrue, false),
-      id: model.x14Id ?? newGuid()
+      id: model.x14Id
     });
 
     this.iconSetXform.render(xmlStream, model);

@@ -19,6 +19,7 @@
  * ```
  */
 
+import { encodePng } from "@archive/png";
 import { discoverDrawnTextFonts, withDrawnTextFontBuild } from "@pdf/builder/drawn-text-fonts";
 import { assertImageFormat, checkImageData, writeImageXObject } from "@pdf/builder/image-utils";
 import {
@@ -57,6 +58,9 @@ import { compilePdfFontConfig } from "@pdf/font/font-config";
 import type { PdfFontConfig, PdfFontSource } from "@pdf/font/font-config";
 import { FontManager } from "@pdf/font/font-manager";
 import { parseTtf } from "@pdf/font/ttf-parser";
+import { drawMetafile } from "@pdf/render/metafile-pdf";
+import type { MetafilePicture } from "@pdf/render/metafile/picture";
+import { isMetafileFormat } from "@pdf/render/metafile/read";
 import { emitTextBlock, alphaGsName } from "@pdf/render/page-renderer";
 import type { PdfColor, PdfEncryptionOptions, PdfExportOptions } from "@pdf/types";
 import { asPlainBytes } from "@utils/binary";
@@ -263,8 +267,11 @@ export type PathOp =
 export interface DrawImageOptions {
   /** Raw image bytes. */
   data: Uint8Array;
-  /** Image format. */
-  format: "jpeg" | "png";
+  /**
+   * Image format. An `emf` or `wmf` (Windows metafile) is drawn as vectors, stretched over the box — its lines,
+   * shapes, text and bitmaps — rather than embedded as an image.
+   */
+  format: "jpeg" | "png" | "emf" | "wmf";
   /** X position. */
   x: number;
   /** Y position (bottom edge of image in PDF coordinates). */
@@ -273,6 +280,16 @@ export interface DrawImageOptions {
   width: number;
   /** Display height in points. */
   height: number;
+}
+
+/** An image a page's resources name: what `drawImage` places, or a bitmap of a metafile it draws. */
+interface PageImage {
+  readonly data: Uint8Array;
+  readonly format: "jpeg" | "png";
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
 }
 
 /** Options for drawing a simple SVG document onto a PDF page. */
@@ -1006,7 +1023,7 @@ export class PdfPageBuilder {
   /** @internal */
   readonly _height: number;
   /** @internal */
-  readonly _images: DrawImageOptions[] = [];
+  readonly _images: PageImage[] = [];
   /** @internal */
   readonly _annotations: PageAnnotation[] = [];
   /** @internal */
@@ -1365,7 +1382,9 @@ export class PdfPageBuilder {
   drawImage(options: DrawImageOptions): this {
     const where = this._edit("drawImage");
     checkOptions(where, options);
-    assertImageFormat(options.format, where, "options.format");
+    if (!isMetafileFormat(options.format)) {
+      assertImageFormat(options.format, where, "options.format");
+    }
     if (!isByteArray(options.data)) {
       throw new PdfArgumentError(
         "options.data",
@@ -1375,10 +1394,15 @@ export class PdfPageBuilder {
     for (const field of ["x", "y", "width", "height"] as const) {
       checkFinite(where, `options.${field}`, options[field]);
     }
-    checkImageData(where, "options.data", options.data, options.format);
+    const picture = checkImageData(where, "options.data", options.data, options.format);
+    if (isMetafileFormat(options.format)) {
+      // The check read the metafile, and returns what it draws.
+      this._drawMetafile(picture!, options);
+      return this;
+    }
     // A copy of what was checked: the caller's object changing afterwards must not reach the
     // file past these checks. The bytes are shared, as they always were.
-    const image: DrawImageOptions = {
+    const image: PageImage = {
       data: options.data,
       format: options.format,
       x: options.x,
@@ -1392,6 +1416,34 @@ export class PdfPageBuilder {
     const imgName = `${this._resourcePrefix}Im${this._images.length}`;
     this._stream.drawImage(imgName, options.x, options.y, options.width, options.height);
     return this;
+  }
+
+  /** A metafile's marks in the box, each of its bitmaps an image of this page. */
+  private _drawMetafile(
+    picture: MetafilePicture,
+    box: { x: number; y: number; width: number; height: number }
+  ): void {
+    drawMetafile(
+      picture,
+      { x: box.x, y: box.y, width: box.width, height: box.height },
+      {
+        stream: this._stream,
+        fontManager: this._fontManager,
+        alphaValues: this._alphaValues,
+        resourcePrefix: this._resourcePrefix,
+        addImage: image => {
+          this._images.push({
+            data: encodePng(image.rgba, image.width, image.height),
+            format: "png",
+            x: 0,
+            y: 0,
+            width: image.width,
+            height: image.height
+          });
+          return `${this._resourcePrefix}Im${this._images.length}`;
+        }
+      }
+    );
   }
 
   // ===========================================================================
@@ -1906,7 +1958,7 @@ export interface PdfPageSnapshot {
   readonly _stream: PdfContentStream;
   readonly _width: number;
   readonly _height: number;
-  readonly _images: readonly DrawImageOptions[];
+  readonly _images: readonly PageImage[];
   readonly _annotations: readonly PageAnnotation[];
   readonly _builderAnnotations: readonly BuilderAnnotation[];
   readonly _formFields: readonly BuilderFormField[];
@@ -2827,7 +2879,7 @@ export class PdfDocumentBuilder {
   }
 
   /** @internal */
-  private _writeImageXObject(writer: PdfWriter, img: DrawImageOptions): number {
+  private _writeImageXObject(writer: PdfWriter, img: PageImage): number {
     return writeImageXObject(writer, img.data, img.format);
   }
 

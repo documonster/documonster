@@ -106,7 +106,8 @@ export function pdfNumber(value: number): string {
     return "0";
   }
   if (Number.isInteger(value)) {
-    return value.toString();
+    // From 1e21 a number prints in exponent form, which PDF has no syntax for.
+    return Math.abs(value) < 1e21 ? value.toString() : BigInt(value).toString();
   }
   // Round to 4 decimal places to avoid floating point artifacts
   const rounded = Math.round(value * 10000) / 10000;

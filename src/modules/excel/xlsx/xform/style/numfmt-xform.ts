@@ -1,5 +1,6 @@
 import { builtinNumberFormatId, defaultNumFormats } from "@excel/xlsx/defaultnumformats";
 import { BaseXform } from "@excel/xlsx/xform/base-xform";
+import { formatXstringAttribute, parseXstring } from "@excel/xlsx/xform/xsd-values";
 import type { ParseOpenTag, XmlSink } from "@xml/types";
 
 interface NumFmtModel {
@@ -24,7 +25,10 @@ class NumFmtXform extends BaseXform {
   }
 
   render(xmlStream: XmlSink, model: NumFmtModel): void {
-    xmlStream.leafNode("numFmt", { numFmtId: model.id, formatCode: model.formatCode });
+    xmlStream.leafNode("numFmt", {
+      numFmtId: model.id,
+      formatCode: formatXstringAttribute(model.formatCode)
+    });
   }
 
   parseOpen(node: ParseOpenTag): boolean {
@@ -41,7 +45,7 @@ class NumFmtXform extends BaseXform {
           // A backslash in a number format is an escape for the character after it and is part of the code's
           // meaning, not decoration around it: `\-` is a literal minus sign. Unescaping here also changed what
           // the code *means* to any consumer reading the model.
-          formatCode: node.attributes.formatCode
+          formatCode: parseXstring(node.attributes.formatCode)
         };
         return true;
       default:

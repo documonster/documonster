@@ -33,6 +33,15 @@ import type { XmlElement } from "@xml/types";
 // Math Parser
 // =============================================================================
 
+/**
+ * A math `CT_OnOff` property (`m:degHide`, `m:show`, `m:supHide`, …): on when present with no `val`, which defaults to
+ * on; `0`, `false` and `off` are off. Reading only `"1"` left `<m:degHide/>` showing its degree.
+ */
+function mathOnOff(el: XmlElement): boolean {
+  const v = (el.attributes["m:val"] ?? el.attributes["val"])?.trim();
+  return v === undefined || !(v === "0" || v === "false" || v === "off");
+}
+
 function parseMathContent(el: XmlElement): MathContent[] {
   const result: MathContent[] = [];
   for (const child of el.children) {
@@ -144,8 +153,7 @@ function parseMathContent(el: XmlElement): MathContent[] {
             if (!el) {
               return false;
             }
-            const v = mathAttrVal(el, "val");
-            return v !== "0" && v !== "false";
+            return mathOnOff(el);
           };
           // `show` is tri-state: it may be explicitly off (`m:val="0"`), which
           // is what makes a phantom invisible, explicitly on, or absent
@@ -153,8 +161,7 @@ function parseMathContent(el: XmlElement): MathContent[] {
           // the invisibility, but leave it unset when the element is absent.
           const showEl = findMathChild(phantPrEl, "show");
           if (showEl) {
-            const v = mathAttrVal(showEl, "val");
-            ph.show = v !== "0" && v !== "false";
+            ph.show = mathOnOff(showEl);
           }
           if (boolAttr("zeroWid")) {
             ph.zeroWidth = true;
@@ -211,8 +218,7 @@ function parseMathContent(el: XmlElement): MathContent[] {
             if (!el) {
               return false;
             }
-            const v = mathAttrVal(el, "val");
-            return v !== "0" && v !== "false";
+            return mathOnOff(el);
           };
           if (boolAttr("hideTop")) {
             b.hideTop = true;
@@ -255,11 +261,8 @@ function parseMathContent(el: XmlElement): MathContent[] {
         }
         if (radPrEl) {
           const hd = findMathChild(radPrEl, "degHide");
-          if (hd) {
-            const v = hd.attributes["m:val"] ?? hd.attributes["val"];
-            if (v === "1" || v === "on" || v === "true") {
-              rad.hideDegree = true;
-            }
+          if (hd && mathOnOff(hd)) {
+            rad.hideDegree = true;
           }
         }
         result.push(rad);
@@ -316,12 +319,13 @@ function parseMathContent(el: XmlElement): MathContent[] {
             nary.limitsLocation = (limLoc.attributes["m:val"] ??
               limLoc.attributes["val"]) as MathNary["limitsLocation"];
           }
+          // `CT_OnOff`: present with no `val` is on, and `true`/`on` are as on as `1`.
           const sh = findMathChild(nPrEl, "supHide");
-          if (sh && (sh.attributes["m:val"] ?? sh.attributes["val"]) === "1") {
+          if (sh && mathOnOff(sh)) {
             nary.supHide = true;
           }
           const sbh = findMathChild(nPrEl, "subHide");
-          if (sbh && (sbh.attributes["m:val"] ?? sbh.attributes["val"]) === "1") {
+          if (sbh && mathOnOff(sbh)) {
             nary.subHide = true;
           }
         }

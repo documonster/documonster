@@ -13,10 +13,16 @@ import type { WorksheetModel } from "@excel/core/worksheet";
 import { decodeCell } from "@excel/utils/address";
 import {
   anchorForSize,
-  columnWidthPixels,
-  rowHeightPixels,
+  DEFAULT_NOTE_HEIGHT_PT,
+  DEFAULT_NOTE_WIDTH_PT,
+  modelSheetPixels,
+  noteBoxSize,
+  notePosition,
+  notePositionCorner,
+  xlsDefaultNoteAnchor,
+  type NotePosition,
   type SheetPixels
-} from "@excel/xls/biff/note-geometry";
+} from "@excel/utils/note-geometry";
 import { MAX_RECORD_DATA } from "@excel/xls/biff/record-ids";
 import { isCompressible, stringCharacters, xlUnicodeString } from "@excel/xls/biff/writer";
 import { BIFF8_MAX_COLUMNS, BIFF8_MAX_ROWS } from "@excel/xls/formula/ptg-encode";
@@ -48,6 +54,8 @@ interface PreparedNote {
   readonly runs: readonly { readonly at: number; readonly font: number }[];
   /** The box's size in points, when the model gives one. */
   readonly size?: { readonly width: number; readonly height: number };
+  /** Where the box is, from the cell, when the model places it. */
+  readonly position?: NotePosition;
 }
 
 /** A sheet's notes, visited: their count now, their shapes and `Note` records once the fonts are laid out. */
@@ -93,14 +101,13 @@ export function prepareNotes(
         `${address}: note formatting past its ${MAX_RUNS}th run (the rest takes that run's font)`
       );
     }
-    const width = comment.note?.width;
-    const height = comment.note?.height;
+    const size = noteBoxSize(comment.note);
+    const placed = notePosition(comment.note);
     notes.push({
       row: position.r,
       column: position.c,
-      ...(typeof width === "number" && typeof height === "number"
-        ? { size: { width, height } }
-        : {}),
+      ...(size === undefined ? {} : { size }),
+      ...(placed === undefined ? {} : { position: placed }),
       author: comment.author.slice(0, 54),
       text,
       runs: kept.slice(0, MAX_RUNS)
@@ -109,7 +116,7 @@ export function prepareNotes(
   return {
     count: notes.length,
     shapes: styles => {
-      const pixels = sheetPixels(worksheet);
+      const pixels = modelSheetPixels(worksheet);
       return notes.map(note => noteShape(note, styles, pixels));
     },
     records: () =>
@@ -128,58 +135,35 @@ export function prepareNotes(
   };
 }
 
-/** The sheet's column widths and row heights in pixels, from the model, for placing a note's far corner. */
-function sheetPixels(worksheet: WorksheetModel): SheetPixels {
-  const columns = (worksheet.cols ?? []) as readonly {
-    readonly min: number;
-    readonly max: number;
-    readonly width?: number;
-    readonly hidden?: boolean;
-  }[];
-  const defaultWidth = worksheet.properties?.defaultColWidth;
-  const defaultColumn =
-    typeof defaultWidth === "number" && defaultWidth > 0 ? columnWidthPixels(defaultWidth) : 64;
-  const heights = new Map<number, number>();
-  for (const row of (worksheet.rows ?? []) as readonly { number: number; height?: number }[]) {
-    if (typeof row.height === "number") {
-      heights.set(row.number - 1, row.height);
-    }
-  }
-  const defaultRow = worksheet.properties?.defaultRowHeight ?? 15;
-  return {
-    column: index => {
-      const column = columns.find(entry => entry.min <= index + 1 && index + 1 <= entry.max);
-      return column === undefined || typeof column.width !== "number"
-        ? defaultColumn
-        : column.hidden
-          ? 0
-          : columnWidthPixels(column.width);
-    },
-    row: index => rowHeightPixels(heights.get(index) ?? defaultRow)
-  };
-}
-
 function noteShape(note: PreparedNote, styles: WrittenStyles, pixels: SheetPixels): DrawingShape {
-  const row1 = Math.max(0, note.row - 1);
-  const start = {
-    col1: Math.min(BIFF8_MAX_COLUMNS - 1, note.column + 1),
-    dx1: 15,
-    row1,
-    dy1: 10
-  };
+  const limits = { columns: BIFF8_MAX_COLUMNS, rows: BIFF8_MAX_ROWS };
+  // A placed box starts where it is placed, its offsets in 1/1024 of the column and 1/256 of the row; an unplaced one
+  // where Excel starts a new note's.
+  const corner =
+    note.position === undefined
+      ? undefined
+      : notePositionCorner({ row: note.row, col: note.column }, note.position, pixels, limits);
+  const fraction = (pixel: number, length: number, scale: number): number =>
+    length <= 0 ? 0 : Math.min(scale - 1, Math.round((pixel / length) * scale));
+  const unplaced = xlsDefaultNoteAnchor({ row: note.row, col: note.column }, limits);
+  const start =
+    corner === undefined
+      ? { col1: unplaced.col1, dx1: unplaced.dx1, row1: unplaced.row1, dy1: unplaced.dy1 }
+      : {
+          col1: corner.col,
+          dx1: fraction(corner.dx, pixels.column(corner.col), 1024),
+          row1: corner.row,
+          dy1: fraction(corner.dy, pixels.row(corner.row), 256)
+        };
   const anchor =
-    note.size === undefined
-      ? {
-          ...start,
-          col2: Math.min(BIFF8_MAX_COLUMNS - 1, note.column + 3),
-          dx2: 15,
-          row2: Math.min(BIFF8_MAX_ROWS - 1, row1 + 4),
-          dy2: 4
-        }
-      : anchorForSize(start, note.size, pixels, {
-          columns: BIFF8_MAX_COLUMNS,
-          rows: BIFF8_MAX_ROWS
-        });
+    note.size === undefined && corner === undefined
+      ? unplaced
+      : anchorForSize(
+          start,
+          note.size ?? { width: DEFAULT_NOTE_WIDTH_PT, height: DEFAULT_NOTE_HEIGHT_PT },
+          pixels,
+          limits
+        );
   return {
     shapeType: 202,
     properties: escherProperties([

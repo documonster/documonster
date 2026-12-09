@@ -1,12 +1,14 @@
 import { BaseXform } from "@excel/xlsx/xform/base-xform";
+import { parseXsdBoolean } from "@excel/xlsx/xform/xsd-values";
 import type { ParseOpenTag, XmlAttributes, XmlSink } from "@xml/types";
 
 function booleanToXml(model: boolean, value: string): string | undefined {
   return model ? value : undefined;
 }
 
-function xmlToBoolean(value: string, equals: string): boolean | undefined {
-  return value === equals ? true : undefined;
+/** `true` when the attribute, read as an `xsd:boolean`, is the value `equals` spells (`"1"` or `"0"`). */
+function xmlToBoolean(value: string | undefined, equals: "1" | "0"): boolean | undefined {
+  return parseXsdBoolean(value) === (equals === "1") ? true : undefined;
 }
 
 interface SheetProtectionModel {
@@ -65,9 +67,10 @@ class SheetProtectionXform extends BaseXform {
         attributes.hashValue = model.hashValue;
         attributes.saltValue = model.saltValue;
         attributes.spinCount = model.spinCount;
-        attributes.objects = booleanToXml(model.objects === false, "1");
-        attributes.scenarios = booleanToXml(model.scenarios === false, "1");
       }
+      // Whether or not the sheet is protected: a file that says so with no `sheet` keeps saying it.
+      attributes.objects = booleanToXml(model.objects === false, "1");
+      attributes.scenarios = booleanToXml(model.scenarios === false, "1");
       if (Object.values(attributes).some((value: unknown) => value !== undefined)) {
         xmlStream.leafNode(this.tag, attributes);
       }
@@ -79,10 +82,14 @@ class SheetProtectionXform extends BaseXform {
       case this.tag:
         this.model = {
           sheet: xmlToBoolean(node.attributes.sheet, "1"),
-          objects: node.attributes.objects === "1" ? false : undefined,
-          scenarios: node.attributes.scenarios === "1" ? false : undefined,
-          selectLockedCells: node.attributes.selectLockedCells === "1" ? false : undefined,
-          selectUnlockedCells: node.attributes.selectUnlockedCells === "1" ? false : undefined,
+          objects: xmlToBoolean(node.attributes.objects, "1") ? false : undefined,
+          scenarios: xmlToBoolean(node.attributes.scenarios, "1") ? false : undefined,
+          selectLockedCells: xmlToBoolean(node.attributes.selectLockedCells, "1")
+            ? false
+            : undefined,
+          selectUnlockedCells: xmlToBoolean(node.attributes.selectUnlockedCells, "1")
+            ? false
+            : undefined,
           formatCells: xmlToBoolean(node.attributes.formatCells, "0"),
           formatColumns: xmlToBoolean(node.attributes.formatColumns, "0"),
           formatRows: xmlToBoolean(node.attributes.formatRows, "0"),

@@ -27,7 +27,7 @@ import { Pdf } from "documonster/pdf";
 - **Full Styling** — Fonts, colors, borders, fills, alignment, merged cells
 - **Rich Text** — Mixed formatting within a single cell, with word-wrap support
 - **Pagination** — Automatic vertical/horizontal page splitting with repeat headers
-- **Images** — JPEG and PNG embedding with alpha transparency
+- **Images** — JPEG and PNG embedding with alpha transparency; GIF, BMP and TIFF converted to PNG; EMF, EMF+ and WMF drawn as vectors
 - **AES-256 Encryption** — Password protection with AES-256 (V=5, R=5) and permission controls
 - **Font Embedding** — TrueType font subsetting for Unicode/CJK text
 - **Watermarks** — Text and image watermarks with opacity, rotation, tiling, per-page/per-sheet filtering
@@ -54,7 +54,7 @@ import { Pdf } from "documonster/pdf";
 - **Free Text Positioning** — Place text anywhere with font, size, color, bold/italic
 - **Vector Graphics** — Rectangles, circles, ellipses, lines, arbitrary paths with fill/stroke
 - **SVG Path Rendering** — Parse and render SVG `d` attributes (all commands including arcs)
-- **Images** — JPEG and PNG embedding at any position
+- **Images** — JPEG and PNG embedding at any position, and EMF / WMF pictures drawn as vectors (`drawImage({ format: "emf" })`)
 - **Annotations** — Create Highlight, Underline, StrikeOut, Squiggly, Text (sticky note), FreeText, and Stamp annotations
 - **Form Field Creation** — Create TextField, Checkbox, Dropdown, and RadioGroup from scratch
 - **Bookmarks** — Nested outline tree with page destinations
@@ -1106,6 +1106,15 @@ const pdf = await Pdf.fromExcel(workbook);
 ```
 
 PNG transparency (RGBA and tRNS) is preserved via PDF soft masks.
+
+The other formats a workbook holds are drawn too. A GIF (its first frame), a BMP and a TIFF are decoded and
+embedded as PNG. An EMF — with its EMF+ records, which is what Office writes — or a WMF is drawn as vectors: its
+lines, shapes, gradients, text (selectable, through the same fonts as the cells) and bitmaps, stretched over the
+picture's anchor and clipped to it. What a metafile holds that has no exact form on a page — a custom line cap, a
+path gradient with a colour per vertex, a raster operation that reads what is beneath it — is drawn as closely as
+the page allows, or left out where nothing comes close, and named in an `onWarning`, as is a picture in a format with
+no form at all (PICT). A picture whose data does not decode is left out the same way, rather than failing the
+document.
 
 ---
 

@@ -1,6 +1,7 @@
 import type { WorksheetState } from "@excel/types";
 import { SHEET_STATES } from "@excel/utils/sheet-settings-checks";
 import { BaseXform } from "@excel/xlsx/xform/base-xform";
+import { formatXstringAttribute, parseXstring } from "@excel/xlsx/xform/xsd-values";
 import type { ParseOpenTag, XmlSink } from "@xml/types";
 
 const VALID_STATES: ReadonlySet<string> = new Set(SHEET_STATES);
@@ -44,7 +45,7 @@ class WorksheetXform extends BaseXform {
 
   render(xmlStream: XmlSink, model: SheetModel): void {
     xmlStream.leafNode("sheet", {
-      name: model.name,
+      name: formatXstringAttribute(model.name),
       sheetId: model.id,
       // Excel doesn't output state when it's 'visible' (default)
       state: model.state === "visible" ? undefined : model.state,
@@ -55,7 +56,7 @@ class WorksheetXform extends BaseXform {
   parseOpen(node: ParseOpenTag): boolean {
     if (node.name === "sheet") {
       this.model = {
-        name: node.attributes.name,
+        name: parseXstring(node.attributes.name),
         id: parseSheetId(node.attributes.sheetId),
         state: parseWorksheetState(node.attributes.state),
         rId: this._extractRelId(node)

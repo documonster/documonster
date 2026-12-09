@@ -105,9 +105,15 @@ export function parseRunProperties(
     rPr.font = f as FontSpec;
   }
 
-  // Boolean toggles: true-only (element presence = true; absence = undefined)
-  // Format: [elementName, propertyKey]
-  const RUN_ONCE_TOGGLES: ReadonlyArray<[string, keyof RunProperties]> = [
+  // Boolean toggles: tri-state. A run's property overrides its style's, so `w:val="0"` is an instruction — it turns
+  // off what a character or paragraph style turned on — and is kept as `false`, not read as absent.
+  const RUN_TRISTATE_TOGGLES: ReadonlyArray<[string, keyof RunProperties]> = [
+    ["b", "bold"],
+    ["bCs", "boldCs"],
+    ["i", "italic"],
+    ["iCs", "italicCs"],
+    ["snapToGrid", "snapToGrid"],
+    ["rtl", "rightToLeft"],
     ["strike", "strike"],
     ["dstrike", "doubleStrike"],
     ["caps", "caps"],
@@ -122,21 +128,6 @@ export function parseRunProperties(
     ["cs", "complexScript"],
     ["oMath", "math"],
     ["webHidden", "webHidden"]
-  ];
-  for (const [tag, key] of RUN_ONCE_TOGGLES) {
-    if (findChildNs(rPrEl, tag) && boolToggle(rPrEl, tag) !== false) {
-      (rPr as Record<string, unknown>)[key] = true;
-    }
-  }
-
-  // Boolean toggles: tri-state (can be explicitly true or false)
-  const RUN_TRISTATE_TOGGLES: ReadonlyArray<[string, keyof RunProperties]> = [
-    ["b", "bold"],
-    ["bCs", "boldCs"],
-    ["i", "italic"],
-    ["iCs", "italicCs"],
-    ["snapToGrid", "snapToGrid"],
-    ["rtl", "rightToLeft"]
   ];
   for (const [tag, key] of RUN_TRISTATE_TOGGLES) {
     const v = boolToggle(rPrEl, tag);

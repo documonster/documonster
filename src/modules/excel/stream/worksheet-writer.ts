@@ -46,6 +46,7 @@ import {
   ExcelMergeConflictError,
   ExcelRowOutOfBoundsError
 } from "@excel/errors";
+import { NoteBoxes } from "@excel/stream/note-boxes";
 import { SheetCommentsWriter } from "@excel/stream/sheet-comments-writer";
 import { SheetRelsWriter } from "@excel/stream/sheet-rels-writer";
 import type { Medium as WriterMedium } from "@excel/stream/workbook-writer";
@@ -56,6 +57,7 @@ import {
   type StreamedXlsbTables,
   xlsbSheetOptionsFromModel
 } from "@excel/stream/xlsb-writer";
+import { decodeCell } from "@excel/utils/address";
 import { argumentChecks, checkProtectCall, normalizeReference } from "@excel/utils/arguments";
 import { needsArrayEvaluation, unwritableFormulaReason } from "@excel/utils/array-evaluation";
 import { overlappingArrayReason, type ArrayRange } from "@excel/utils/array-ranges";
@@ -340,6 +342,9 @@ class WorksheetWriter<TWorkbook = WorkbookWriterLike> {
   /** Shared formulae by address */
   private _formulae: { [key: string]: unknown };
   private _siFormulae: number;
+  /** The streamed notes' boxes, each placed once the rows it spans are written. */
+  private _noteBoxes = new NoteBoxes();
+  private _noteBoxesSized = false;
   conditionalFormatting: ConditionalFormattingOptions[];
   /**
    * The rest of what a worksheet is, so `getSheetModel` can be handed this object.
@@ -724,6 +729,7 @@ class WorksheetWriter<TWorkbook = WorkbookWriterLike> {
       this._flushPendingRows();
       const { unsupported } = this._xlsb.end();
       this._xlsbLosses = unsupported;
+      this._noteBoxes.flush();
       this._sheetCommentsWriter.commit();
       this._sheetRelsWriter.commit();
       this.committed = true;
@@ -765,6 +771,7 @@ class WorksheetWriter<TWorkbook = WorkbookWriterLike> {
     // signal end of stream to workbook
     this._sheetStream.end();
 
+    this._noteBoxes.flush();
     this._sheetCommentsWriter.commit();
     // also commit the hyperlinks if any
     this._sheetRelsWriter.commit();
@@ -1803,9 +1810,16 @@ class WorksheetWriter<TWorkbook = WorkbookWriterLike> {
     //
     // Through `commentsFromModel` on a one-row view, which is the same extraction rule the buffered path uses. A second
     // implementation of "which cells have notes and what is in them" is this module's most repeated defect.
-    this._retainedComments.push(
-      ...commentsFromModel({ rows: [model] } as unknown as Parameters<typeof commentsFromModel>[0])
-    );
+    for (const comment of commentsFromModel({ rows: [model] } as unknown as Parameters<
+      typeof commentsFromModel
+    >[0])) {
+      this._retainedComments.push(comment);
+      const cell = decodeCell(comment.ref);
+      this._noteBoxes.add({ row: cell.r + 1, col: cell.c + 1 }, comment.note, anchor => {
+        comment.vmlAnchor = anchor;
+      });
+    }
+    this._noteBoxes.rowWritten(model.number, model.height);
     // **Hyperlinks too, and for the same reason.** `BrtHLink` is written after the rows, and the rows are gone by then.
     // An external link's relationship id is claimed here, because the record naming it is inside this part.
     let external = this._retainedHyperlinks.filter(link => link.location === undefined).length;
@@ -1872,6 +1886,11 @@ class WorksheetWriter<TWorkbook = WorkbookWriterLike> {
       }
     }
     this._claimValueLinks(row);
+    if (!this._noteBoxesSized) {
+      // The columns are fixed with the first row written, in either container.
+      this._noteBoxes.setSheet(columnToModel(this.columns) ?? [], this.properties);
+      this._noteBoxesSized = true;
+    }
     if (this._xlsb !== undefined) {
       this._writeRowXlsb(row);
       return;
@@ -1882,7 +1901,10 @@ class WorksheetWriter<TWorkbook = WorkbookWriterLike> {
       this.startedData = true;
     }
 
-    if (rowHasValues(row) || row.height != null) {
+    // Whether the row is written at all is `rowGetModel`'s rule, as for XLSB and the buffered writer: a row is written
+    // when anything in it is — a cell's value, style, note or link, or the row's own height, style, visibility or
+    // outline. Asking for a value or a height instead dropped all the rest of an empty row.
+    {
       const model = rowGetModel(row);
       if (!model) {
         return;
@@ -1956,8 +1978,9 @@ class WorksheetWriter<TWorkbook = WorkbookWriterLike> {
 
       if (options.comments.length) {
         this.hasComments = true;
-        this._sheetCommentsWriter.addComments(options.comments);
+        this._sheetCommentsWriter.addComments(options.comments, this._noteBoxes);
       }
+      this._noteBoxes.rowWritten(model.number, model.height);
     }
   }
 

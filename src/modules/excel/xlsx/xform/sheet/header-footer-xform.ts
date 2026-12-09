@@ -1,5 +1,6 @@
 import { BaseXform } from "@excel/xlsx/xform/base-xform";
 import { parseXsdBoolean } from "@excel/xlsx/xform/xsd-values";
+import { decodeOoxmlEscape, encodeOoxmlEscape } from "@utils/utils";
 import type { ParseOpenTag, XmlSink } from "@xml/types";
 
 export interface HeaderFooterModel {
@@ -64,7 +65,8 @@ class HeaderFooterXform extends BaseXform {
     if (Object.keys(attrs).length > 0 || children.length > 0) {
       xmlStream.openNode("headerFooter", attrs);
       for (const child of children) {
-        xmlStream.leafNode(child.name, undefined, child.text);
+        // Each is an `ST_Xstring`: a character XML cannot hold is written as its `_xHHHH_` escape, as Excel does.
+        xmlStream.leafNode(child.name, undefined, encodeOoxmlEscape(child.text));
       }
       xmlStream.closeNode();
     }
@@ -155,9 +157,16 @@ class HeaderFooterXform extends BaseXform {
       case "evenHeader":
       case "evenFooter":
       case "firstHeader":
-      case "firstFooter":
+      case "firstFooter": {
+        // The whole text has arrived, so an escape split across text events is decoded whole.
+        const key = this.currentNode;
+        const text = this.model[key];
+        if (typeof text === "string") {
+          this.model[key] = decodeOoxmlEscape(text);
+        }
         this.currentNode = undefined;
         return true;
+      }
 
       default:
         return false;

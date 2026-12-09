@@ -12,6 +12,7 @@
  * nothing — and a round trip could not see it, because it read back the *cached result* rather than the
  * expression.
  */
+import type { KeptAttributes } from "@excel/core/kept-attributes";
 import { isLambdaParameter } from "@excel/utils/future-functions";
 import {
   SHEET_STATE,
@@ -28,6 +29,7 @@ import {
   fileVersion,
   workbookProperties,
   type BookProtectionLike,
+  type CalcPropertiesLike,
   type WorkbookViewLike
 } from "@excel/xlsb/defaults";
 import {
@@ -74,13 +76,20 @@ export function writeWorkbookPart(
      * of sheets needs an entry the identity mapping does not contain. Deriving it here again would emit
      * a table the formulas were not encoded against, which is the same class of bug as emitting none.
      */
-    readonly externSheets?: readonly { readonly first: number; readonly last: number }[];
-    /** Iteration count and convergence delta, at the two established `BrtCalcProp` offsets. */
+    readonly externSheets?: readonly {
+      readonly first: number;
+      readonly last: number;
+      readonly supportingLink?: number;
+    }[];
+    /** The relationship ids of the external link parts, in the order the supporting links list them. */
+    readonly externalLinkRelIds?: readonly string[];
     /** The first workbook view. One `BrtBookView` is written, so later views are reported. */
     readonly views?: readonly WorkbookViewLike[];
     /** Structure, window and revision locks. */
     readonly protection?: BookProtectionLike;
-    readonly calcProperties?: { readonly iterateCount?: number; readonly iterateDelta?: number };
+    readonly calcProperties?: CalcPropertiesLike;
+    /** The `<workbookPr>` attributes kept as read (`@excel/core/kept-attributes`), which `BrtWbProp` holds. */
+    readonly workbookProperties?: KeptAttributes;
   } = {}
 ): WrittenWorkbook {
   // The order and the membership are Excel's. A workbook that opened straight into its sheet bundle
@@ -91,7 +100,10 @@ export function writeWorkbookPart(
     record("BrtFileVersion", fileVersion()),
     // Unconditional now. The epoch lives in bit 0, and a workbook read from a 1904 file and written
     // back without it would have every date silently shifted by four years.
-    record("BrtWbProp", workbookProperties(options.date1904 === true)),
+    record(
+      "BrtWbProp",
+      workbookProperties({ date1904: options.date1904 === true, kept: options.workbookProperties })
+    ),
     // **Immediately after `BrtWbProp`, before the book views.** This sat after `BrtCalcProp`, near the end of
     // the stream, and Excel would not open the file at all — not a repaired record, not a removed feature.
     // Moving the pair here is the whole fix; the records themselves were byte-correct, which is why nothing
@@ -186,16 +198,23 @@ export function writeWorkbookPart(
     unsupported.push(...encoded.lost.map(reason => `${name.name}: ${reason}`));
   }
 
-  if (options.formulaContext !== undefined && externSheetWasUsed(options.formulaContext)) {
+  const externalLinks = options.externalLinkRelIds ?? [];
+  if (
+    externalLinks.length > 0 ||
+    (options.formulaContext !== undefined && externSheetWasUsed(options.formulaContext))
+  ) {
     // The externals block, in the position every reference workbook puts it: after the sheet bundle and before
-    // the names, both of which it is needed by.
+    // the names, both of which it is needed by. This workbook, then each other workbook by its link part.
     records.push(record("BrtBeginExternals"), record("BrtSupSelf"));
+    for (const relId of externalLinks) {
+      records.push(record("BrtSupBookSrc", encodeWideString(relId)));
+    }
     const table =
       options.externSheets ?? sheets.map((_sheet, index) => ({ first: index, last: index }));
     const externSheets = new BinaryWriter().writeUint32(table.length);
     table.forEach(entry => {
       externSheets
-        .writeUint32(0) // iSupBook: this workbook
+        .writeUint32(entry.supportingLink ?? 0) // iSupBook: this workbook, or a link after it
         // Signed: -2 is the workbook-level entry a `PtgNameX` to another sheet's local name goes through.
         .writeInt32(entry.first) // itabFirst
         .writeInt32(entry.last); // itabLast

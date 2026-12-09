@@ -37,6 +37,13 @@ import type {
 } from "@excel/types";
 import { numFmtCode } from "@excel/utils/num-fmt-code";
 import { refuseDifferentialNumFmtId } from "@excel/utils/num-fmt-id";
+import {
+  DIFFERENTIAL_HORIZONTAL_ALIGNMENT,
+  DIFFERENTIAL_READING_ORDER,
+  DIFFERENTIAL_VERTICAL_ALIGNMENT,
+  textRotationName,
+  textRotationValue
+} from "@excel/xlsb/alignment";
 import { borderStyleName, borderStyleValue } from "@excel/xlsb/border";
 import { fillPatternName, fillPatternValue } from "@excel/xlsb/fill";
 import { SCHEME, UNDERLINE, VERTICAL_ALIGN, nameOf, underlineValue } from "@excel/xlsb/font";
@@ -101,39 +108,12 @@ const BORDER_EDGE: readonly (readonly [number, keyof Borders])[] = [
   [PROPERTY.borderHorizontal, "horizontal"]
 ];
 
-/** `HorizAlign` — MS-XLSB 2.5.74, by value. A stated `general` resets alignment, so it is a value, not an absence. */
-const HORIZONTAL: readonly Alignment["horizontal"][] = [
-  "general",
-  "left",
-  "center",
-  "right",
-  "fill",
-  "justify",
-  "centerContinuous",
-  "distributed"
-];
-
-/** `VertAlign` — MS-XLSB 2.5.158. Unlike a cell format's table, `bottom` is a stated value here, not a default. */
-const VERTICAL: readonly Alignment["vertical"][] = [
-  "top",
-  "middle",
-  "bottom",
-  "justify",
-  "distributed"
-];
-
-/** `ReadingOrder` — MS-XLSB 2.5.114. A stated `context` resets the direction, so it too is a value. */
-const READING_ORDER: readonly Alignment["readingOrder"][] = ["context", "ltr", "rtl"];
-
 /** `relativeIndent` meaning "no relative indentation" — MS-XLSB 2.5.159, type 0x2A. */
 const NO_RELATIVE_INDENT = 0xff;
 
 /** `Bold` — MS-XLSB 2.5.6. An enumeration of two weights, not a flag. */
 const WEIGHT_BOLD = 0x02bc;
 const WEIGHT_NORMAL = 0x0190;
-
-/** `XFPropTextRotation` for vertically stacked text — MS-XLSB 2.5.165. */
-const ROTATION_VERTICAL = 0xff;
 
 /** `fNewBorder`, bit 15 of `BrtDXF`'s flag word: the inner-border types 0x0B and 0x0C are permitted. */
 const DXF_NEW_BORDER = 0x8000;
@@ -200,6 +180,9 @@ const COLOR_TYPE = {
   theme: 0x03,
   notSet: 0x04
 } as const;
+
+/** `icv` 64, the system foreground: the automatic colour's index. */
+const SYSTEM_FOREGROUND = 0x40;
 
 /** What {@link encodeDxf} produced. */
 export interface DxfEncoding {
@@ -500,7 +483,9 @@ function encodeBorders(
     add(
       type,
       concatUint8Arrays([
-        xfPropColor(value.color ?? fallback),
+        // An edge with no colour is drawn in the automatic one. Excel writes it that way, and refuses to save a
+        // workbook whose edge with a line says "no colour" instead: it opens the file, then fails every save.
+        xfPropColor(value.color ?? fallback, "automatic"),
         u16(borderStyleValue(value.style as BorderStyle | undefined))
       ])
     );
@@ -534,8 +519,18 @@ function encodeAlignment(
       add(type, u8(index));
     }
   };
-  enumerated(PROPERTY.horizontalAlignment, HORIZONTAL, alignment.horizontal, "horizontal");
-  enumerated(PROPERTY.verticalAlignment, VERTICAL, alignment.vertical, "vertical");
+  enumerated(
+    PROPERTY.horizontalAlignment,
+    DIFFERENTIAL_HORIZONTAL_ALIGNMENT,
+    alignment.horizontal,
+    "horizontal"
+  );
+  enumerated(
+    PROPERTY.verticalAlignment,
+    DIFFERENTIAL_VERTICAL_ALIGNMENT,
+    alignment.vertical,
+    "vertical"
+  );
   if (alignment.textRotation !== undefined) {
     const rotation = textRotationValue(alignment.textRotation);
     if (rotation === undefined) {
@@ -552,7 +547,12 @@ function encodeAlignment(
       dropped.push("alignment.indent");
     }
   }
-  enumerated(PROPERTY.readingOrder, READING_ORDER, alignment.readingOrder, "readingOrder");
+  enumerated(
+    PROPERTY.readingOrder,
+    DIFFERENTIAL_READING_ORDER,
+    alignment.readingOrder,
+    "readingOrder"
+  );
   flag(PROPERTY.wrapText, alignment.wrapText);
   flag(PROPERTY.shrinkToFit, alignment.shrinkToFit);
   if (alignment.justifyLastLine !== undefined) {
@@ -575,20 +575,6 @@ function encodeAlignment(
   }
 }
 
-/**
- * `trot` for the model's rotation: 0–90 counter-clockwise as itself, and the model's -1…-90 (clockwise) as
- * 91–180 — the same mapping the XLSX `textRotation` attribute uses.
- */
-function textRotationValue(rotation: number | "vertical"): number | undefined {
-  if (rotation === "vertical") {
-    return ROTATION_VERTICAL;
-  }
-  if (!Number.isInteger(rotation) || rotation < -90 || rotation > 90) {
-    return undefined;
-  }
-  return rotation >= 0 ? rotation : 90 - rotation;
-}
-
 /** One `XFProp`: a type, the size of the *whole* structure, then the blob. */
 function xfProp(type: number, blob: Uint8Array): Uint8Array {
   return concatUint8Arrays([
@@ -604,7 +590,10 @@ function xfProp(type: number, blob: Uint8Array): Uint8Array {
  * An `XFPropColor` — MS-XLSB 2.5.161. Eight bytes: `fValidRGBA` and `xclrType` sharing a byte, `icv`, the tint,
  * then `LongRGBA`.
  */
-function xfPropColor(color: Partial<Color> | undefined): Uint8Array {
+function xfPropColor(
+  color: Partial<Color> | undefined,
+  absent: "notSet" | "automatic" = "notSet"
+): Uint8Array {
   const writer = new BinaryWriter();
   if (color?.theme !== undefined) {
     writer.writeUint8(COLOR_TYPE.theme << 1).writeUint8(color.theme & 0xff);
@@ -614,6 +603,10 @@ function xfPropColor(color: Partial<Color> | undefined): Uint8Array {
   } else if (color?.indexed !== undefined) {
     // A palette colour. It used to be written "not set", so an indexed fill came back with no colour.
     writer.writeUint8(COLOR_TYPE.indexed << 1).writeUint8(color.indexed & 0xff);
+  } else if (absent === "automatic") {
+    // `fValidRGBA` with the automatic type and the system foreground, `icv` 64 — what Excel writes for an edge it
+    // was given no colour for.
+    writer.writeUint8(0x01 | (COLOR_TYPE.automatic << 1)).writeUint8(SYSTEM_FOREGROUND);
   } else {
     writer.writeUint8(COLOR_TYPE.notSet << 1).writeUint8(0);
   }
@@ -777,7 +770,7 @@ export function readDxf(
         edge("diagonal").down = bool();
         break;
       case PROPERTY.horizontalAlignment: {
-        const value = HORIZONTAL[byte()];
+        const value = DIFFERENTIAL_HORIZONTAL_ALIGNMENT[byte()];
         if (value === undefined) {
           unread.push("horizontal alignment");
         } else {
@@ -786,7 +779,7 @@ export function readDxf(
         break;
       }
       case PROPERTY.verticalAlignment: {
-        const value = VERTICAL[byte()];
+        const value = DIFFERENTIAL_VERTICAL_ALIGNMENT[byte()];
         if (value === undefined) {
           unread.push("vertical alignment");
         } else {
@@ -795,16 +788,12 @@ export function readDxf(
         break;
       }
       case PROPERTY.textRotation: {
-        const trot = byte();
-        if (trot === ROTATION_VERTICAL) {
-          alignment.textRotation = "vertical";
-        } else if (trot <= 90) {
-          alignment.textRotation = trot;
-        } else if (trot <= 180) {
-          alignment.textRotation = 90 - trot;
-        } else {
+        const rotation = textRotationName(byte());
+        if (rotation === undefined) {
           // 254 is "context dependent", which the model has no word for.
           unread.push("text rotation");
+        } else {
+          alignment.textRotation = rotation;
         }
         break;
       }
@@ -812,7 +801,7 @@ export function readDxf(
         alignment.indent = view.getUint16(at, true);
         break;
       case PROPERTY.readingOrder: {
-        const value = READING_ORDER[byte()];
+        const value = DIFFERENTIAL_READING_ORDER[byte()];
         if (value === undefined) {
           unread.push("reading order");
         } else {

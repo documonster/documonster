@@ -35,6 +35,7 @@ import { borderStyleValue } from "@excel/xlsb/border";
 import { fillPatternValue } from "@excel/xlsb/fill";
 import { DEFAULT_FONT, FONT_FLAGS, fontCharsetWritten, underlineValue } from "@excel/xlsb/font";
 import { type CellFormatTable, type InternedFormat, type NamedStyleLike } from "@excel/xlsb/styles";
+import type { XfFlags } from "@excel/xlsb/write/types";
 import { builtinNumberFormatId } from "@excel/xlsx/defaultnumformats";
 import { BinaryWriter, concatUint8Arrays } from "@utils/binary";
 
@@ -196,6 +197,7 @@ export function buildStyleRecords(options: {
       protection: facets?.protection,
       border: facets?.border,
       fill: facets?.fill,
+      xfFlags: facets?.xfFlags,
       icv
     });
   };
@@ -397,6 +399,7 @@ function encodeXf(options: {
   readonly protection?: Partial<Protection>;
   readonly border?: Partial<Borders>;
   readonly fill?: Fill;
+  readonly xfFlags?: XfFlags | undefined;
   readonly icv: (
     color: Partial<{ argb: string; theme: number }> | undefined,
     automatic: number
@@ -410,6 +413,10 @@ function encodeXf(options: {
   }
   if (options.style) {
     flags |= 0x0004;
+  }
+  // `f123Prefix`: XLSX's `quotePrefix`, which Excel for Mac writes as this bit.
+  if (options.xfFlags?.quotePrefix === true) {
+    flags |= 0x0008;
   }
   flags |= (options.parent & 0x0fff) << 4;
 
@@ -456,26 +463,33 @@ function encodeXf(options: {
     background = pattern === 1 ? SYSTEM_BACKGROUND : icv(fill.bgColor, SYSTEM_BACKGROUND);
   }
 
-  return new BinaryWriter()
-    .writeUint16(options.font)
-    .writeUint16(options.format)
-    .writeUint16(flags)
-    .writeUint8(alignByte)
-    .writeUint8(rotation)
-    .writeUint8(indentByte)
-    .writeUint8(usedByte)
-    .writeUint16(left.style | (right.style << 4) | (top.style << 8) | (bottom.style << 12))
-    .writeUint16((left.color & 0x7f) | ((right.color & 0x7f) << 7) | (diagonalDirection << 14))
-    .writeUint32(
-      ((top.color & 0x7f) |
-        ((bottom.color & 0x7f) << 7) |
-        ((diagonalColor & 0x7f) << 14) |
-        ((diagonalStyle & 0x0f) << 21) |
-        ((pattern & 0x3f) << 26)) >>>
-        0
-    )
-    .writeUint16((foreground & 0x7f) | ((background & 0x7f) << 7))
-    .toUint8Array();
+  return (
+    new BinaryWriter()
+      .writeUint16(options.font)
+      .writeUint16(options.format)
+      .writeUint16(flags)
+      .writeUint8(alignByte)
+      .writeUint8(rotation)
+      .writeUint8(indentByte)
+      .writeUint8(usedByte)
+      .writeUint16(left.style | (right.style << 4) | (top.style << 8) | (bottom.style << 12))
+      .writeUint16((left.color & 0x7f) | ((right.color & 0x7f) << 7) | (diagonalDirection << 14))
+      .writeUint32(
+        ((top.color & 0x7f) |
+          ((bottom.color & 0x7f) << 7) |
+          ((diagonalColor & 0x7f) << 14) |
+          ((diagonalStyle & 0x0f) << 21) |
+          ((pattern & 0x3f) << 26)) >>>
+          0
+      )
+      // `fSxButton`, bit 14: XLSX's `pivotButton`.
+      .writeUint16(
+        (foreground & 0x7f) |
+          ((background & 0x7f) << 7) |
+          (options.xfFlags?.pivotButton === true ? 0x4000 : 0)
+      )
+      .toUint8Array()
+  );
 }
 
 /** `trot`: 0–90 counter-clockwise, 91–180 clockwise (90 + degrees), 255 stacked. */
@@ -550,9 +564,9 @@ function encodeXfExtensions(
 ): Uint8Array | undefined {
   const fill = facets?.fill;
   const border = facets?.border;
-  // The font scheme is deliberately not stated: it names the theme's fonts, and a `.xls` written here carries no
-  // theme, so Excel would resolve `minor` against its own current default theme (Aptos Narrow) instead of keeping the
-  // font the record names. Verified against Excel 16 for Mac.
+  // The font scheme is deliberately not stated: it names the theme's fonts, and Excel resolves a stated `minor` against
+  // a theme rather than keeping the font the record names — with no theme in the file, against its own current default
+  // (Aptos Narrow, Excel 16 for Mac). Left out, the font is the one the record names whatever theme Excel reads.
   return encodeColorExtProps([
     [0x04, fill?.type === "pattern" ? fill.fgColor : undefined],
     [0x05, fill?.type === "pattern" ? fill.bgColor : undefined],

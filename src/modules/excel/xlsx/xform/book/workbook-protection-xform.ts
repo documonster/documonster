@@ -1,4 +1,5 @@
 import { BaseXform } from "@excel/xlsx/xform/base-xform";
+import { parseXsdBoolean } from "@excel/xlsx/xform/xsd-values";
 import type { ParseOpenTag, XmlSink } from "@xml/types";
 
 interface WorkbookProtectionModel {
@@ -58,9 +59,9 @@ class WorkbookProtectionXform extends BaseXform {
       case this.tag: {
         const a = node.attributes;
         this.model = {
-          lockStructure: a.lockStructure === "1" || undefined,
-          lockWindows: a.lockWindows === "1" || undefined,
-          lockRevision: a.lockRevision === "1" || undefined,
+          lockStructure: parseXsdBoolean(a.lockStructure) || undefined,
+          lockWindows: parseXsdBoolean(a.lockWindows) || undefined,
+          lockRevision: parseXsdBoolean(a.lockRevision) || undefined,
           workbookPassword: a.workbookPassword || undefined,
           revisionsPassword: a.revisionsPassword || undefined
         } as WorkbookProtectionModel;

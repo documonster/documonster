@@ -11,7 +11,7 @@
  * - Quadratic blowup
  */
 
-import { decodeOoxmlEscape } from "@utils/utils";
+import { decodeOoxmlEscape, encodeOoxmlAttr, encodeOoxmlEscape } from "@utils/utils";
 import { parseXml } from "@xml/dom";
 import { xmlDecode, xmlEncode, validateXmlName } from "@xml/encode";
 import { XmlError, XmlParseError, XmlWriteError, isXmlError, isXmlParseError } from "@xml/errors";
@@ -855,40 +855,25 @@ describe("Invalid XML 1.0 character rejection", () => {
 // =============================================================================
 
 describe("OOXML _xHHHH_ escape security", () => {
-  it("rejects NUL character _x0000_", () => {
-    const result = decodeOoxmlEscape("hello_x0000_world");
-    expect(result).toBe("hello_x0000_world"); // left as-is
-  });
-
-  it("rejects control character _x0001_", () => {
-    const result = decodeOoxmlEscape("_x0001_");
-    expect(result).toBe("_x0001_");
-  });
-
-  it("rejects DEL character _x007F_", () => {
-    const result = decodeOoxmlEscape("_x007F_");
-    expect(result).toBe("_x007F_");
-  });
-
-  it("rejects lone surrogate _xD800_", () => {
-    const result = decodeOoxmlEscape("_xD800_");
-    expect(result).toBe("_xD800_");
-  });
-
-  it("rejects lone surrogate _xDFFF_", () => {
-    const result = decodeOoxmlEscape("_xDFFF_");
-    expect(result).toBe("_xDFFF_");
-  });
-
-  it("rejects FFFE noncharacter _xFFFE_", () => {
-    const result = decodeOoxmlEscape("_xFFFE_");
-    expect(result).toBe("_xFFFE_");
-  });
-
-  it("rejects FFFF noncharacter _xFFFF_", () => {
-    const result = decodeOoxmlEscape("_xFFFF_");
-    expect(result).toBe("_xFFFF_");
-  });
+  // A character XML 1.0 cannot hold is what the escape exists for: it is decoded to the character, and the encoder
+  // writes it back as the escape, so the markup never carries it raw.
+  const illegal: [string, string][] = [
+    ["_x0000_", "\u0000"],
+    ["_x0001_", "\u0001"],
+    ["_x001A_", "\u001A"],
+    ["_x007F_", "\u007F"],
+    ["_xD800_", "\uD800"],
+    ["_xDFFF_", "\uDFFF"],
+    ["_xFFFE_", "\uFFFE"],
+    ["_xFFFF_", "\uFFFF"]
+  ];
+  for (const [escape, char] of illegal) {
+    it(`decodes ${escape} and writes it back escaped, never raw`, () => {
+      expect(decodeOoxmlEscape(`hello${escape}world`)).toBe(`hello${char}world`);
+      expect(encodeOoxmlEscape(`hello${char}world`)).toBe(`hello${escape}world`);
+      expect(encodeOoxmlAttr(`hello${char}world`)).toBe(`hello${escape}world`);
+    });
+  }
 
   it("accepts valid characters like TAB _x0009_", () => {
     const result = decodeOoxmlEscape("_x0009_");

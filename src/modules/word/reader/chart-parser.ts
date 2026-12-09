@@ -6,6 +6,7 @@
  * opaque chart drawings with parsed Chart instances.
  */
 
+import { parseXsdBoolean } from "@utils/xsd-boolean";
 import { NS_A, NS_C_CHART, NS_R } from "@word/constants";
 import { WRITTEN, readToken } from "@word/core/argument-checks";
 import {
@@ -303,10 +304,27 @@ interface ReadGroup {
   readonly seriesEls: readonly XmlElement[];
 }
 
+/**
+ * An axis id (`c:axId`, `xsd:unsignedInt`) as the number it is, so a group and the axis it names agree however each
+ * spells it: `+1` and `01` name the axis `1` does.
+ */
+function axisIdOf(el: XmlElement): string {
+  const text = el.attributes["val"] ?? "";
+  return /^\s*\+?\d+\s*$/.test(text) ? String(Number(text)) : text;
+}
+
+/**
+ * A chart's `CT_Boolean` element: its `val` is an `xsd:boolean` that defaults to **true**, so `<c:delete/>` deletes and
+ * `"true"` is as true as `"1"`; `undefined` where the element is absent.
+ */
+function chartBoolean(el: XmlElement | undefined): boolean | undefined {
+  return el === undefined ? undefined : (parseXsdBoolean(el.attributes["val"]) ?? true);
+}
+
 function readGroupType(el: XmlElement, seriesEls: readonly XmlElement[]): ChartType {
   const tag = localName(el.name);
   const val = (name: string) => findChartChild(el, name)?.attributes["val"];
-  const wireframe = val("wireframe") === "1" || val("wireframe") === "true";
+  const wireframe = chartBoolean(findChartChild(el, "wireframe")) === true;
   let type = resolveChartType(tag, val("grouping"), val("barDir"), {
     radarStyle: val("radarStyle"),
     wireframe
@@ -389,7 +407,7 @@ function parseChartXml(
     const seriesEls = elementChildren(el).filter(child => localName(child.name) === "ser");
     const axIds = elementChildren(el)
       .filter(child => localName(child.name) === "axId")
-      .map(child => child.attributes["val"] ?? "");
+      .map(child => axisIdOf(child));
     const primary = groups[0]?.axIds;
     const secondary = primary !== undefined && (axIds[0] !== primary[0] || axIds[1] !== primary[1]);
     groups.push({
@@ -441,7 +459,8 @@ function parseChartXml(
   const axisEls = elementChildren(plotAreaEl)
     .filter(el => AXIS_TAGS.has(localName(el.name)))
     .map(el => {
-      const id = findChartChild(el, "axId")?.attributes["val"] ?? "";
+      const axIdEl = findChartChild(el, "axId");
+      const id = axIdEl ? axisIdOf(axIdEl) : "";
       const role = localName(el.name) === "serAx" ? undefined : roleOf(id);
       return {
         el,
@@ -611,7 +630,7 @@ function readGroupDataLabels(chartDLblsEl: XmlElement | undefined): ChartDataLab
   }
   const dl: Mutable<ChartDataLabels> = {};
   let hasDl = false;
-  const on = (name: string) => findChartChild(chartDLblsEl, name)?.attributes["val"] === "1";
+  const on = (name: string) => chartBoolean(findChartChild(chartDLblsEl, name)) === true;
   if (on("showVal")) {
     dl.showValue = true;
     hasDl = true;
@@ -786,7 +805,7 @@ function parseChartSeries(serEl: XmlElement, chartTag: string): ChartSeries | un
   const dLblsEl = findChartChild(serEl, "dLbls");
   if (dLblsEl) {
     const showValEl = findChartChild(dLblsEl, "showVal");
-    if (showValEl?.attributes["val"] === "1") {
+    if (chartBoolean(showValEl) === true) {
       showDataLabels = true;
     }
   }
@@ -804,9 +823,9 @@ function parseChartSeries(serEl: XmlElement, chartTag: string): ChartSeries | un
       ? parseInt(periodEl.attributes["val"], 10)
       : undefined;
     const dispEqEl = findChartChild(trendlineEl, "dispEq");
-    const displayEquation = dispEqEl?.attributes["val"] === "1";
+    const displayEquation = chartBoolean(dispEqEl) === true;
     const dispRSqEl = findChartChild(trendlineEl, "dispRSqr");
-    const displayRSquared = dispRSqEl?.attributes["val"] === "1";
+    const displayRSquared = chartBoolean(dispRSqEl) === true;
     trendline = {
       type: trendlineType,
       ...(order !== undefined && Number.isFinite(order) && { order }),
@@ -898,7 +917,7 @@ function parseChartAxis(axEl: XmlElement): ChartAxis | undefined {
 
   // Hidden
   const deleteEl = findChartChild(axEl, "delete");
-  if (deleteEl?.attributes["val"] === "1") {
+  if (chartBoolean(deleteEl) === true) {
     axis.hidden = true;
     hasAny = true;
   }

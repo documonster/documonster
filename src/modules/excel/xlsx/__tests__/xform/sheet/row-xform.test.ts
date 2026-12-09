@@ -33,12 +33,14 @@ const expectations = [
     },
     xml: '<row r="1" spans="1:1"><c r="A1"><v>5</v></c></row>',
     parsedModel: {
+      collapsed: false,
       number: 1,
       min: 1,
       max: 1,
       cells: [{ address: "A1", type: Enums.ValueType.Number, value: 5 }]
     },
     reconciledModel: {
+      collapsed: false,
       number: 1,
       min: 1,
       max: 1,
@@ -65,10 +67,12 @@ const expectations = [
     },
     xml: '<row r="1"><c r="A1"><v>5</v></c></row>',
     parsedModel: {
+      collapsed: false,
       number: 1,
       cells: [{ address: "A1", type: Enums.ValueType.Number, value: 5 }]
     },
     reconciledModel: {
+      collapsed: false,
       number: 1,
       cells: [{ address: "A1", type: Enums.ValueType.Number, value: 5 }],
       style: {}
@@ -100,6 +104,7 @@ const expectations = [
     },
     xml: '<row r="2" spans="1:1" s="1" customFormat="1"><c r="A2"><v>5</v></c></row>',
     parsedModel: {
+      collapsed: false,
       number: 2,
       min: 1,
       max: 1,
@@ -107,6 +112,7 @@ const expectations = [
       styleId: 1
     },
     reconciledModel: {
+      collapsed: false,
       number: 2,
       min: 1,
       max: 1,
@@ -184,6 +190,7 @@ const expectations = [
     },
     xml: '<row r="1" ht="30" customHeight="1" spans="1:1"><c r="A1"><v>5</v></c></row>',
     parsedModel: {
+      collapsed: false,
       number: 1,
       min: 1,
       max: 1,
@@ -192,6 +199,7 @@ const expectations = [
       cells: [{ address: "A1", type: Enums.ValueType.Number, value: 5 }]
     },
     reconciledModel: {
+      collapsed: false,
       number: 1,
       min: 1,
       max: 1,
@@ -223,12 +231,14 @@ const expectations = [
     },
     xml: '<row r="1" ht="1" spans="1:1"><c r="A1"><v>5</v></c></row>',
     parsedModel: {
+      collapsed: false,
       number: 1,
       min: 1,
       max: 1,
       cells: [{ address: "A1", type: Enums.ValueType.Number, value: 5 }]
     },
     reconciledModel: {
+      collapsed: false,
       number: 1,
       min: 1,
       max: 1,
@@ -270,6 +280,7 @@ const expectations = [
     create: () => new RowXform(),
     xml: '<row r="3" ht="25" spans="1:1"><c r="A3"><v>10</v></c></row>',
     parsedModel: {
+      collapsed: false,
       number: 3,
       min: 1,
       max: 1,

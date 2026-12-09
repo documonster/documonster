@@ -12,6 +12,11 @@ import { PreservedSubtreeXform } from "@excel/xlsx/xform/preserved-xml-xform";
 import { AutoFilterXform } from "@excel/xlsx/xform/table/auto-filter-xform";
 import { TableColumnXform } from "@excel/xlsx/xform/table/table-column-xform";
 import { TableStyleInfoXform } from "@excel/xlsx/xform/table/table-style-info-xform";
+import {
+  formatXstringAttribute,
+  parseXsdUnsignedInt,
+  parseXstring
+} from "@excel/xlsx/xform/xsd-values";
 import type { ParseOpenTag, XmlSink } from "@xml/types";
 import { StdDocAttributes } from "@xml/writer";
 
@@ -73,8 +78,19 @@ const MODELLED_TABLE_ATTRIBUTES = new Set([
  * their target parts or styles may not survive the workbook round trip.
  */
 function shouldPreserveTableAttribute(name: string): boolean {
-  return name.startsWith("xmlns:") || name === "mc:Ignorable" || name === "totalsRowShown";
+  return (
+    name.startsWith("xmlns:") || name === "mc:Ignorable" || PRESERVED_TABLE_ATTRIBUTES.has(name)
+  );
 }
+
+/** The flags and text a table states that reference nothing outside it, so survive any round trip as they are. */
+const PRESERVED_TABLE_ATTRIBUTES = new Set([
+  "totalsRowShown",
+  "insertRow",
+  "insertRowShift",
+  "published",
+  "comment"
+]);
 
 interface TableXformOptions {
   styles?: {
@@ -130,8 +146,8 @@ class TableXform extends BaseXform<TableModel> {
       // them, and must not override the attributes the model owns.
       ...model.rawAttributes,
       id: model.id,
-      name: model.name,
-      displayName: model.displayName || model.name,
+      name: formatXstringAttribute(model.name),
+      displayName: formatXstringAttribute(model.displayName || model.name),
       ref: model.tableRef,
       totalsRowCount: model.totalsRow ? "1" : undefined,
       // Excel doesn't output headerRowCount when it's 1 (default) or when there's a header row
@@ -167,12 +183,14 @@ class TableXform extends BaseXform<TableModel> {
       case this.tag:
         this.reset();
         this.model = {
-          name: attributes.name,
-          displayName: attributes.displayName || attributes.name,
+          // `name` is optional in the schema and `displayName` required: a table with no `name` is known by its
+          // display name, which is the one formulas use.
+          name: parseXstring(attributes.name ?? attributes.displayName),
+          displayName: parseXstring(attributes.displayName || attributes.name),
           tableRef: attributes.ref,
-          totalsRow: attributes.totalsRowCount === "1",
-          // ECMA-376: headerRowCount defaults to 1, so missing attribute means has header
-          headerRow: attributes.headerRowCount !== "0"
+          // Both are `xsd:unsignedInt`: `totalsRowCount` defaults to 0, `headerRowCount` to 1.
+          totalsRow: (parseXsdUnsignedInt(attributes.totalsRowCount) ?? 0) > 0,
+          headerRow: (parseXsdUnsignedInt(attributes.headerRowCount) ?? 1) > 0
         };
         {
           const rawAttributes: Record<string, string> = {};

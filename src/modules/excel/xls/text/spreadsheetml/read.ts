@@ -46,21 +46,20 @@ import { applyPrintName, type PrintSetup, splitPrintAreaInput } from "@excel/cor
 import { attachHyperlink } from "@excel/core/sheet-hyperlinks";
 import { getWorksheets, type WorkbookData } from "@excel/core/workbook-core";
 import { addWorksheet, createWorkbook, setDefaultFont } from "@excel/core/workbook.browser";
-import type { WorksheetData } from "@excel/core/worksheet-core";
+import {
+  setColumnFormatAsRead,
+  setRowFormatAsRead,
+  type WorksheetData
+} from "@excel/core/worksheet-core";
 import { ExcelUnsupportedFeatureError, XlsParseError } from "@excel/errors";
 import { getValue, setNote, setStyle, setValue } from "@excel/surface/cell";
-import {
-  setHidden as setColumnHidden,
-  setStyle as setColumnStyle,
-  setWidth as setColumnWidth
-} from "@excel/surface/column";
+import { setHidden as setColumnHidden, setWidth as setColumnWidth } from "@excel/surface/column";
 import { add as addValidation } from "@excel/surface/data-validation";
 import { setModel as setDefinedNames } from "@excel/surface/defined-names";
 import {
   setHeight as setRowHeight,
   isHidden as isRowHidden,
-  setHidden as setRowHidden,
-  setStyle as setRowStyle
+  setHidden as setRowHidden
 } from "@excel/surface/row";
 import { freeze, merge, setAutoFilter } from "@excel/surface/worksheet";
 import type {
@@ -774,7 +773,7 @@ class Reader {
             }
             if (styleId !== undefined) {
               columnStyles.set(c, styleId);
-              setColumnStyle(ws, c, style!);
+              setColumnFormatAsRead(ws as WorksheetData, c, style!);
             }
           }
         }
@@ -798,7 +797,7 @@ class Reader {
               setRowHidden(ws, r, true);
             }
             if (rowStyle !== undefined) {
-              setRowStyle(ws, r, style!);
+              setRowFormatAsRead(ws as WorksheetData, r, style!);
             }
           }
         }

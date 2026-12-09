@@ -29,6 +29,19 @@ describe("BUG-7+8: parseSpPr handles malformed XML", () => {
   });
 });
 
+describe("parseSpPr reads an effect's xsd:boolean flags in either spelling", () => {
+  it.each(["1", "true"])("grow and rotWithShape written %j", spelling => {
+    const rawXml =
+      `<c:spPr><a:effectLst><a:blur rad="5" grow="${spelling}"/>` +
+      `<a:outerShdw blurRad="1" dist="2" dir="3" rotWithShape="${spelling}"><a:srgbClr val="000000"/></a:outerShdw>` +
+      `<a:reflection blurRad="1" rotWithShape="${spelling}"/></a:effectLst></c:spPr>`;
+    const effects = DrawingMl.parseSpPr({ _rawXml: rawXml } as any).effectList as any;
+    expect(effects.blur.grow).toBe(true);
+    expect(effects.outerShadow.rotateWithShape).toBe(true);
+    expect(effects.reflection.rotateWithShape).toBe(true);
+  });
+});
+
 describe("BUG-11: funnel chart has no axes", () => {
   it("funnel chartEx has no axes", () => {
     const m = ChartEx.createModel({

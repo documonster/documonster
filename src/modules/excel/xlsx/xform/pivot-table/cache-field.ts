@@ -1,5 +1,6 @@
 import type { CacheField as CacheFieldType, SharedItemValue } from "@excel/core/pivot-table-types";
 import { isPivotError } from "@excel/core/pivot-table-types";
+import { encodeOoxmlAttr } from "@utils/utils";
 import { xmlEncode } from "@xml/encode";
 
 /**
@@ -25,7 +26,8 @@ function renderCacheField(cf: CacheFieldType): string {
   // Shared Items: http://www.datypic.com/sc/ooxml/e-ssml_sharedItems-1.html
 
   // Escape XML special characters in name attribute
-  const escapedName = xmlEncode(cf.name);
+  // `ST_Xstring`: `_xHHHH_`-escaped first, then entity-encoded.
+  const escapedName = xmlEncode(encodeOoxmlAttr(cf.name));
   const fmtId = cf.numFmtId ?? "0";
   // Extra unknown attributes for roundtrip preservation (e.g. caption, formula)
   const extraStr = buildExtraAttrsStr(cf.extraAttrs);
@@ -179,7 +181,7 @@ function renderSharedItemElements(sharedItems: SharedItemValue[]): string {
     if (item === null) {
       itemXmls.push("<m />");
     } else if (isPivotError(item)) {
-      itemXmls.push(`<e v="${xmlEncode(item.code)}" />`);
+      itemXmls.push(`<e v="${xmlEncode(encodeOoxmlAttr(item.code))}" />`);
     } else if (typeof item === "number") {
       if (Number.isFinite(item)) {
         itemXmls.push(`<n v="${item}" />`);
@@ -193,7 +195,7 @@ function renderSharedItemElements(sharedItems: SharedItemValue[]): string {
       itemXmls.push(`<d v="${formatDateForExcel(item)}" />`);
     } else {
       // string
-      itemXmls.push(`<s v="${xmlEncode(item)}" />`);
+      itemXmls.push(`<s v="${xmlEncode(encodeOoxmlAttr(item))}" />`);
     }
   }
   return itemXmls.join("");

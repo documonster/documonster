@@ -103,9 +103,20 @@ export interface NoteConfig {
   margins?: { insetmode?: string; inset?: number[] };
   protection?: { locked?: string; lockText?: string };
   editAs?: string;
+  /** The box's anchor as a file stated it (a VML `x:Anchor`), kept as read; nothing writes it — `left` and `top` do. */
   anchor?: string;
+  /** The box's width in points; absent, a new note's. */
   width?: number;
+  /** The box's height in points; absent, a new note's. */
   height?: number;
+  /**
+   * Where the box's left edge is, in points from the left edge of the note's cell — negative to its left. Absent
+   * (with `top`), the box is where Excel puts a new note's: a column right of the cell, a row above it. Measured from
+   * the cell, so the box moves with its cell when rows or columns are inserted, as Excel moves it.
+   */
+  left?: number;
+  /** Where the box's top edge is, in points from the top of the note's cell — negative above it. See `left`. */
+  top?: number;
 }
 
 export interface NoteModel {
@@ -260,11 +271,38 @@ export interface CellData {
   _formulaGhostOwner?: string;
 }
 
+/** Whether a row's or column's own style sets anything: whether it has a format of its own. */
+export function styleHasFormat(style: Partial<Style> | undefined): boolean {
+  return (
+    style !== undefined &&
+    (style.styleName !== undefined ||
+      style.numFmt !== undefined ||
+      numFmtIdOf(style) !== undefined ||
+      hasOwnKeys(style.font) ||
+      hasOwnKeys(style.fill) ||
+      hasOwnKeys(style.border) ||
+      hasOwnKeys(style.alignment) ||
+      hasOwnKeys(style.protection))
+  );
+}
+
+const NO_STYLE: Partial<Style> = Object.freeze({});
+
+/**
+ * The style a cell the sheet does not hold has, given its row's and its column's: **the row's, whole, when the row has
+ * a format, else the column's** — what Excel shows such a cell in. Taking each facet from the row and the rest from
+ * the column showed a cell under a bold row and a yellow column as both, where Excel shows it bold and unfilled. A
+ * cell at such an intersection that has both is one the sheet holds: the row and column setters create it as Excel
+ * does when either is formatted over the other (`coverFormattedColumns`, `coverFormattedRows`).
+ */
 export function mergeCellStyle(
   rowStyle: Partial<Style>,
   colStyle: Partial<Style>,
   style: Partial<Style>
 ): Partial<Style> {
+  if (styleHasFormat(rowStyle)) {
+    colStyle = NO_STYLE;
+  }
   const styleName = (rowStyle && rowStyle.styleName) || (colStyle && colStyle.styleName);
   if (styleName) {
     style.styleName = styleName;

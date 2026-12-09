@@ -12,6 +12,7 @@ import { PARAGRAPH_MARK_REVISIONS, type ParagraphPropertiesScope } from "@word/c
 import type { Mutable } from "@word/core/internal-utils";
 import {
   attrInt,
+  attrOnOff,
   attrVal,
   boolToggle,
   findChildNs,
@@ -73,17 +74,21 @@ function parseParagraphProperties(
     ) as ParagraphProperties["alignment"];
   }
 
-  if (findChildNs(pPrEl, "keepNext")) {
-    pPr.keepNext = true;
+  const keepNextValue = boolToggle(pPrEl, "keepNext");
+  if (keepNextValue !== undefined) {
+    pPr.keepNext = keepNextValue;
   }
-  if (findChildNs(pPrEl, "keepLines")) {
-    pPr.keepLines = true;
+  const keepLinesValue = boolToggle(pPrEl, "keepLines");
+  if (keepLinesValue !== undefined) {
+    pPr.keepLines = keepLinesValue;
   }
-  if (findChildNs(pPrEl, "pageBreakBefore")) {
-    pPr.pageBreakBefore = true;
+  const pageBreakBeforeValue = boolToggle(pPrEl, "pageBreakBefore");
+  if (pageBreakBeforeValue !== undefined) {
+    pPr.pageBreakBefore = pageBreakBeforeValue;
   }
-  if (findChildNs(pPrEl, "bidi")) {
-    pPr.bidi = true;
+  const bidiValue = boolToggle(pPrEl, "bidi");
+  if (bidiValue !== undefined) {
+    pPr.bidi = bidiValue;
   }
 
   // New boolean toggles
@@ -458,9 +463,9 @@ function parseSectionProperties(
     const cols: Mutable<SectionColumns> = {};
     cols.space = attrInt(colsEl, "space");
     cols.count = attrInt(colsEl, "num");
-    const eqw = attrVal(colsEl, "equalWidth");
+    const eqw = attrOnOff(colsEl, "equalWidth");
     if (eqw !== undefined) {
-      cols.equalWidth = eqw === "1";
+      cols.equalWidth = eqw;
     }
     const sep = attrVal(colsEl, "sep");
     if (sep === "1" || sep === "true") {
@@ -476,7 +481,8 @@ function parseSectionProperties(
     sect.columns = cols;
   }
 
-  if (findChildNs(sectPrEl, "titlePg")) {
+  // Not inherited, so off is what absent is: `w:val="0"` reads as no flag.
+  if (boolToggle(sectPrEl, "titlePg") === true) {
     sect.titlePage = true;
   }
 

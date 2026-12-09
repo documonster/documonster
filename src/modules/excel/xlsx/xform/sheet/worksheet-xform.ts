@@ -9,6 +9,13 @@ import {
   normalizeLinkRef
 } from "@excel/core/hyperlink";
 import type { ImageModel } from "@excel/core/image";
+import {
+  hasKeptAttributes,
+  keepAttributes,
+  KEPT_ATTRIBUTES_KEY,
+  mergeKeptAttributes,
+  type KeptAttributes
+} from "@excel/core/kept-attributes";
 import { rangeCreate, rangeExpand } from "@excel/core/range";
 import { StyledBlankRuns, takeStyledBlanks } from "@excel/core/styled-blanks";
 import type { ConditionalFormattingRule } from "@excel/types";
@@ -24,6 +31,18 @@ import {
   preservedDrawingObjects,
   resolveMediaTarget
 } from "@excel/utils/drawing-utils";
+import {
+  headerImagePages,
+  headerImageShapeName,
+  parseHeaderImageShapeName
+} from "@excel/utils/header-image-section";
+import {
+  modelSheetPixels,
+  noteBoxSize,
+  notePosition,
+  noteVmlAnchor,
+  OOXML_SHEET_LIMITS
+} from "@excel/utils/note-geometry";
 import {
   chartRelTargetFromDrawing,
   chartExRelTargetFromDrawing,
@@ -48,10 +67,12 @@ import { allocateVmlShapeIds, createVmlShapeIdSpace } from "@excel/utils/vml-sha
 import type { VmlShapeIdSpace } from "@excel/utils/vml-shape-ids";
 import { RelType } from "@excel/xlsx/rel-type";
 import { BaseXform } from "@excel/xlsx/xform/base-xform";
+import { type VmlNoteShape, withVmlNote } from "@excel/xlsx/xform/comment/vml-note";
 import type { RelationshipModel } from "@excel/xlsx/xform/core/relationship-xform";
 import { joinFormControls, joinLegacyControls } from "@excel/xlsx/xform/drawing/form-control-join";
 import { GenericEchoXform } from "@excel/xlsx/xform/drawing/generic-echo-xform";
 import type { WriterNamespaces } from "@excel/xlsx/xform/fragment-namespaces";
+import { KEPT_ATTRIBUTE_DEFAULTS } from "@excel/xlsx/xform/kept-attribute-defaults";
 import { ListXform } from "@excel/xlsx/xform/list-xform";
 import { PreservedSubtreeXform } from "@excel/xlsx/xform/preserved-xml-xform";
 import { AutoFilterXform, resolveAutoFilterRef } from "@excel/xlsx/xform/sheet/auto-filter-xform";
@@ -654,6 +675,14 @@ function spanColumn(address: string | undefined): number | undefined {
   }
 }
 
+const NOTHING_MODELLED: ReadonlySet<string> = new Set();
+
+/** The attributes `holder` keeps, alone: for a writer that hands an element's xform a model built anew. */
+function keptOnly(holder: unknown): Record<string, unknown> {
+  const kept = (holder as Record<string, unknown> | undefined)?.[KEPT_ATTRIBUTES_KEY];
+  return kept === undefined ? {} : { [KEPT_ATTRIBUTES_KEY]: kept };
+}
+
 class WorkSheetXform extends BaseXform {
   get writerNamespaces(): WriterNamespaces {
     return WORKSHEET_WRITER_NAMESPACES;
@@ -672,6 +701,8 @@ class WorkSheetXform extends BaseXform {
   declare public parser?: BaseXform;
   declare private namespaceAttributes?: Record<string, string>;
   declare private mcIgnorable?: string;
+  /** A `<sheetCalcPr>`'s attributes, kept whole. */
+  declare private sheetCalcPr?: KeptAttributes;
 
   static WORKSHEET_ATTRIBUTES = {
     xmlns: "http://schemas.openxmlformats.org/spreadsheetml/2006/main",
@@ -891,8 +922,16 @@ class WorkSheetXform extends BaseXform {
       };
       rels.push(vmlDrawing);
 
+      const pixels = modelSheetPixels(model);
       model.comments.forEach(item => {
         item.refAddress = colCache.decodeAddress(item.ref);
+        item.vmlAnchor = noteVmlAnchor(
+          { row: item.refAddress.row - 1, col: item.refAddress.col - 1 },
+          noteBoxSize(item.note),
+          pixels,
+          OOXML_SHEET_LIMITS,
+          notePosition(item.note)
+        );
       });
 
       options.commentRefs.push({
@@ -1286,22 +1325,27 @@ class WorkSheetXform extends BaseXform {
     }
 
     if (headerImageMedia.length > 0) {
-      const preparedImages = headerImageMedia.flatMap((medium, index) => {
-        const bookImage = options.media[medium.imageId];
-        return bookImage
-          ? [
-              {
-                imageId: medium.imageId,
-                bookImage,
-                imageRelId: `rId${index + 1}`,
-                position: medium.position ?? "CH",
-                headerWidth: medium.headerWidth,
-                headerHeight: medium.headerHeight,
-                vmlShape: medium.vmlShape
-              }
-            ]
-          : [];
-      });
+      // One shape for each page set the picture is on, named for its section and pages (`LH`, `LHEVEN`, `LHFIRST`).
+      const preparedImages = headerImageMedia
+        .flatMap(medium =>
+          headerImagePages(medium.applyTo, model.headerFooter).map(pages => ({ medium, pages }))
+        )
+        .flatMap(({ medium, pages }, index) => {
+          const bookImage = options.media[medium.imageId];
+          return bookImage
+            ? [
+                {
+                  imageId: medium.imageId,
+                  bookImage,
+                  imageRelId: `rId${index + 1}`,
+                  position: headerImageShapeName(medium.position ?? "CH", pages),
+                  headerWidth: medium.headerWidth,
+                  headerHeight: medium.headerHeight,
+                  vmlShape: medium.vmlShape
+                }
+              ]
+            : [];
+        });
       if (preparedImages.length > 0) {
         const rIdVml = nextRid(rels);
         rels.push({
@@ -1517,6 +1561,7 @@ class WorkSheetXform extends BaseXform {
 
     const sheetFormatPropertiesModel = model.properties
       ? {
+          ...keptOnly(model.properties),
           defaultRowHeight: model.properties.defaultRowHeight,
           dyDescent: model.properties.dyDescent,
           outlineLevelCol: model.properties.outlineLevelCol,
@@ -1524,21 +1569,29 @@ class WorkSheetXform extends BaseXform {
           customHeight: model.properties.customHeight,
           ...(model.properties.defaultColWidth
             ? { defaultColWidth: model.properties.defaultColWidth }
-            : {})
+            : {}),
+          ...(model.properties.baseColWidth === undefined
+            ? {}
+            : { baseColWidth: model.properties.baseColWidth })
         }
       : undefined;
     const sheetPropertiesModel = {
+      ...keptOnly(model.properties),
+      codeName: model.properties?.codeName,
       outlineProperties: model.properties && model.properties.outlineProperties,
       tabColor: model.properties && model.properties.tabColor,
       pageSetup:
-        model.pageSetup && model.pageSetup.fitToPage
+        model.pageSetup &&
+        (model.pageSetup.fitToPage || hasKeptAttributes(model.pageSetup, "pageSetUpPr"))
           ? {
+              ...keptOnly(model.pageSetup),
               fitToPage: model.pageSetup.fitToPage
             }
           : undefined
     };
     const pageMarginsModel = model.pageSetup && model.pageSetup.margins;
     const printOptionsModel = {
+      ...keptOnly(model.pageSetup),
       showRowColHeaders: model.pageSetup && model.pageSetup.showRowColHeaders,
       showGridLines: model.pageSetup && model.pageSetup.showGridLines,
       horizontalCentered: model.pageSetup && model.pageSetup.horizontalCentered,
@@ -1552,6 +1605,10 @@ class WorkSheetXform extends BaseXform {
     this.map.sheetFormatPr.render(xmlStream, sheetFormatPropertiesModel);
     this.map.cols.render(xmlStream, model.cols);
     this.map.sheetData.render(xmlStream, model.rows);
+    const sheetCalcPr = model.keptAttributes?.sheetCalcPr;
+    if (sheetCalcPr !== undefined) {
+      xmlStream.leafNode("sheetCalcPr", sheetCalcPr);
+    }
     this.map.sheetProtection.render(xmlStream, sheetProtectionModel); // Note: must be after sheetData and before autoFilter
     (this.map.autoFilter as AutoFilterXform).render(
       xmlStream,
@@ -1568,7 +1625,12 @@ class WorkSheetXform extends BaseXform {
     }
     this.map.mergeCells.render(xmlStream, model.mergeCells);
     this.map.conditionalFormatting.render(xmlStream, model.conditionalFormattings); // Note: must be before dataValidations
-    this.dataValidations.render(xmlStream, model.dataValidations, model.date1904 === true);
+    this.dataValidations.render(
+      xmlStream,
+      model.dataValidations,
+      model.date1904 === true,
+      model.keptAttributes?.dataValidations
+    );
 
     // For some reason hyperlinks have to be after the data validations
     this.map.hyperlinks.render(xmlStream, model.hyperlinks);
@@ -1730,6 +1792,16 @@ class WorkSheetXform extends BaseXform {
         .split(/\s+/)
         .filter(token => token && token !== "x14ac");
       this.mcIgnorable = extraIgnorable.length > 0 ? extraIgnorable.join(" ") : undefined;
+      this.sheetCalcPr = undefined;
+      (this.map.dataValidations as DataValidationsXform).containerKept = undefined;
+      return true;
+    }
+
+    // Nothing in the model is `<sheetCalcPr>`'s, so the element is kept whole: it has attributes only.
+    if (node.name === "sheetCalcPr") {
+      this.sheetCalcPr =
+        keepAttributes(node.attributes, NOTHING_MODELLED, KEPT_ATTRIBUTE_DEFAULTS.sheetCalcPr) ??
+        {};
       return true;
     }
 
@@ -1762,6 +1834,11 @@ class WorkSheetXform extends BaseXform {
         if (this.map.sheetPr.model && this.map.sheetPr.model.outlineProperties) {
           properties.outlineProperties = this.map.sheetPr.model.outlineProperties;
         }
+        if (this.map.sheetPr.model?.codeName !== undefined) {
+          properties.codeName = this.map.sheetPr.model.codeName;
+        }
+        // One object holds what `<sheetFormatPr>` and `<sheetPr>` each kept.
+        mergeKeptAttributes(properties, this.map.sheetPr.model);
         const sheetProperties = {
           fitToPage:
             (this.map.sheetPr.model &&
@@ -1770,8 +1847,9 @@ class WorkSheetXform extends BaseXform {
             false,
           margins: this.map.pageMargins.model
         };
-        const pageSetup = Object.assign(
-          sheetProperties,
+        const pageSetup = mergeKeptAttributes(
+          Object.assign(sheetProperties, this.map.pageSetup.model, this.map.printOptions.model),
+          this.map.sheetPr.model?.pageSetup,
           this.map.pageSetup.model,
           this.map.printOptions.model
         );
@@ -1812,6 +1890,13 @@ class WorkSheetXform extends BaseXform {
         };
         if (this.map.controls.model?.length) {
           this.model.controlEntries = this.map.controls.model;
+        }
+        const containerKept = (this.map.dataValidations as DataValidationsXform).containerKept;
+        if (containerKept !== undefined || this.sheetCalcPr !== undefined) {
+          this.model.keptAttributes = {
+            ...(containerKept === undefined ? {} : { dataValidations: containerKept }),
+            ...(this.sheetCalcPr === undefined ? {} : { sheetCalcPr: this.sheetCalcPr })
+          };
         }
 
         if (this.map.autoFilter.model) {
@@ -1902,19 +1987,29 @@ class WorkSheetXform extends BaseXform {
               }
             }
 
+            const pixels = modelSheetPixels(model);
+            const merge = (comment: any, shape: VmlNoteShape): void => {
+              const cell = colCache.decodeAddress(comment.ref);
+              comment.note = withVmlNote(
+                comment.note ?? {},
+                shape,
+                { row: cell.row - 1, col: cell.col - 1 },
+                pixels
+              );
+            };
             if (hasRefInfo) {
               // Merge by cell reference (robust against order differences)
               for (const comment of model.comments) {
                 const vml = vmlByRef[comment.ref];
                 if (vml) {
-                  comment.note = Object.assign({}, comment.note, vml);
+                  merge(comment, vml);
                 }
               }
             } else {
               // Fallback: index-based merge for VML files without row/col
               model.comments.forEach((comment, index) => {
                 if (index < vmlComments.length) {
-                  comment.note = Object.assign({}, comment.note, vmlComments[index]);
+                  merge(comment, vmlComments[index]);
                 }
               });
             }
@@ -2145,13 +2240,15 @@ class WorkSheetXform extends BaseXform {
         for (const image of images) {
           const target = relMap[image.imageRelId]?.Target?.split("/media/")[1];
           const imageId = target && options.mediaIndex?.[target];
-          if (imageId !== undefined && /^(?:LH|CH|RH|LF|CF|RF)$/.test(image.position ?? "")) {
+          const section = parseHeaderImageShapeName(image.position);
+          if (imageId !== undefined && section !== undefined) {
             model.media.push({
               type: "headerImage",
               imageId,
               headerWidth: image.width,
               headerHeight: image.height,
-              position: image.position,
+              position: section.section,
+              ...(section.pages === "odd" ? {} : { applyTo: section.pages }),
               ...(image.shape === undefined ? {} : { vmlShape: image.shape })
             });
           }

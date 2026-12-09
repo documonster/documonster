@@ -193,38 +193,38 @@ export function renderRunPropertiesContents(
   }
 
   // 5. caps, smallCaps
-  if (rPr.caps) {
-    xml.leafNode("w:caps");
+  if (rPr.caps !== undefined) {
+    xml.leafNode("w:caps", !rPr.caps ? { "w:val": "0" } : undefined);
   }
-  if (rPr.smallCaps) {
-    xml.leafNode("w:smallCaps");
+  if (rPr.smallCaps !== undefined) {
+    xml.leafNode("w:smallCaps", !rPr.smallCaps ? { "w:val": "0" } : undefined);
   }
 
   // 6. strike, dstrike
-  if (rPr.strike) {
-    xml.leafNode("w:strike");
+  if (rPr.strike !== undefined) {
+    xml.leafNode("w:strike", !rPr.strike ? { "w:val": "0" } : undefined);
   }
-  if (rPr.doubleStrike) {
-    xml.leafNode("w:dstrike");
+  if (rPr.doubleStrike !== undefined) {
+    xml.leafNode("w:dstrike", !rPr.doubleStrike ? { "w:val": "0" } : undefined);
   }
 
   // 7. outline, shadow, emboss, imprint (outline effects)
-  if (rPr.outline) {
-    xml.leafNode("w:outline");
+  if (rPr.outline !== undefined) {
+    xml.leafNode("w:outline", !rPr.outline ? { "w:val": "0" } : undefined);
   }
-  if (rPr.shadow) {
-    xml.leafNode("w:shadow");
+  if (rPr.shadow !== undefined) {
+    xml.leafNode("w:shadow", !rPr.shadow ? { "w:val": "0" } : undefined);
   }
-  if (rPr.emboss) {
-    xml.leafNode("w:emboss");
+  if (rPr.emboss !== undefined) {
+    xml.leafNode("w:emboss", !rPr.emboss ? { "w:val": "0" } : undefined);
   }
-  if (rPr.imprint) {
-    xml.leafNode("w:imprint");
+  if (rPr.imprint !== undefined) {
+    xml.leafNode("w:imprint", !rPr.imprint ? { "w:val": "0" } : undefined);
   }
 
   // 8. noProof
-  if (rPr.noProof) {
-    xml.leafNode("w:noProof");
+  if (rPr.noProof !== undefined) {
+    xml.leafNode("w:noProof", !rPr.noProof ? { "w:val": "0" } : undefined);
   }
 
   // 9. snapToGrid
@@ -233,11 +233,11 @@ export function renderRunPropertiesContents(
   }
 
   // 10. vanish, webHidden
-  if (rPr.vanish) {
-    xml.leafNode("w:vanish");
+  if (rPr.vanish !== undefined) {
+    xml.leafNode("w:vanish", !rPr.vanish ? { "w:val": "0" } : undefined);
   }
-  if (rPr.webHidden) {
-    xml.leafNode("w:webHidden");
+  if (rPr.webHidden !== undefined) {
+    xml.leafNode("w:webHidden", !rPr.webHidden ? { "w:val": "0" } : undefined);
   }
 
   // 11. color
@@ -347,13 +347,13 @@ export function renderRunPropertiesContents(
   }
 
   // 21. rtl
-  if (rPr.rightToLeft) {
-    xml.leafNode("w:rtl");
+  if (rPr.rightToLeft !== undefined) {
+    xml.leafNode("w:rtl", !rPr.rightToLeft ? { "w:val": "0" } : undefined);
   }
 
   // 22. cs (complex script toggle)
-  if (rPr.complexScript) {
-    xml.leafNode("w:cs");
+  if (rPr.complexScript !== undefined) {
+    xml.leafNode("w:cs", !rPr.complexScript ? { "w:val": "0" } : undefined);
   }
 
   // 23. em (emphasis mark)
@@ -408,13 +408,13 @@ export function renderRunPropertiesContents(
   }
 
   // 26. specVanish
-  if (rPr.specVanish) {
-    xml.leafNode("w:specVanish");
+  if (rPr.specVanish !== undefined) {
+    xml.leafNode("w:specVanish", !rPr.specVanish ? { "w:val": "0" } : undefined);
   }
 
   // 27. oMath
-  if (rPr.math) {
-    xml.leafNode("w:oMath");
+  if (rPr.math !== undefined) {
+    xml.leafNode("w:oMath", !rPr.math ? { "w:val": "0" } : undefined);
   }
 
   // 28. rPrChange (track changes) — always last; NOT recursed into when rendering previousProperties

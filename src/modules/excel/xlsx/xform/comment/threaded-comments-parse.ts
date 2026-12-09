@@ -16,6 +16,7 @@
 
 import type { ThreadedComment, ThreadedCommentMention, ThreadedCommentPerson } from "@excel/types";
 import { normalizeElementPrefixes } from "@excel/xlsx/xform/namespace-prefixes";
+import { parseXsdBoolean } from "@excel/xlsx/xform/xsd-values";
 import { newGuid } from "@utils/uuid";
 import { findChild, findChildren, parseXml, textContent } from "@xml/dom";
 
@@ -61,7 +62,9 @@ export function parseThreadedComments(
       ...(el.attributes.id ? { id: el.attributes.id } : {}),
       ...(el.attributes.parentId ? { parentId: el.attributes.parentId } : {}),
       ...(el.attributes.dT ? { date: el.attributes.dT } : {}),
-      ...(el.attributes.done !== undefined ? { done: el.attributes.done === "1" } : {}),
+      ...(el.attributes.done !== undefined
+        ? { done: parseXsdBoolean(el.attributes.done) ?? false }
+        : {}),
       ...(mentions.length > 0 ? { mentions } : {})
     };
     result.push({ ref, comment });
