@@ -8,6 +8,7 @@ import {
   SETTINGS,
   type SettingsFormat
 } from "@excel/__tests__/helpers/workbook-settings-oracle";
+import { xlsStreamContent } from "@excel/__tests__/helpers/xls-stream-content";
 import { Workbook } from "@excel/index";
 import { describe, expect, it } from "vitest";
 
@@ -99,7 +100,13 @@ describe("workbook and calculation settings, against Excel", () => {
         ? Object.fromEntries(
             readCfb(file)
               .filter(entry => !/SummaryInformation$/.test(entry.name))
-              .map(entry => [entry.name, [...entry.data].join(",")])
+              // The Workbook stream without what the runtime's DEFLATE decides — see `xlsStreamContent`.
+              .map(entry => [
+                entry.name,
+                /Workbook$/.test(entry.name)
+                  ? xlsStreamContent(entry.data).join("\n")
+                  : [...entry.data].join(",")
+              ])
           )
         : Object.fromEntries(
             [...unpackZipSync(file)]

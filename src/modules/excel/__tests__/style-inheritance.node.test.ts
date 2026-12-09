@@ -25,6 +25,7 @@ import { join } from "node:path";
 import { readCfb } from "@archive/cfb/cfb";
 import { extractAll } from "@archive/unzip/extract";
 import { unpackZipSync } from "@archive/zip-one-shot";
+import { xlsStreamContent } from "@excel/__tests__/helpers/xls-stream-content";
 import type { Borders, Fill, Font, Style } from "@excel/index";
 import { Cell, ConditionalFormatting, Workbook } from "@excel/index";
 import type { ExcelDisplayLocale } from "@excel/utils/display-locale";
@@ -360,7 +361,13 @@ describe("this library's writing, as Excel reads it", () => {
           ? Object.fromEntries(
               readCfb(bytes)
                 .filter(entry => !/SummaryInformation$/.test(entry.name))
-                .map(entry => [entry.name, digestBytes(entry.data)])
+                // The Workbook stream without what the runtime's DEFLATE decides — see `xlsStreamContent`.
+                .map(entry => [
+                  entry.name,
+                  /Workbook$/.test(entry.name)
+                    ? digestBytes(new TextEncoder().encode(xlsStreamContent(entry.data).join("\n")))
+                    : digestBytes(entry.data)
+                ])
             )
           : Object.fromEntries(
               [...unpackZipSync(bytes)]

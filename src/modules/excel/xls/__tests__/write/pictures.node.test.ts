@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
+import { decodePngPixels, isPng } from "@archive/png-decode";
 import { registerWorkbookImage } from "@excel/core/workbook-core";
 import { ExcelUnsupportedFeatureError } from "@excel/errors";
 import { Column, Image, Row, Workbook } from "@excel/index";
@@ -59,7 +60,13 @@ async function pictures(bytes: Uint8Array): Promise<unknown[]> {
     };
     const medium = wb.media[model.imageId]!;
     return {
-      image: medium.buffer === undefined ? medium.link : Array.from(medium.buffer),
+      // A PNG by its pixels: its compressed bytes are the runtime's DEFLATE, and Bun's are not Node's.
+      image:
+        medium.buffer === undefined
+          ? medium.link
+          : isPng(medium.buffer)
+            ? decodePngPixels(medium.buffer)
+            : Array.from(medium.buffer),
       cells: [
         model.range.tl.nativeCol,
         model.range.tl.nativeRow,

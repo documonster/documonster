@@ -243,7 +243,9 @@ function contentFingerprint(handle: Workbook.Handle): readonly string[] {
  *
  * The rebuild check is otherwise exact in both directions, which is what makes an allowance affordable: anything not
  * named here fails, and an allowance that stops applying fails too. (`poi-testVarious`'s `COS(NA)` was the last one to
- * go that way: a name that defines nothing is now kept, so the formula naming it is written back as it was read.)
+ * go that way: a name that defines nothing is now kept, so the formula naming it is written back as it was read. And
+ * `poi-bug66682`'s reference into another workbook, `[1]ab!C1`: external links are read into the model now and both
+ * writers compose them, so the formula is written back rather than its cached `#REF!`.)
  *
  * `was` is what the file held; `becomes` is what a rebuild produces. Both are spelled out so a change to either side is
  * a failure rather than a silently widened licence.
@@ -253,26 +255,15 @@ const EXPECTED_REBUILD_DIFFERENCES: Readonly<
     string,
     readonly { readonly was: string; readonly becomes: string; readonly why: string }[]
   >
-> = {
-  "poi-bug66682": [
-    {
-      was: '  test2!C8 {"formula":"[1]ab!C1","result":{"error":"#REF!"}} =[1]ab!C1',
-      becomes: '  test2!C8 {"error":"#REF!"}',
-      why:
-        "A reference into an external workbook. The reader resolves it through the link part's `BrtSupTabs`, but the " +
-        "XLSB writer writes no supporting link for another workbook (`BrtSupBookSrc`), so it reports the formula and " +
-        "keeps the cached `#REF!` rather than writing the `#REF!` in place of the reference."
-    }
-  ]
-};
+> = {};
 
 /**
  * What an XLSX conversion is *expected* to refuse, by fixture.
  *
  * **Real losses rather than quirks.** `cal-any_sheets.xlsb` carries a chartsheet, whose `.bin` sheet part has no form in a
  * SpreadsheetML package — so the tab is genuinely gone and the XLSX writer says so. The chart, its drawing and its style
- * parts still travel; only the sheet does not. `poi-bug66682.xlsb`'s external link is a BIFF12 part too, which this
- * library preserves rather than models, so it cannot cross either.
+ * parts still travel; only the sheet does not. (`poi-bug66682.xlsb`'s external link was the other: it is read into the
+ * model now, and the XLSX writer writes it as `externalLink1.xml`.)
  *
  * A write also reports again what the *read* dropped, so a workbook that arrived incomplete cannot be saved as if it
  * were whole. Two fixtures lose something on the way in, each named in `lost` by the read itself:
@@ -292,8 +283,7 @@ const EXPECTED_XLSX_LOSSES: Readonly<Record<string, readonly string[]>> = {
     "sheet 1: the workbook's record for it could not be decoded (dropped when read)",
     "sheet 2: the workbook's record for it could not be decoded (dropped when read)",
     "sheet 3: the workbook's record for it could not be decoded (dropped when read)"
-  ],
-  "poi-bug66682": ["xl/externalLinks/externalLink1.bin: preserved part from the other container"]
+  ]
 };
 
 /**

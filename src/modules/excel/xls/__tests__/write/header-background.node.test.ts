@@ -64,7 +64,8 @@ describe("header and footer pictures in .xls", () => {
       // Excel keeps a whole number of points: the source's 32.5 became 33.
       { position: "RF", applyTo: "first", headerWidth: 33, headerHeight: 22 }
     ]);
-    expect(getImage(workbook, 0)?.buffer).toEqual(largePng());
+    // By its pixels: the PNG's compressed bytes are the runtime's DEFLATE, and Bun's are not Node's.
+    expect(decodePngPixels(getImage(workbook, 0)!.buffer!)).toEqual(decodePngPixels(largePng()));
   });
 
   it("writes them as Excel reads them back", async () => {
