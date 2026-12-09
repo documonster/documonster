@@ -65,8 +65,9 @@ jobs:
         # The workflow asked for seven, so every busy period failed a run that nothing in
         # the code had broken. A defect that appears for one Node version on one OS only
         # is rare, and Linux and Windows still cover all three versions, so macOS keeps
-        # one. Together with the single macOS `browser` job this keeps the workflow at
-        # four macOS jobs — inside the limit, with one to spare.
+        # one. Together with the single macOS `browser` job and `Packages on macOS` this
+        # keeps the workflow at three macOS jobs — inside the limit, with room for a
+        # second run (a release PR's) at the same time.
         exclude:
           - os: macOS-latest
             node-version: 22.x
@@ -339,6 +340,11 @@ jobs:
           TZ: Asia/Shanghai
 
   test-bun:
+    # Linux and Windows only. A macOS job here was the one that went unscheduled: on
+    # 2026-12-09 it waited 17 minutes for a runner and was cancelled, with only this run's
+    # four macOS jobs asking for runners — under the plan's five, so GitHub's macOS pool and
+    # not the limit. Bun is supported on `latest`, and what would differ between Bun on macOS
+    # and Bun elsewhere is the platform, which `Node v24.x on macOS` already covers.
     needs: should-run
     timeout-minutes: 15
     name: Bun v${{ matrix.bun-version }} on ${{ matrix.os }}
@@ -346,7 +352,7 @@ jobs:
       fail-fast: false
       matrix:
         bun-version: [latest]
-        os: [ubuntu-latest, macOS-latest, windows-latest]
+        os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
 
     steps:
