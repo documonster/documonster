@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.32.0](https://github.com/documonster/documonster/compare/v0.31.0...v0.32.0) (2026-12-10)
+
+
+### ⚠ BREAKING CHANGES
+
+* **excel:** WorkbookView's fields are all optional. Every XLSX worksheet is written with a sheet view, with the active sheet's tab selected. Row.autoFit writes unpinned heights, and an XLSX read reports Excel's fitted heights as customHeight: false. unfreeze keeps the selection. setActiveSheet clears other sheets' selection instead of marking the target's view.
+
+### Features
+
+* **excel:** Choose the active sheet, keep sheet views whole, and write row heights Excel reads at every display scale — closes [#287](https://github.com/documonster/documonster/issues/287), closes [#288](https://github.com/documonster/documonster/issues/288), closes [#289](https://github.com/documonster/documonster/issues/289) ([d2af1c5](https://github.com/documonster/documonster/commit/d2af1c5a05a396f31dd27f6d2b6484d30fd760cf))
+
+
+### Bug Fixes
+
+* **excel:** Resolve theme colours against the built-in theme a workbook names, as Excel does — closes [#291](https://github.com/documonster/documonster/issues/291) ([1b9193f](https://github.com/documonster/documonster/commit/1b9193f522ff7cd0c47521d0b4ca7313ca56b8ed))
+
 ## [0.31.0](https://github.com/documonster/documonster/compare/v0.30.1...v0.31.0) (2026-12-09)
 
 
