@@ -10,8 +10,10 @@
  */
 
 import type { ChartThemeColors } from "@excel/chart/shared/chart-utils";
+import { keptAttributesOf } from "@excel/core/kept-attributes";
 import type { OpaquePart } from "@excel/core/opaque-part";
 import type { WorkbookData } from "@excel/core/workbook-core";
+import { statedBuiltInThemeColors } from "@excel/utils/built-in-theme-colors";
 import { partText } from "@excel/utils/part-decoder";
 import type { OoxmlThemeColorName } from "@utils/theme-colors";
 import { trimXmlPartLead } from "@utils/xml-part";
@@ -46,7 +48,24 @@ const CACHE_LIMIT = 16;
 export function workbookThemeColors(
   workbook: WorkbookData | undefined
 ): ChartThemeColors | undefined {
-  const xml = workbookThemeXml(workbook?._themes, workbook?._opaqueParts);
+  return workbookThemeScheme(workbook?._themes, workbook?._opaqueParts, workbook?.properties);
+}
+
+/**
+ * The colour scheme a workbook's theme colours resolve against, as Excel resolves them: the built-in theme its
+ * `defaultThemeVersion` names, when it names one (`built-in-theme-colors.ts`), whatever its theme part says; otherwise
+ * its theme part's ({@link workbookThemeXml}). `undefined` when it has neither, or a part with no scheme.
+ */
+export function workbookThemeScheme(
+  themes: unknown,
+  opaqueParts: readonly OpaquePart[] | undefined,
+  properties: unknown
+): ChartThemeColors | undefined {
+  const builtIn = statedBuiltInThemeColors(keptAttributesOf(properties, "workbookPr"));
+  if (builtIn !== undefined) {
+    return builtIn;
+  }
+  const xml = workbookThemeXml(themes, opaqueParts);
   return xml === undefined ? undefined : themeXmlColors(xml);
 }
 
@@ -54,7 +73,8 @@ export function workbookThemeColors(
 const THEME_RELATIONSHIP = /\/relationships\/theme$/;
 
 /**
- * The XML of a workbook's theme part, wherever its reader put it: `themes.theme1` (`WorkbookModel.themes`, as the XLSX
+ * The XML of a workbook's theme part — which is not what its colours resolve against when it names a built-in theme
+ * (see {@link workbookThemeScheme}) — wherever its reader put it: `themes.theme1` (`WorkbookModel.themes`, as the XLSX
  * and `.xls` readers keep the workbook's theme, and as the writers write it), or — as an `.xlsb` read keeps it — the
  * preserved part the workbook relates to as its theme. `undefined` when it has none. A theme part the workbook does
  * not relate to is no theme: Excel ignores one.

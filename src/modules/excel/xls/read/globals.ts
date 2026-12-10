@@ -487,8 +487,9 @@ export function readGlobals(records: Iterator<BiffRecord>, where: string): XlsGl
       lost.push(`workbook: ${gradientFills} gradient fill(s), read as their pattern colours`);
     }
     const theme = themePayloads === undefined ? undefined : readTheme(themePayloads);
-    if (theme?.kind === "builtIn") {
-      lost.push(`workbook: built-in theme ${theme.version}, read as the default theme`);
+    if (theme?.kind === "theme" && theme.builtInVersion !== undefined) {
+      // As Excel states it when it saves such a workbook as `.xlsx`; a theme from the package it does not state.
+      settings.workbookPr.defaultThemeVersion = String(theme.builtInVersion);
     } else if (theme?.kind === "unreadable") {
       lost.push(`workbook: theme, which could not be read: ${theme.reason}`);
     }

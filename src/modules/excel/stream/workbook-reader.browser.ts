@@ -12,6 +12,8 @@
 import { ArchiveFileTooLargeError } from "@archive/core/errors";
 import { createParse } from "@archive/unzip/stream";
 import type { ZipEntry } from "@archive/unzip/stream";
+import { themeXmlColors } from "@excel/chart/render/workbook-theme";
+import { keptAttributesOf, type KeptAttributes } from "@excel/core/kept-attributes";
 import { ExcelFileError, ExcelPackageError, ExcelStreamStateError } from "@excel/errors";
 import type { Hyperlink } from "@excel/stream/hyperlink-reader";
 import { HyperlinkReader } from "@excel/stream/hyperlink-reader";
@@ -30,6 +32,7 @@ import type {
   CellRichTextValue
 } from "@excel/types";
 import { checkSchema } from "@excel/utils/arguments";
+import { statedBuiltInThemeColors } from "@excel/utils/built-in-theme-colors";
 import {
   compoundFileChecked,
   CompoundFileSniffer,
@@ -493,6 +496,7 @@ export abstract class WorkbookReaderBase<
   protected _xlsbWorkbook?: {
     readonly sheets?: readonly { name: string; state?: string; relId?: string }[];
     readonly date1904?: boolean;
+    readonly workbookProperties?: KeptAttributes;
   };
   /** The binary shared-string table. `undefined` means "not seen yet", which is what defers a sheet. */
   protected _xlsbSharedStrings?: readonly string[];
@@ -1093,8 +1097,13 @@ export abstract class WorkbookReaderBase<
     }
     if (this._colors === undefined) {
       const theme = this._workbookPart(RelType.Theme);
+      const themeXml = theme === undefined ? undefined : this._themeParts.get(theme);
       this._colors = colorResolver(
-        theme === undefined ? undefined : this._themeParts.get(theme),
+        // A built-in theme the workbook names wins over its part, as in Excel.
+        statedBuiltInThemeColors(
+          this._xlsbWorkbook?.workbookProperties ??
+            keptAttributesOf(this.properties?.model, "workbookPr")
+        ) ?? (themeXml === undefined ? undefined : themeXmlColors(themeXml)),
         this._xlsbColors ?? this.styles.model?.colors
       );
     }

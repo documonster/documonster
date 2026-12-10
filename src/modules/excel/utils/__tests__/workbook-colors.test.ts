@@ -179,3 +179,61 @@ describe("the workbook's theme", () => {
     expect(partText(await Workbook.toBuffer(wb), "xl/theme/theme1.xml")).toBe(theme1Xml);
   });
 });
+
+describe("a workbook naming a built-in theme", () => {
+  /**
+   * Theme indexes 0–11 as Excel for Mac 16.115.3 shows them, untinted, under each `defaultThemeVersion`, whatever the
+   * theme part — here the 2023 Office theme with `accent5` `0000FF` (issue #291). A version naming no built-in theme
+   * is the part's.
+   */
+  const SHOWN: Readonly<Record<string, string>> = {
+    "124226": "FFFFFF 000000 EEECE1 1F497D 4F81BD C0504D 9BBB59 8064A2 4BACC6 F79646 0000FF 800080",
+    "123820": "FFFFFF 000000 EEECE1 1F497D 4F81BD C0504D 9BBB59 8064A2 4BACC6 F79646 0000FF 800080",
+    "166925": "FFFFFF 000000 E7E6E6 44546A 4472C4 ED7D31 A5A5A5 FFC000 5B9BD5 70AD47 0563C1 954F72",
+    "202300": "FFFFFF 000000 E8E8E8 0E2841 156082 E97132 196B24 0F9ED5 A02B93 4EA72E 467886 96607D",
+    "164011": "FFFFFF 000000 E8E8E8 0E2841 156082 E97132 196B24 0F9ED5 0000FF 4EA72E 467886 96607D"
+  };
+
+  function naming(version: string): Uint8Array {
+    return editedWorkbook(parts => {
+      parts.set(
+        "xl/theme/theme1.xml",
+        parts.get("xl/theme/theme1.xml")!.replace('val="A02B93"', 'val="0000FF"')
+      );
+      parts.set(
+        "xl/workbook.xml",
+        parts
+          .get("xl/workbook.xml")!
+          .replace("<sheets>", `<workbookPr defaultThemeVersion="${version}"/><sheets>`)
+      );
+    });
+  }
+
+  const slots = (resolve: (color: Partial<Color>) => string | undefined): string =>
+    Array.from({ length: 12 }, (_, theme) => resolve({ theme }) ?? "").join(" ");
+
+  it.each(Object.keys(SHOWN))(
+    "resolves its theme colours against the theme %s names, in every format it is saved as",
+    async version => {
+      const wb = await Workbook.read(naming(version));
+      expect(slots(color => Workbook.resolveColor(wb, color))).toBe(SHOWN[version]);
+      for (const format of ["xlsx", "xlsb", "xls"] as const) {
+        const back = await Workbook.read(await Workbook.toBuffer(wb, { format }));
+        expect(slots(color => Workbook.resolveColor(back, color))).toBe(SHOWN[version]);
+      }
+    }
+  );
+
+  it.each(["xlsx", "xlsb"] as const)("does so on a streaming reader of an .%s", async format => {
+    const bytes =
+      format === "xlsx"
+        ? naming("124226")
+        : await Workbook.toBuffer(await Workbook.read(naming("124226")), { format });
+    const reader = new Stream.WorkbookReader(bytes, { styles: "cache" });
+    for await (const _worksheet of reader) {
+      // The theme and the styles are read before the first worksheet is handed out.
+      break;
+    }
+    expect(slots(color => Workbook.resolveColor(reader, color))).toBe(SHOWN["124226"]);
+  });
+});

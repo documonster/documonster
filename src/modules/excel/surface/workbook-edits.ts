@@ -339,8 +339,9 @@ export function getDefaultStyle(wb: WorkbookData | StreamWorkbook): Partial<Styl
  *
  * An `argb` is that colour without its alpha. An `indexed` colour is the workbook's palette entry (its
  * `<indexedColors>`, the default palette where it replaces none). A `theme` colour is that slot of the workbook's
- * theme — the part the workbook relates to as its theme, or the default Office theme for a workbook that has none, as a
- * streaming writer's does — with its `tint` applied as Excel applies it, to the 16-bit tint Excel stores (checked
+ * theme — the built-in Office theme its `defaultThemeVersion` names, when it names one, whatever its theme part says,
+ * as Excel resolves it; otherwise the part the workbook relates to as its theme, or the default Office theme for a
+ * workbook that has none, as a streaming writer's does — with its `tint` applied as Excel applies it, to the 16-bit tint Excel stores (checked
  * against Excel for Mac on every theme slot, at 4,800 tints across `-1..1`).
  *
  * A streaming reader (`Stream.WorkbookReader`) answers for the workbook it is reading, with `styles: "cache"`: it reads

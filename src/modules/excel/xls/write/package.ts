@@ -1,10 +1,12 @@
 import { writeCfb } from "@archive/cfb/cfb";
-import { workbookThemeXml } from "@excel/chart/render/workbook-theme";
+import { themeXmlColors, workbookThemeXml } from "@excel/chart/render/workbook-theme";
 import { nearest, writtenSelection } from "@excel/core/active-sheet";
 import { keptAttributesOf } from "@excel/core/kept-attributes";
 import { readLossItems } from "@excel/core/unsupported";
 import type { WorkbookModel } from "@excel/core/workbook-model";
 import { encodeCol } from "@excel/utils/address";
+import { statedBuiltInThemeVersion } from "@excel/utils/built-in-theme-colors";
+import { builtInThemeXml } from "@excel/utils/built-in-themes";
 import { definedNameListKey } from "@excel/utils/function-names";
 import { isLambdaParameter, toFileFormula } from "@excel/utils/future-functions";
 import { parseLegacyPasswordHash } from "@excel/utils/legacy-password";
@@ -276,8 +278,15 @@ export async function writeXlsPackage(
   );
   // The workbook's theme, wherever its reader kept it — an `.xlsb` read preserves the part rather than parsing it.
   // What its theme colours resolve against, and what the `Theme` record carries.
-  const themeXml = workbookThemeXml(model.themes, model.opaqueParts);
-  const palette = new Palette(colorResolver(themeXml, model.colors));
+  // A workbook naming a built-in theme is written as Excel writes one: the version, and that theme's part after it.
+  const themeVersion = statedBuiltInThemeVersion(keptAttributesOf(model.properties, "workbookPr"));
+  const themeXml =
+    themeVersion === undefined
+      ? workbookThemeXml(model.themes, model.opaqueParts)
+      : builtInThemeXml(themeVersion);
+  const palette = new Palette(
+    colorResolver(themeXml === undefined ? undefined : themeXmlColors(themeXml), model.colors)
+  );
   const drawings = new DrawingGroup();
   const pictures = await preparePictures(model, drawings);
   // The headers' and footers' pictures are a drawing group of their own, with a BLIP store of their own.
@@ -496,7 +505,7 @@ export async function writeXlsPackage(
   if (bookExt !== undefined) {
     globals.append(BiffId.BookExt, bookExt);
   }
-  for (const [id, payload] of themeRecords(themeXml ?? theme1Xml)) {
+  for (const [id, payload] of themeRecords(themeXml ?? theme1Xml, themeVersion)) {
     globals.append(id, payload);
   }
   for (const [id, payload] of afterThemeRecords(workbookPr)) {
