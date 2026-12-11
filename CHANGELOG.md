@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.33.0](https://github.com/documonster/documonster/compare/v0.32.0...v0.33.0) (2026-12-11)
+
+
+### ⚠ BREAKING CHANGES
+
+* **formula:** a whole column is 1048576 rows in an array (`ROWS(A:A+0)`, `SORT(A:A)`). Arrays of different sizes are padded with #N/A instead of #VALUE!, and IF over arrays takes its largest argument's size. Analysis ToolPak functions are #VALUE! on a multi-cell reference where they take one value. A LAMBDA helper whose lambda returns more than one value is #CALC!. A 3-D reference or union outside the functions that take one is #VALUE!. A non-volatile host function may be called once for elements that read the same values. A computed array of more than 100 million cells is #CALC!.
+
+### Bug Fixes
+
+* **formula:** Read a range only as far as its sheet's data, however far it runs — closes [#292](https://github.com/documonster/documonster/issues/292) ([7558123](https://github.com/documonster/documonster/commit/755812326b8266d1dc69b87e9227e7f8bfe22524))
+
 ## [0.32.0](https://github.com/documonster/documonster/compare/v0.31.0...v0.32.0) (2026-12-10)
 
 
