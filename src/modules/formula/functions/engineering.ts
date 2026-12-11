@@ -12,7 +12,9 @@ import {
   toStringRV,
   topLeft,
   rvNumber,
-  rvString
+  rvString,
+  rowsToVisit,
+  isBlankCell
 } from "@formula/runtime/values";
 
 // ============================================================================
@@ -781,7 +783,11 @@ function forEachComplexCell(
     return null;
   };
   if (arg.kind === RVKind.Array) {
-    for (const row of arg.rows) {
+    const rows = rowsToVisit(arg, isBlankCell);
+    if (!rows) {
+      return ERRORS.CALC;
+    }
+    for (const row of rows) {
       for (const cell of row) {
         const err = visit(cell);
         if (err) {

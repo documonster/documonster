@@ -8,10 +8,11 @@ import {
   asArrayArg,
   roundHalfAwayFromZero,
   toExcelPrecision,
-  flattenAll,
+  forEachCell,
   flattenNumbers,
   firstError,
-  forEachNumber
+  forEachNumberRun,
+  addRepeated
 } from "@formula/functions/_shared";
 import type {
   RuntimeValue,
@@ -30,7 +31,13 @@ import {
   toStringRV,
   topLeft,
   isError,
-  isArray
+  isArray,
+  fillCount,
+  rvSparseArray,
+  arrayCell,
+  denseArray,
+  tooLargeToExpand,
+  forEachCellRun
 } from "@formula/runtime/values";
 
 // ============================================================================
@@ -253,8 +260,8 @@ export function fnACOTH(args: RuntimeValue[]): RuntimeValue {
 
 export function fnSUM(args: RuntimeValue[]): RuntimeValue {
   let sum = 0;
-  const err = forEachNumber(args, n => {
-    sum += n;
+  const err = forEachNumberRun(args, (n, times) => {
+    sum = addRepeated(sum, n, times);
   });
   if (err) {
     return err;
@@ -268,9 +275,9 @@ export function fnSUM(args: RuntimeValue[]): RuntimeValue {
 export function fnAVERAGE(args: RuntimeValue[]): RuntimeValue {
   let sum = 0;
   let count = 0;
-  const err = forEachNumber(args, n => {
-    sum += n;
-    count++;
+  const err = forEachNumberRun(args, (n, times) => {
+    sum = addRepeated(sum, n, times);
+    count += times;
   });
   if (err) {
     return err;
@@ -285,7 +292,7 @@ export function fnAVERAGE(args: RuntimeValue[]): RuntimeValue {
 export function fnMIN(args: RuntimeValue[]): RuntimeValue {
   let min = Infinity;
   let seen = false;
-  const err = forEachNumber(args, n => {
+  const err = forEachNumberRun(args, n => {
     seen = true;
     if (n < min) {
       min = n;
@@ -300,7 +307,7 @@ export function fnMIN(args: RuntimeValue[]): RuntimeValue {
 export function fnMAX(args: RuntimeValue[]): RuntimeValue {
   let max = -Infinity;
   let seen = false;
-  const err = forEachNumber(args, n => {
+  const err = forEachNumberRun(args, n => {
     seen = true;
     if (n > max) {
       max = n;
@@ -331,6 +338,9 @@ export function fnCOUNT(args: RuntimeValue[]): RuntimeValue {
           }
         }
       }
+      if (arg.fill?.kind === RVKind.Number) {
+        count += fillCount(arg);
+      }
     } else {
       const s = topLeft(arg);
       if (s.kind === RVKind.Number) {
@@ -352,42 +362,44 @@ export function fnCOUNT(args: RuntimeValue[]): RuntimeValue {
 }
 
 export function fnCOUNTA(args: RuntimeValue[]): RuntimeValue {
+  // Excel counts every cell but an empty one — a cell holding `""` (a formula that returned it)
+  // included.
   let count = 0;
-  const all = flattenAll(args);
-  for (const v of all) {
-    // Excel: COUNTA counts every non-blank cell, INCLUDING cells that
-    // hold an empty string (e.g. a formula that returned `=""`). Only
-    // the fully-blank kind is excluded. Previously we also excluded
-    // empty strings — that matched Google Sheets but diverged from
-    // Excel's documented behaviour.
-    if (v.kind !== RVKind.Blank) {
-      count++;
+  forEachCell(args, (cell, times) => {
+    if (cell.kind !== RVKind.Blank) {
+      count += times;
     }
-  }
+  });
   return rvNumber(count);
 }
 
 export function fnCOUNTBLANK(args: RuntimeValue[]): RuntimeValue {
+  // Excel: COUNTBLANK counts both truly-blank cells and cells
+  // containing an empty string result (e.g. `=""`). This is
+  // intentionally asymmetric with COUNTA — COUNTA+COUNTBLANK can
+  // legitimately exceed the total cell count when `=""` formulas
+  // are present, matching Excel's documented behaviour.
+  const isEmpty = (v: ScalarValue) =>
+    v.kind === RVKind.Blank || (v.kind === RVKind.String && v.value === "");
   let count = 0;
-  const all = flattenAll(args);
-  for (const v of all) {
-    // Excel: COUNTBLANK counts both truly-blank cells and cells
-    // containing an empty string result (e.g. `=""`). This is
-    // intentionally asymmetric with COUNTA — COUNTA+COUNTBLANK can
-    // legitimately exceed the total cell count when `=""` formulas
-    // are present, matching Excel's documented behaviour.
-    if (v.kind === RVKind.Blank || (v.kind === RVKind.String && v.value === "")) {
-      count++;
+  forEachCell(args, (cell, times) => {
+    if (isEmpty(cell)) {
+      count += times;
     }
-  }
+  });
   return rvNumber(count);
 }
 
 export function fnPRODUCT(args: RuntimeValue[]): RuntimeValue {
   let product = 1;
   let seen = false;
-  const err = forEachNumber(args, n => {
-    product *= n;
+  const err = forEachNumberRun(args, (n, times) => {
+    // Multiplying by 1 changes nothing; any other run is multiplied in one by one.
+    if (n !== 1) {
+      for (let k = 0; k < times; k++) {
+        product *= n;
+      }
+    }
     seen = true;
   });
   if (err) {
@@ -432,38 +444,29 @@ export function fnSUMPRODUCT(args: RuntimeValue[]): RuntimeValue {
       }
     }
   }
-  // Hoist per-array broadcast classification and row-shape out of the
-  // hot (r, c) loop — the shape is constant across all cells, but the
-  // previous code re-inspected `arr.height === 1 && arr.width === 1`
-  // per cell (arrays.length × rows × cols times).
-  const arrayCount = arrays.length;
-  const broadcasts: boolean[] = new Array<boolean>(arrayCount);
-  for (let i = 0; i < arrayCount; i++) {
-    const arr = arrays[i];
-    broadcasts[i] = arr.height === 1 && arr.width === 1;
-  }
+  // A single value stands for every cell; the cells outside the stored blocks come as runs.
+  const shaped = arrays.map(arr =>
+    arr.height === rows && arr.width === cols
+      ? arr
+      : rvSparseArray([], rows, cols, arrayCell(arr, 0, 0))
+  );
   let sum = 0;
-  for (let r = 0; r < rows; r++) {
-    for (let c = 0; c < cols; c++) {
-      let product = 1;
-      for (let i = 0; i < arrayCount; i++) {
-        const arr = arrays[i];
-        const val = broadcasts[i] ? arr.rows[0][0] : arr.rows[r][c];
-        if (val.kind === RVKind.Error) {
-          return val;
-        }
-        const n =
-          val.kind === RVKind.Number
-            ? val.value
-            : val.kind === RVKind.Boolean
-              ? val.value
-                ? 1
-                : 0
-              : 0;
-        product *= n;
+  let error: ErrorValue | undefined;
+  forEachCellRun(shaped, (cells, count) => {
+    let product = 1;
+    for (const val of cells) {
+      if (val.kind === RVKind.Error) {
+        error = val;
+        return false;
       }
-      sum += product;
+      product *=
+        val.kind === RVKind.Number ? val.value : val.kind === RVKind.Boolean && val.value ? 1 : 0;
     }
+    sum = addRepeated(sum, product, count);
+    return true;
+  });
+  if (error) {
+    return error;
   }
   if (!Number.isFinite(sum)) {
     return ERRORS.NUM;
@@ -881,8 +884,8 @@ export function fnTRUNC(args: RuntimeValue[]): RuntimeValue {
 
 export function fnSUMSQ(args: RuntimeValue[]): RuntimeValue {
   let sum = 0;
-  const err = forEachNumber(args, n => {
-    sum += n * n;
+  const err = forEachNumberRun(args, (n, times) => {
+    sum = addRepeated(sum, n * n, times);
   });
   if (err) {
     return err;
@@ -1253,26 +1256,19 @@ function sumPairedArrays(
   if (a0.height !== a1.height || a0.width !== a1.width) {
     return ERRORS.NA;
   }
-  const h = a0.height;
-  const w = a0.width;
   let sum = 0;
-  for (let r = 0; r < h; r++) {
-    for (let c = 0; c < w; c++) {
-      const x = a0.rows[r][c];
-      const y = a1.rows[r][c];
-      if (x.kind === RVKind.Error) {
-        return x;
-      }
-      if (y.kind === RVKind.Error) {
-        return y;
-      }
-      if (x.kind !== RVKind.Number || y.kind !== RVKind.Number) {
-        continue;
-      }
-      sum += combine(x.value, y.value);
+  let error: ErrorValue | undefined;
+  forEachCellRun([a0, a1], ([x, y], count) => {
+    if (x.kind === RVKind.Error || y.kind === RVKind.Error) {
+      error = x.kind === RVKind.Error ? x : (y as ErrorValue);
+      return false;
     }
-  }
-  return rvNumber(sum);
+    if (x.kind === RVKind.Number && y.kind === RVKind.Number) {
+      sum = addRepeated(sum, combine(x.value, y.value), count);
+    }
+    return true;
+  });
+  return error ?? rvNumber(sum);
 }
 
 export function fnSUMX2MY2(args: RuntimeValue[]): RuntimeValue {
@@ -1454,8 +1450,11 @@ function asNumericMatrix(v: RuntimeValue): number[][] | ErrorValue {
   if (isError(arr)) {
     return arr;
   }
+  if (tooLargeToExpand(arr)) {
+    return ERRORS.CALC;
+  }
   const out: number[][] = [];
-  for (const row of arr.rows) {
+  for (const row of denseArray(arr).rows) {
     const r: number[] = [];
     for (const cell of row) {
       if (cell.kind === RVKind.Error) {

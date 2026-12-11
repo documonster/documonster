@@ -14,7 +14,17 @@ import type {
   ErrorValue,
   ArrayValue
 } from "@formula/runtime/values";
-import { RVKind, BLANK, ERRORS, rvArray, toNumberRV, topLeft } from "@formula/runtime/values";
+import {
+  RVKind,
+  BLANK,
+  ERRORS,
+  arrayCell,
+  forEachCellRun,
+  rvArray,
+  storedWidth,
+  toNumberRV,
+  topLeft
+} from "@formula/runtime/values";
 
 // ============================================================================
 // Error propagation
@@ -168,16 +178,14 @@ export function flattenNumbers(args: RuntimeValue[]): (NumberValue | ErrorValue)
   const result: (NumberValue | ErrorValue)[] = [];
   for (const arg of args) {
     if (arg.kind === RVKind.Array) {
-      for (const row of arg.rows) {
-        for (const cell of row) {
-          if (cell.kind === RVKind.Error) {
-            result.push(cell);
-          } else if (cell.kind === RVKind.Number) {
-            result.push(cell);
+      // Booleans, strings and blanks inside an array are skipped (Excel behavior).
+      forEachCellRun([arg], ([cell], count) => {
+        if (countsAsNumber(cell)) {
+          for (let n = 0; n < count; n++) {
+            result.push(cell as NumberValue | ErrorValue);
           }
-          // Skip booleans, strings, blanks in array context (Excel behavior).
         }
-      }
+      });
     } else if (arg.kind === RVKind.Error) {
       result.push(arg);
     } else if (arg.kind !== RVKind.Blank) {
@@ -186,6 +194,24 @@ export function flattenNumbers(args: RuntimeValue[]): (NumberValue | ErrorValue)
     // Skip blanks for direct scalar args.
   }
   return result;
+}
+
+/**
+ * `sum` with `term` added `times` times — one addition at a time, as the cells a run stands for
+ * would be added: multiplying instead would round differently. Adding 0 changes nothing.
+ */
+export function addRepeated(sum: number, term: number, times: number): number {
+  if (term !== 0) {
+    for (let k = 0; k < times; k++) {
+      sum += term;
+    }
+  }
+  return sum;
+}
+
+/** Whether a number fold (`flattenNumbers`, `forEachNumber`) does something with an array cell. */
+function countsAsNumber(cell: ScalarValue): boolean {
+  return cell.kind === RVKind.Number || cell.kind === RVKind.Error;
 }
 
 /**
@@ -210,18 +236,39 @@ export function forEachNumber(
   args: readonly RuntimeValue[],
   onNumber: (n: number) => void
 ): ErrorValue | null {
+  return forEachNumberRun(args, (n, times) => {
+    for (let k = 0; k < times; k++) {
+      onNumber(n);
+    }
+  });
+}
+
+/**
+ * `forEachNumber` for a fold that can take a number many times over at once: `onRun(n, times)`
+ * stands for `times` numbers `n` in a row. An array's cells outside its stored block are all
+ * alike, so they arrive as one run — a fold over `A:A*1` sees the data and one run of zeros
+ * rather than a million calls.
+ */
+export function forEachNumberRun(
+  args: readonly RuntimeValue[],
+  onRun: (n: number, times: number) => void
+): ErrorValue | null {
   for (const arg of args) {
     if (arg.kind === RVKind.Array) {
-      for (const row of arg.rows) {
-        for (const cell of row) {
-          if (cell.kind === RVKind.Error) {
-            return cell;
-          }
-          if (cell.kind === RVKind.Number) {
-            onNumber(cell.value);
-          }
-          // Booleans, strings, blanks inside arrays are skipped.
+      // Booleans, strings and blanks inside an array are skipped.
+      let error: ErrorValue | undefined;
+      forEachCellRun([arg], ([cell], count) => {
+        if (cell.kind === RVKind.Error) {
+          error = cell;
+          return false;
         }
+        if (cell.kind === RVKind.Number) {
+          onRun(cell.value, count);
+        }
+        return true;
+      });
+      if (error) {
+        return error;
       }
     } else if (arg.kind === RVKind.Error) {
       return arg;
@@ -230,7 +277,7 @@ export function forEachNumber(
       if (n.kind === RVKind.Error) {
         return n;
       }
-      onNumber(n.value);
+      onRun(n.value, 1);
     }
     // Direct blank scalars are dropped.
   }
@@ -238,24 +285,28 @@ export function forEachNumber(
 }
 
 /**
- * Flatten all cells from the arguments into a flat list of ScalarValue,
- * preserving every cell (including blanks, errors, booleans, strings).
- * Direct scalar arguments are projected via `topLeft`.
+ * Visit every cell of the arguments in order — blanks, errors, booleans and strings too — as
+ * runs: `visit(cell, times)` stands for `times` cells alike, as the cells an array leaves out
+ * are. A direct scalar argument is one cell (`topLeft`). A `false` from `visit` stops the walk.
  */
-export function flattenAll(args: RuntimeValue[]): ScalarValue[] {
-  const result: ScalarValue[] = [];
+export function forEachCell(
+  args: readonly RuntimeValue[],
+  visit: (cell: ScalarValue, times: number) => boolean | void
+): void {
   for (const arg of args) {
     if (arg.kind === RVKind.Array) {
-      for (const row of arg.rows) {
-        for (const cell of row) {
-          result.push(cell);
-        }
+      let stopped = false;
+      forEachCellRun([arg], ([cell], times) => {
+        stopped = visit(cell, times) === false;
+        return !stopped;
+      });
+      if (stopped) {
+        return;
       }
-    } else {
-      result.push(topLeft(arg));
+    } else if (visit(topLeft(arg), 1) === false) {
+      return;
     }
   }
-  return result;
 }
 
 /**
@@ -309,9 +360,86 @@ export function asArrayArg(v: RuntimeValue): ArrayValue | ErrorValue {
  */
 export function getCell(arr: ArrayValue, r: number, c: number): ScalarValue {
   if (r < arr.height && c < arr.width) {
-    return arr.rows[r][c];
+    return arrayCell(arr, r, c);
   }
   return BLANK;
+}
+
+/**
+ * The cells of one row or one column of an array, in order. The first `stored` are the
+ * array's stored cells; every later one is `fill` — so a search of a whole column visits the
+ * rows holding data and then the rest at once (`forEachRun`, `findFirst`, `findLast`).
+ */
+export interface CellVector {
+  readonly length: number;
+  readonly stored: number;
+  readonly fill: ScalarValue;
+  /** The cell at `i`, 0 ≤ i < `length`. */
+  readonly at: (i: number) => ScalarValue;
+}
+
+/** Column `col` of `arr`, top to bottom. */
+export function columnVector(arr: ArrayValue, col: number): CellVector {
+  return {
+    length: arr.height,
+    stored: col < storedWidth(arr) ? arr.rows.length : 0,
+    fill: arr.fill ?? BLANK,
+    at: i => arrayCell(arr, i, col)
+  };
+}
+
+/** Row `row` of `arr`, left to right. */
+export function rowVector(arr: ArrayValue, row: number): CellVector {
+  return {
+    length: arr.width,
+    stored: row < arr.rows.length ? storedWidth(arr) : 0,
+    fill: arr.fill ?? BLANK,
+    at: i => arrayCell(arr, row, i)
+  };
+}
+
+/**
+ * Visit the cells of `vector` in order: each stored cell on its own, then the `fill` cells as one
+ * run, `visit(cell, first, count)`. A `false` from `visit` stops the walk.
+ */
+export function forEachRun(
+  vector: CellVector,
+  visit: (cell: ScalarValue, first: number, count: number) => boolean | void
+): void {
+  for (let i = 0; i < vector.stored; i++) {
+    if (visit(vector.at(i), i, 1) === false) {
+      return;
+    }
+  }
+  if (vector.stored < vector.length) {
+    visit(vector.fill, vector.stored, vector.length - vector.stored);
+  }
+}
+
+/** The first index of `vector` whose cell `matches`, or -1. */
+export function findFirst(vector: CellVector, matches: (cell: ScalarValue) => boolean): number {
+  let found = -1;
+  forEachRun(vector, (cell, first) => {
+    if (matches(cell)) {
+      found = first;
+      return false;
+    }
+    return true;
+  });
+  return found;
+}
+
+/** The last index of `vector` whose cell `matches`, or -1. */
+export function findLast(vector: CellVector, matches: (cell: ScalarValue) => boolean): number {
+  if (vector.stored < vector.length && matches(vector.fill)) {
+    return vector.length - 1;
+  }
+  for (let i = vector.stored - 1; i >= 0; i--) {
+    if (matches(vector.at(i))) {
+      return i;
+    }
+  }
+  return -1;
 }
 
 // ============================================================================
@@ -413,48 +541,20 @@ export function unescapeExcelWildcard(s: string): string {
  * "totals row inside a filtered range" case works without double-counting.
  */
 export function stripSubtotalMaskedCells(args: RuntimeValue[]): RuntimeValue[] {
-  let needsCopy = false;
-  for (const arg of args) {
-    if (arg.kind === RVKind.Array && arg.subtotalMask) {
-      needsCopy = true;
-      break;
-    }
-  }
-  if (!needsCopy) {
+  if (!args.some(arg => arg.kind === RVKind.Array && arg.subtotalMask)) {
     return args;
   }
-  const out: RuntimeValue[] = [];
-  for (const arg of args) {
+  return args.map(arg => {
     if (arg.kind !== RVKind.Array || !arg.subtotalMask) {
-      out.push(arg);
-      continue;
+      return arg;
     }
     const mask = arg.subtotalMask;
-    const newRows: ScalarValue[][] = [];
-    for (let r = 0; r < arg.height; r++) {
-      const srcRow = arg.rows[r];
-      const maskRow = mask[r];
-      const newRow: ScalarValue[] = new Array<ScalarValue>(arg.width);
-      for (let c = 0; c < arg.width; c++) {
-        newRow[c] = maskRow?.[c] ? BLANK : srcRow[c];
-      }
-      newRows.push(newRow);
-    }
+    const rows = arg.rows.map((row, r) => row.map((cell, c) => (mask[r]?.[c] ? BLANK : cell)));
     // Drop the mask on the rewritten array — masked cells are already BLANK.
     // Preserve hiddenRowMask so downstream SUBTOTAL 1xx / AGGREGATE opt
     // 5/7 handling still applies to rows whose visibility was recorded.
-    out.push({
-      kind: RVKind.Array,
-      rows: newRows,
-      height: arg.height,
-      width: arg.width,
-      ...(arg.originRow !== undefined
-        ? { originRow: arg.originRow, originCol: arg.originCol }
-        : {}),
-      ...(arg.hiddenRowMask ? { hiddenRowMask: arg.hiddenRowMask } : {})
-    } satisfies ArrayValue);
-  }
-  return out;
+    return withStoredRows(arg, rows, arg.fill, undefined, arg.hiddenRowMask);
+  });
 }
 
 /**
@@ -465,45 +565,20 @@ export function stripSubtotalMaskedCells(args: RuntimeValue[]): RuntimeValue[] {
  * Only ArrayValue args carrying a hiddenRowMask are rewritten.
  */
 export function stripHiddenRowCells(args: RuntimeValue[]): RuntimeValue[] {
-  let needsCopy = false;
-  for (const arg of args) {
-    if (arg.kind === RVKind.Array && arg.hiddenRowMask) {
-      needsCopy = true;
-      break;
-    }
-  }
-  if (!needsCopy) {
+  if (!args.some(arg => arg.kind === RVKind.Array && arg.hiddenRowMask)) {
     return args;
   }
-  const out: RuntimeValue[] = [];
-  for (const arg of args) {
+  return args.map(arg => {
     if (arg.kind !== RVKind.Array || !arg.hiddenRowMask) {
-      out.push(arg);
-      continue;
+      return arg;
     }
     const mask = arg.hiddenRowMask;
-    const newRows: ScalarValue[][] = [];
-    for (let r = 0; r < arg.height; r++) {
-      if (mask[r]) {
-        const blankRow: ScalarValue[] = new Array<ScalarValue>(arg.width).fill(BLANK);
-        newRows.push(blankRow);
-      } else {
-        newRows.push(arg.rows[r].slice());
-      }
-    }
+    const rows = arg.rows.map((row, r) =>
+      mask[r] ? new Array<ScalarValue>(row.length).fill(BLANK) : row.slice()
+    );
     // Drop hiddenRowMask on rewritten output; preserve subtotalMask if any.
-    out.push({
-      kind: RVKind.Array,
-      rows: newRows,
-      height: arg.height,
-      width: arg.width,
-      ...(arg.originRow !== undefined
-        ? { originRow: arg.originRow, originCol: arg.originCol }
-        : {}),
-      ...(arg.subtotalMask ? { subtotalMask: arg.subtotalMask } : {})
-    } satisfies ArrayValue);
-  }
-  return out;
+    return withStoredRows(arg, rows, arg.fill, arg.subtotalMask, undefined);
+  });
 }
 
 /**
@@ -521,53 +596,38 @@ export function stripHiddenRowCells(args: RuntimeValue[]): RuntimeValue[] {
  * deliberately ignored.
  */
 export function stripErrorCells(args: RuntimeValue[]): RuntimeValue[] {
-  let needsCopy = false;
-  for (const arg of args) {
-    if (arg.kind === RVKind.Array) {
-      for (const row of arg.rows) {
-        for (const cell of row) {
-          if (cell.kind === RVKind.Error) {
-            needsCopy = true;
-            break;
-          }
-        }
-        if (needsCopy) {
-          break;
-        }
-      }
-      if (needsCopy) {
-        break;
-      }
-    }
-  }
-  if (!needsCopy) {
+  const hasError = (arg: ArrayValue): boolean =>
+    arg.fill?.kind === RVKind.Error ||
+    arg.rows.some(row => row.some(cell => cell.kind === RVKind.Error));
+  if (!args.some(arg => arg.kind === RVKind.Array && hasError(arg))) {
     return args;
   }
-  const out: RuntimeValue[] = [];
-  for (const arg of args) {
+  return args.map(arg => {
     if (arg.kind !== RVKind.Array) {
-      out.push(arg);
-      continue;
+      return arg;
     }
-    const newRows: ScalarValue[][] = [];
-    for (const srcRow of arg.rows) {
-      const newRow: ScalarValue[] = new Array<ScalarValue>(srcRow.length);
-      for (let c = 0; c < srcRow.length; c++) {
-        newRow[c] = srcRow[c].kind === RVKind.Error ? BLANK : srcRow[c];
-      }
-      newRows.push(newRow);
-    }
-    out.push({
-      kind: RVKind.Array,
-      rows: newRows,
-      height: arg.height,
-      width: arg.width,
-      ...(arg.originRow !== undefined
-        ? { originRow: arg.originRow, originCol: arg.originCol }
-        : {}),
-      ...(arg.subtotalMask ? { subtotalMask: arg.subtotalMask } : {}),
-      ...(arg.hiddenRowMask ? { hiddenRowMask: arg.hiddenRowMask } : {})
-    } satisfies ArrayValue);
-  }
-  return out;
+    const rows = arg.rows.map(row => row.map(cell => (cell.kind === RVKind.Error ? BLANK : cell)));
+    const fill = arg.fill?.kind === RVKind.Error ? BLANK : arg.fill;
+    return withStoredRows(arg, rows, fill, arg.subtotalMask, arg.hiddenRowMask);
+  });
+}
+
+/** `arg` with its stored block replaced by `rows` (the same size), its fill by `fill`, and its masks by those given. */
+function withStoredRows(
+  arg: ArrayValue,
+  rows: ScalarValue[][],
+  fill: ScalarValue | undefined,
+  subtotalMask: ArrayValue["subtotalMask"],
+  hiddenRowMask: ArrayValue["hiddenRowMask"]
+): ArrayValue {
+  return {
+    kind: RVKind.Array,
+    rows,
+    height: arg.height,
+    width: arg.width,
+    ...(arg.originRow !== undefined ? { originRow: arg.originRow, originCol: arg.originCol } : {}),
+    ...(fill !== undefined ? { fill } : {}),
+    ...(subtotalMask ? { subtotalMask } : {}),
+    ...(hiddenRowMask ? { hiddenRowMask } : {})
+  };
 }

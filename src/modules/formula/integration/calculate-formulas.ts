@@ -27,7 +27,21 @@ import type { RuntimeValue } from "@formula/runtime/values";
 export interface FormulaFunction {
   readonly minArity: number;
   readonly maxArity: number;
+  /**
+   * Recalculate on every calculation, as `NOW()`, `RAND()` and `INDIRECT()` are, rather than only when what it reads
+   * changes.
+   * @default false
+   */
   readonly volatile?: boolean;
+  /**
+   * The function answers the same when called again with the same arguments while one calculation lasts, so one
+   * call may stand for others: `MAP(A:A, LAMBDA(x, F(x)))` calls it once for all the rows past the data. `false`
+   * for a function that may answer differently each time, as `RAND()` and `NOW()` do: a LAMBDA helper then calls
+   * it for every element, as Excel calls them. A volatile function that reads something only a new calculation can
+   * change (a clock it samples once, an external table) is volatile and repeatable.
+   * @default `!volatile`
+   */
+  readonly repeatable?: boolean;
   /**
    * Whether the function returns an array that a formula calling it spills. Its own declaration decides — over a
    * built-in of the same name — for a cell whose host leaves `isDynamicArray` out. A function that does not say so and

@@ -1,25 +1,22 @@
 /**
  * Unit tests for the dependency analysis layer.
  *
- * Covers `buildDependencyGraphFromDeps`, `mergeDynamicDeps`, and
- * `topologicalSort`:
+ * Covers `buildDependencyGraphFromDeps` and `topologicalSort`:
  * - Single-cell and range dependency expansion
  * - Cross-sheet dependency graphs
  * - Topological ordering respects dependencies
  * - Direct and indirect cycles are flagged via Tarjan's SCC
  * - Self-loops are detected
  * - Producer-map remapping (CSE / spill distribution)
- * - Dynamic dependency merging and its change-detection short-circuit
+ * - What formulas with dynamic references read, added to their dependencies
  */
 
-import { describe, it, expect } from "vitest";
-
-import type { DependencyGraph } from "../dependency-analysis";
+import type { DynamicReads } from "@formula/compile/dependency-analysis";
 import {
   buildDependencyGraphFromDeps,
-  mergeDynamicDeps,
   topologicalSort
-} from "../dependency-analysis";
+} from "@formula/compile/dependency-analysis";
+import { describe, it, expect } from "vitest";
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -80,7 +77,7 @@ function buildCompiled(formulas: readonly FormulaDescriptor[]): CompiledMap {
 // ---------------------------------------------------------------------------
 
 describe("dependency-analysis — single-cell dependencies", () => {
-  it("records a forward edge from dependent formula to its source cell", () => {
+  it("records no edge to a cell holding a value, which cannot change during a calculation", () => {
     // B1 = A1. Only B1 is a formula.
     const compiled = buildCompiled([
       { sheet: "S", row: 1, col: 2, deps: [{ sheet: "S", row: 1, col: 1 }] }
@@ -91,8 +88,8 @@ describe("dependency-analysis — single-cell dependencies", () => {
     const a1 = key("S", 1, 1);
 
     expect(graph.formulaKeys).toEqual([b1]);
-    expect(graph.dependsOn.get(b1)).toEqual(new Set([a1]));
-    expect(graph.dependedBy.get(a1)).toEqual(new Set([b1]));
+    expect(graph.dependsOn.get(b1)).toEqual(new Set());
+    expect(graph.dependedBy.has(a1)).toBe(false);
     expect(graph.circularKeys.size).toBe(0);
   });
 
@@ -131,41 +128,53 @@ describe("dependency-analysis — single-cell dependencies", () => {
 });
 
 describe("dependency-analysis — range dependencies", () => {
-  it("expands a small rectangular range into individual cell keys", () => {
-    // C1 depends on the range A1:B2 — expected expansion: A1, A2, B1, B2.
+  it("depends on every formula inside a range, and on nothing else in it", () => {
+    // C1 depends on the range A1:B3; A2 and B3 are formulas, D1 is one outside it.
     const compiled = buildCompiled([
+      { sheet: "S", row: 2, col: 1 },
+      { sheet: "S", row: 3, col: 2 },
+      { sheet: "S", row: 1, col: 4 },
       {
         sheet: "S",
         row: 1,
         col: 3,
-        areas: [{ sheet: "S", top: 1, left: 1, bottom: 2, right: 2 }]
+        areas: [{ sheet: "S", top: 1, left: 1, bottom: 3, right: 2 }]
       }
     ]);
     const graph = buildDependencyGraphFromDeps(compiled);
 
     const c1 = key("S", 1, 3);
-    const deps = graph.dependsOn.get(c1)!;
-    expect(deps.size).toBe(4);
-    expect(deps.has(key("S", 1, 1))).toBe(true);
-    expect(deps.has(key("S", 1, 2))).toBe(true);
-    expect(deps.has(key("S", 2, 1))).toBe(true);
-    expect(deps.has(key("S", 2, 2))).toBe(true);
+    expect(graph.dependsOn.get(c1)).toEqual(new Set([key("S", 2, 1), key("S", 3, 2)]));
+    expect(graph.dependedBy.get(key("S", 2, 1))).toEqual(new Set([c1]));
+    expect(graph.dependedBy.get(key("S", 3, 2))).toEqual(new Set([c1]));
   });
 
-  it("adds reverse edges for each expanded range cell", () => {
+  it("finds the formulas of a range by position, however many columns it spans", () => {
+    // A whole row 2 and the columns B:XFD, against formulas at B2, Z2 and C9.
     const compiled = buildCompiled([
+      { sheet: "S", row: 2, col: 2 },
+      { sheet: "S", row: 2, col: 26 },
+      { sheet: "S", row: 9, col: 3 },
       {
         sheet: "S",
-        row: 5,
+        row: 20,
         col: 1,
-        areas: [{ sheet: "S", top: 1, left: 1, bottom: 1, right: 2 }]
+        areas: [{ sheet: "S", top: 2, left: 1, bottom: 2, right: 16384 }]
+      },
+      {
+        sheet: "S",
+        row: 21,
+        col: 1,
+        areas: [{ sheet: "S", top: 1, left: 2, bottom: 1048576, right: 16384 }]
       }
     ]);
     const graph = buildDependencyGraphFromDeps(compiled);
-
-    const formula = key("S", 5, 1);
-    expect(graph.dependedBy.get(key("S", 1, 1))?.has(formula)).toBe(true);
-    expect(graph.dependedBy.get(key("S", 1, 2))?.has(formula)).toBe(true);
+    expect(graph.dependsOn.get(key("S", 20, 1))).toEqual(
+      new Set([key("S", 2, 2), key("S", 2, 26)])
+    );
+    expect(graph.dependsOn.get(key("S", 21, 1))).toEqual(
+      new Set([key("S", 2, 2), key("S", 2, 26), key("S", 9, 3)])
+    );
   });
 
   it("uses sparse scanning for a large range and only includes formula cells in-range", () => {
@@ -197,6 +206,8 @@ describe("dependency-analysis — range dependencies", () => {
 
   it("tracks cross-sheet range dependencies", () => {
     const compiled = buildCompiled([
+      { sheet: "S2", row: 1, col: 2 },
+      { sheet: "S1", row: 1, col: 2 },
       {
         sheet: "S1",
         row: 1,
@@ -205,9 +216,7 @@ describe("dependency-analysis — range dependencies", () => {
       }
     ]);
     const graph = buildDependencyGraphFromDeps(compiled);
-    const dep = key("S1", 1, 1);
-    expect(graph.dependsOn.get(dep)?.has(key("S2", 1, 1))).toBe(true);
-    expect(graph.dependsOn.get(dep)?.has(key("S2", 1, 2))).toBe(true);
+    expect(graph.dependsOn.get(key("S1", 1, 1))).toEqual(new Set([key("S2", 1, 2)]));
   });
 });
 
@@ -342,72 +351,155 @@ describe("dependency-analysis — producer map (CSE/spill)", () => {
       { sheet: "S", row: 1, col: 2 }, // B1 — producer (no deps)
       { sheet: "S", row: 1, col: 4, deps: [{ sheet: "S", row: 1, col: 3 }] } // D1 → C1
     ]);
-    const producerMap = new Map<string, string>([[key("S", 1, 3), key("S", 1, 2)]]);
-    const graph = buildDependencyGraphFromDeps(compiled, producerMap);
+    const areas = [
+      { sheet: "S", top: 1, left: 2, bottom: 1, right: 3, producer: key("S", 1, 2), precedence: 0 }
+    ];
+    const graph = buildDependencyGraphFromDeps(compiled, areas);
 
     const d = key("S", 1, 4);
     expect(graph.dependsOn.get(d)?.has(key("S", 1, 2))).toBe(true);
     expect(graph.dependsOn.get(d)?.has(key("S", 1, 3))).toBe(false);
   });
+
+  it("does not depend on a producer for the cells of its area that hold formulas", () => {
+    // B1 spilled into B1:B3 last time, but B2 and B3 now hold formulas of their own; D1 reads
+    // B2:B3, D2 reads B2:B4.
+    const compiled = buildCompiled([
+      { sheet: "S", row: 1, col: 2 },
+      { sheet: "S", row: 2, col: 2 },
+      { sheet: "S", row: 3, col: 2 },
+      { sheet: "S", row: 1, col: 4, areas: [{ sheet: "S", top: 2, left: 2, bottom: 3, right: 2 }] },
+      { sheet: "S", row: 2, col: 4, areas: [{ sheet: "S", top: 2, left: 2, bottom: 4, right: 2 }] }
+    ]);
+    const areas = [
+      { sheet: "S", top: 1, left: 2, bottom: 4, right: 2, producer: key("S", 1, 2), precedence: 0 }
+    ];
+    const graph = buildDependencyGraphFromDeps(compiled, areas);
+    expect(graph.dependsOn.get(key("S", 1, 4))).toEqual(new Set([key("S", 2, 2), key("S", 3, 2)]));
+    expect(graph.dependsOn.get(key("S", 2, 4))).toEqual(
+      new Set([key("S", 2, 2), key("S", 3, 2), key("S", 1, 2)])
+    );
+  });
+
+  it("takes a cell two producers cover to be the one's of the higher precedence", () => {
+    // B1 spilled into B1:B5 last time; the CSE array at A3 now holds A3:B4. D1 reads B3:B4 (the
+    // CSE array's), D2 reads B2:B4 (B2 is still the spill's), D3 reads B4 alone.
+    const compiled = buildCompiled([
+      { sheet: "S", row: 1, col: 2 },
+      { sheet: "S", row: 3, col: 1 },
+      { sheet: "S", row: 1, col: 4, areas: [{ sheet: "S", top: 3, left: 2, bottom: 4, right: 2 }] },
+      { sheet: "S", row: 2, col: 4, areas: [{ sheet: "S", top: 2, left: 2, bottom: 4, right: 2 }] },
+      { sheet: "S", row: 3, col: 4, deps: [{ sheet: "S", row: 4, col: 2 }] }
+    ]);
+    const spill = key("S", 1, 2);
+    const cse = key("S", 3, 1);
+    const areas = [
+      { sheet: "S", top: 1, left: 2, bottom: 5, right: 2, producer: spill, precedence: 0 },
+      { sheet: "S", top: 3, left: 1, bottom: 4, right: 2, producer: cse, precedence: 1 }
+    ];
+    const graph = buildDependencyGraphFromDeps(compiled, areas);
+    expect(graph.dependsOn.get(key("S", 1, 4))).toEqual(new Set([cse]));
+    expect(graph.dependsOn.get(key("S", 2, 4))).toEqual(new Set([cse, spill]));
+    expect(graph.dependsOn.get(key("S", 3, 4))).toEqual(new Set([cse]));
+  });
+
+  it("finds the producer of cells a large area covers without walking them", () => {
+    // B1 spills into C1:C50000 (not formulas); D1 = SUM(C:C).
+    const compiled = buildCompiled([
+      { sheet: "S", row: 1, col: 2 },
+      {
+        sheet: "S",
+        row: 1,
+        col: 4,
+        areas: [{ sheet: "S", top: 1, left: 3, bottom: 1048576, right: 3 }]
+      }
+    ]);
+    const areas = [
+      {
+        sheet: "S",
+        top: 1,
+        left: 2,
+        bottom: 50000,
+        right: 3,
+        producer: key("S", 1, 2),
+        precedence: 0
+      }
+    ];
+    const graph = buildDependencyGraphFromDeps(compiled, areas);
+    expect(graph.dependsOn.get(key("S", 1, 4))).toEqual(new Set([key("S", 1, 2)]));
+  });
 });
 
-describe("dependency-analysis — mergeDynamicDeps", () => {
-  function buildSimpleGraph(): DependencyGraph {
-    // A1 (independent), B1 = A1
-    const compiled = buildCompiled([
-      { sheet: "S", row: 1, col: 1 },
-      { sheet: "S", row: 1, col: 2, deps: [{ sheet: "S", row: 1, col: 1 }] }
-    ]);
-    return buildDependencyGraphFromDeps(compiled);
+describe("dependency-analysis — what dynamic references read", () => {
+  function dynamic(entries: ReadonlyArray<readonly [string, Partial<DynamicReads>]>) {
+    return new Map<string, DynamicReads>(
+      entries.map(([k, reads]) => [k, { cells: reads.cells ?? [], areas: reads.areas ?? [] }])
+    );
   }
 
-  it("returns the same graph and changed=false when dynamicDeps is empty", () => {
-    const graph = buildSimpleGraph();
-    const out = mergeDynamicDeps(graph, new Map());
-    expect(out.changed).toBe(false);
-    expect(out.graph).toBe(graph);
+  it("adds the formulas a formula read, with both forward and reverse edges", () => {
+    // A1 (independent), Z99 (independent), B1 = A1, and B1 dynamically read Z99 and Y1.
+    const compiled = buildCompiled([
+      { sheet: "S", row: 1, col: 1 },
+      { sheet: "S", row: 99, col: 26 },
+      { sheet: "S", row: 1, col: 2, deps: [{ sheet: "S", row: 1, col: 1 }] }
+    ]);
+    const reads = dynamic([
+      [
+        key("S", 1, 2),
+        {
+          cells: [
+            { sheet: "S", row: 99, col: 26 },
+            { sheet: "S", row: 1, col: 25 }
+          ]
+        }
+      ]
+    ]);
+    const graph = buildDependencyGraphFromDeps(compiled, undefined, reads);
+    expect(graph.dependsOn.get(key("S", 1, 2))).toEqual(
+      new Set([key("S", 1, 1), key("S", 99, 26)])
+    );
+    expect(graph.dependedBy.get(key("S", 99, 26))?.has(key("S", 1, 2))).toBe(true);
   });
 
-  it("returns the same graph when no new edges would be added", () => {
-    const graph = buildSimpleGraph();
-    // Same edge B1 → A1 as already-present in the static graph.
-    const dynamic = new Map<string, Set<string>>();
-    dynamic.set(key("S", 1, 2), new Set([key("S", 1, 1)]));
-
-    const out = mergeDynamicDeps(graph, dynamic);
-    expect(out.changed).toBe(false);
-    expect(out.graph).toBe(graph);
+  it("expands an area it read as a static area expands", () => {
+    // C1 read S!A1:A1000000 through INDIRECT; A7 is a formula, B1 spills into A20:A30.
+    const compiled = buildCompiled([
+      { sheet: "S", row: 7, col: 1 },
+      { sheet: "S", row: 1, col: 2 },
+      { sheet: "S", row: 1, col: 3 }
+    ]);
+    const areas = [
+      {
+        sheet: "S",
+        top: 20,
+        left: 1,
+        bottom: 30,
+        right: 1,
+        producer: key("S", 1, 2),
+        precedence: 0
+      }
+    ];
+    const reads = dynamic([
+      [key("S", 1, 3), { areas: [{ sheet: "S", top: 1, left: 1, bottom: 1000000, right: 1 }] }]
+    ]);
+    const graph = buildDependencyGraphFromDeps(compiled, areas, reads);
+    expect(graph.dependsOn.get(key("S", 1, 3))).toEqual(new Set([key("S", 7, 1), key("S", 1, 2)]));
   });
 
-  it("adds a new dynamic edge and updates both forward and reverse indices", () => {
-    const graph = buildSimpleGraph();
-    // B1 dynamically accesses Z99.
-    const dynamic = new Map<string, Set<string>>();
-    dynamic.set(key("S", 1, 2), new Set([key("S", 99, 26)]));
-
-    const out = mergeDynamicDeps(graph, dynamic);
-    expect(out.changed).toBe(true);
-    expect(out.graph).not.toBe(graph);
-    expect(out.graph.dependsOn.get(key("S", 1, 2))?.has(key("S", 99, 26))).toBe(true);
-    expect(out.graph.dependedBy.get(key("S", 99, 26))?.has(key("S", 1, 2))).toBe(true);
-  });
-
-  it("re-detects cycles after dynamic edges are added", () => {
+  it("detects the cycles what was read closes", () => {
     // Static: A1 and B1 independent. Dynamic adds A1 → B1 and B1 → A1.
     const compiled = buildCompiled([
       { sheet: "S", row: 1, col: 1 },
       { sheet: "S", row: 1, col: 2 }
     ]);
-    const graph = buildDependencyGraphFromDeps(compiled);
-    expect(graph.circularKeys.size).toBe(0);
-
-    const dynamic = new Map<string, Set<string>>();
-    dynamic.set(key("S", 1, 1), new Set([key("S", 1, 2)]));
-    dynamic.set(key("S", 1, 2), new Set([key("S", 1, 1)]));
-
-    const out = mergeDynamicDeps(graph, dynamic);
-    expect(out.changed).toBe(true);
-    expect(out.graph.circularKeys.has(key("S", 1, 1))).toBe(true);
-    expect(out.graph.circularKeys.has(key("S", 1, 2))).toBe(true);
+    expect(buildDependencyGraphFromDeps(compiled).circularKeys.size).toBe(0);
+    const reads = dynamic([
+      [key("S", 1, 1), { cells: [{ sheet: "S", row: 1, col: 2 }] }],
+      [key("S", 1, 2), { cells: [{ sheet: "S", row: 1, col: 1 }] }]
+    ]);
+    const graph = buildDependencyGraphFromDeps(compiled, undefined, reads);
+    expect(graph.circularKeys.has(key("S", 1, 1))).toBe(true);
+    expect(graph.circularKeys.has(key("S", 1, 2))).toBe(true);
   });
 });

@@ -15,9 +15,18 @@ import { RVKind, ERRORS, rvNumber, toStringRV, topLeft } from "@formula/runtime/
  * DGET inspects the raw value.
  *
  * Returns an error RuntimeValue when the inputs are malformed (invalid array
- * shapes, unknown field name, etc.). On success, returns `ScalarValue[]`.
+ * shapes, unknown field name, etc.). On success, returns the matches: the
+ * cells, except that the matching rows past the database's stored ones, when
+ * there are several and their field is empty — every function here passes over
+ * an empty cell — are only counted, in `emptyRows`: DGET still needs to know
+ * that they matched.
  */
-function collectDatabaseMatches(args: RuntimeValue[]): RuntimeValue | ScalarValue[] {
+interface DatabaseMatches {
+  readonly cells: readonly ScalarValue[];
+  readonly emptyRows: number;
+}
+
+function collectDatabaseMatches(args: RuntimeValue[]): RuntimeValue | DatabaseMatches {
   const dbArr = asArray(args[0]);
   const critArr = asArray(args[2]);
   if (!dbArr || !critArr) {
@@ -80,10 +89,7 @@ function collectDatabaseMatches(args: RuntimeValue[]): RuntimeValue | ScalarValu
     critColIndices.push(idx);
   }
 
-  // Collect matching rows' field values
-  const matches: ScalarValue[] = [];
-  for (let r = 1; r < dbArr.height; r++) {
-    let matchesAnyCritRow = false;
+  const rowMatches = (r: number): boolean => {
     for (let cr = 1; cr < critArr.height; cr++) {
       let allMatch = true;
       for (let cc = 0; cc < critArr.width; cc++) {
@@ -106,16 +112,36 @@ function collectDatabaseMatches(args: RuntimeValue[]): RuntimeValue | ScalarValu
         }
       }
       if (allMatch) {
-        matchesAnyCritRow = true;
-        break;
+        return true;
       }
     }
-    if (matchesAnyCritRow) {
+    return false;
+  };
+
+  // Collect matching rows' field values. The rows past the database's stored ones are all its
+  // fill, so they match or not together.
+  const matches: ScalarValue[] = [];
+  const stored = dbArr.fill === undefined ? dbArr.height : Math.max(1, dbArr.rows.length);
+  for (let r = 1; r < stored; r++) {
+    if (rowMatches(r)) {
       matches.push(getCell(dbArr, r, fieldIdx));
     }
   }
+  let emptyRows = 0;
+  if (stored < dbArr.height && rowMatches(dbArr.height - 1)) {
+    const value = getCell(dbArr, dbArr.height - 1, fieldIdx);
+    const empty =
+      value.kind === RVKind.Blank || (value.kind === RVKind.String && value.value === "");
+    if (empty && dbArr.height - stored > 1) {
+      emptyRows = dbArr.height - stored;
+    } else {
+      for (let r = stored; r < dbArr.height; r++) {
+        matches.push(value);
+      }
+    }
+  }
 
-  return matches;
+  return { cells: matches, emptyRows };
 }
 
 /**
@@ -128,11 +154,11 @@ function databaseNumericAggregate(
   aggregator: (values: number[]) => RuntimeValue
 ): RuntimeValue {
   const matches = collectDatabaseMatches(args);
-  if (!Array.isArray(matches)) {
+  if (!("cells" in matches)) {
     return matches;
   }
   const values: number[] = [];
-  for (const v of matches) {
+  for (const v of matches.cells) {
     if (v.kind === RVKind.Number) {
       values.push(v.value);
     }
@@ -195,18 +221,19 @@ export function fnDPRODUCT(args: RuntimeValue[]): RuntimeValue {
 
 export function fnDGET(args: RuntimeValue[]): RuntimeValue {
   const matches = collectDatabaseMatches(args);
-  if (!Array.isArray(matches)) {
+  if (!("cells" in matches)) {
     return matches;
   }
   // DGET aggregator semantics: 0 matches → #VALUE!, exactly 1 → the value,
   // >1 → #NUM!.
-  if (matches.length === 0) {
+  const count = matches.cells.length + matches.emptyRows;
+  if (count === 0) {
     return ERRORS.VALUE;
   }
-  if (matches.length > 1) {
+  if (count > 1) {
     return ERRORS.NUM;
   }
-  return matches[0];
+  return matches.cells[0];
 }
 
 /**
@@ -216,11 +243,11 @@ export function fnDGET(args: RuntimeValue[]): RuntimeValue {
  */
 export function fnDCOUNTA(args: RuntimeValue[]): RuntimeValue {
   const matches = collectDatabaseMatches(args);
-  if (!Array.isArray(matches)) {
+  if (!("cells" in matches)) {
     return matches;
   }
   let count = 0;
-  for (const v of matches) {
+  for (const v of matches.cells) {
     // Count anything that is not Blank and not an empty string.
     if (v.kind === RVKind.Blank) {
       continue;

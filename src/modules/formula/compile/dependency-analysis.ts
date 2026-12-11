@@ -6,22 +6,17 @@
  * detection.
  *
  * Key exports:
- * - `buildDependencyGraphFromDeps()` — build graph from CompiledFormula static deps
+ * - `buildDependencyGraphFromDeps()` — build graph from CompiledFormula static deps and what
+ *   formulas with dynamic references read
  * - `topologicalSort()` — produce evaluation order, detecting circular refs
  */
+
+import type { CellIndex } from "@formula/compile/cell-index";
+import { forEachIndexedIn, indexCells } from "@formula/compile/cell-index";
 
 // ============================================================================
 // Types
 // ============================================================================
-
-/**
- * A single cell coordinate used as a dependency target.
- */
-interface CellCoord {
-  sheet: string;
-  row: number;
-  col: number;
-}
 
 /**
  * A rectangular range of cells used as a dependency target.
@@ -35,22 +30,18 @@ interface RangeCoord {
 }
 
 /**
- * A dependency reference: either a single cell or a range.
- */
-type DepRef = CellCoord | RangeCoord;
-
-/**
  * The dependency graph structure.
  *
- * - `dependsOn`: formula cell key → set of cell keys it reads from
- * - `dependedBy`: cell key → set of formula cell keys that read from it
+ * - `dependsOn`: formula cell key → set of formula cell keys it reads, directly or through the
+ *   cells a spill or CSE array fills
+ * - `dependedBy`: formula cell key → set of formula cell keys that read it
  * - `formulaKeys`: ordered list of all formula cell keys
  * - `circularKeys`: set of formula cell keys involved in circular references
  */
 export interface DependencyGraph {
-  /** Forward edges: formula → cells it depends on */
+  /** Forward edges: formula → formulas it depends on */
   readonly dependsOn: ReadonlyMap<string, ReadonlySet<string>>;
-  /** Reverse edges: cell → formulas that depend on it */
+  /** Reverse edges: formula → formulas that depend on it */
   readonly dependedBy: ReadonlyMap<string, ReadonlySet<string>>;
   /** All formula cell keys in insertion order */
   readonly formulaKeys: readonly string[];
@@ -66,66 +57,189 @@ function makeKey(sheet: string, row: number, col: number): string {
   return `${sheet}!${row}:${col}`;
 }
 
-// ============================================================================
-// Dependency Reference → Cell Key Expansion
-// ============================================================================
-
 /**
- * Type guard: is this a range reference (has `top` property)?
+ * The rectangle of cells `producer` produces besides its own — a dynamic array's spill, or a CSE
+ * array's target range: a dependency on one of them is a dependency on `producer`. Where two
+ * producers' rectangles meet, a cell is the one's with the higher `precedence`: a CSE array's
+ * range holds its cells over the footprint a dynamic array spilled last time.
  */
-function isRange(ref: DepRef): ref is RangeCoord {
-  return "top" in ref;
+export interface ProducerArea extends RangeCoord {
+  readonly producer: string;
+  readonly precedence: number;
 }
 
 /**
- * Expand a set of DepRefs into concrete cell keys.
- * For single-cell refs, the key is produced directly.
- * For range refs, we check which formula cells fall within the range rather
- * than enumerating every cell (which would be prohibitively expensive for
- * whole-column ranges like A:A).
+ * What a formula with dynamic references (INDIRECT / OFFSET) read while it was evaluated: single
+ * cells, and every area it read as a whole, as a rectangle — an area is a dependency on
+ * its cells, which a large one cannot be listed by.
  */
-function expandRefsToKeys(
-  refs: DepRef[],
-  formulaKeySet: ReadonlySet<string>,
-  formulaCellCoordsBySheet: ReadonlyMap<string, ReadonlyArray<readonly [string, CellCoord]>>
-): Set<string> {
-  const keys = new Set<string>();
+export interface DynamicReads {
+  readonly cells: readonly { readonly sheet: string; readonly row: number; readonly col: number }[];
+  readonly areas: readonly RangeCoord[];
+}
 
-  for (const ref of refs) {
-    if (isRange(ref)) {
-      const rangeSize = (ref.bottom - ref.top + 1) * (ref.right - ref.left + 1);
+/** The formula cells of each sheet, by key. */
+function indexFormulas(
+  compiled: ReadonlyMap<string, { instance: { sheetName: string; row: number; col: number } }>
+): Map<string, CellIndex<string>> {
+  const bySheet = new Map<string, string[]>();
+  for (const [key, cf] of compiled) {
+    let keys = bySheet.get(cf.instance.sheetName);
+    if (!keys) {
+      keys = [];
+      bySheet.set(cf.instance.sheetName, keys);
+    }
+    keys.push(key);
+  }
+  const indexed = new Map<string, CellIndex<string>>();
+  for (const [sheet, keys] of bySheet) {
+    indexed.set(
+      sheet,
+      indexCells(keys, key => compiled.get(key)!.instance)
+    );
+  }
+  return indexed;
+}
 
-      if (rangeSize <= 10000) {
-        // Small-to-medium range: enumerate every cell
-        for (let r = ref.top; r <= ref.bottom; r++) {
-          for (let c = ref.left; c <= ref.right; c++) {
-            keys.add(makeKey(ref.sheet, r, c));
-          }
-        }
-      } else {
-        // Large range (e.g. whole column A:A): scan formula cells in the
-        // referenced sheet only and check containment.
-        const sheetCoords = formulaCellCoordsBySheet.get(ref.sheet);
-        if (sheetCoords) {
-          for (const [fKey, coord] of sheetCoords) {
-            if (
-              coord.row >= ref.top &&
-              coord.row <= ref.bottom &&
-              coord.col >= ref.left &&
-              coord.col <= ref.right
-            ) {
-              keys.add(fKey);
-            }
-          }
-        }
+/** The producers of one sheet: all of them, by the columns they cover, and the top precedence. */
+interface SheetProducers {
+  readonly all: ProducerArea[];
+  readonly byColumn: Map<number, ProducerArea[]>;
+  highest: number;
+}
+
+function indexProducers(areas: readonly ProducerArea[]): Map<string, SheetProducers> {
+  const bySheet = new Map<string, SheetProducers>();
+  for (const area of areas) {
+    let sheet = bySheet.get(area.sheet);
+    if (!sheet) {
+      sheet = { all: [], byColumn: new Map(), highest: -Infinity };
+      bySheet.set(area.sheet, sheet);
+    }
+    sheet.all.push(area);
+    sheet.highest = Math.max(sheet.highest, area.precedence);
+    for (let col = area.left; col <= area.right; col++) {
+      let atColumn = sheet.byColumn.get(col);
+      if (!atColumn) {
+        atColumn = [];
+        sheet.byColumn.set(col, atColumn);
       }
-    } else {
-      // Single cell — always add
-      keys.add(makeKey(ref.sheet, ref.row, ref.col));
+      atColumn.push(area);
     }
   }
+  return bySheet;
+}
 
-  return keys;
+/** The producers of `sheet` whose columns meet `area`'s — each once. */
+function producersAcross(sheet: SheetProducers, area: RangeCoord): Iterable<ProducerArea> {
+  if (area.right - area.left + 1 > sheet.byColumn.size) {
+    return sheet.all;
+  }
+  const found = new Set<ProducerArea>();
+  for (let col = area.left; col <= area.right; col++) {
+    for (const produced of sheet.byColumn.get(col) ?? []) {
+      found.add(produced);
+    }
+  }
+  return found;
+}
+
+/**
+ * Add to `keys` what reading `area` depends on: the formulas inside it, and every formula that
+ * produces cells inside it (a spill or a CSE array reaching in, from inside or outside).
+ */
+function addAreaDependencies(
+  keys: Set<string>,
+  area: RangeCoord,
+  formulas: ReadonlyMap<string, CellIndex<string>>,
+  producerSheets: ReadonlyMap<string, SheetProducers>
+): void {
+  const sheet = formulas.get(area.sheet);
+  forEachFormulaIn(sheet, area, key => keys.add(key));
+  const producers = producerSheets.get(area.sheet);
+  if (!producers) {
+    return;
+  }
+  const candidates = producersAcross(producers, area);
+  for (const produced of candidates) {
+    const overlap = intersect(area, produced);
+    if (!overlap) {
+      continue;
+    }
+    // A cell holding a formula is that formula's, and a cell another producer takes precedence
+    // over is that one's: the producer counts only where the overlap has a cell that is neither.
+    let theirs: RangeCoord[] = [overlap];
+    if (produced.precedence < producers.highest) {
+      for (const other of candidates) {
+        if (other.precedence > produced.precedence && intersect(overlap, other)) {
+          theirs = theirs.flatMap(part => subtract(part, other));
+        }
+      }
+    }
+    const holdsOwnCell = theirs.some(part => {
+      let formulasInPart = 0;
+      forEachFormulaIn(sheet, part, () => formulasInPart++);
+      return formulasInPart < (part.bottom - part.top + 1) * (part.right - part.left + 1);
+    });
+    if (holdsOwnCell) {
+      keys.add(produced.producer);
+    }
+  }
+}
+
+/** The cells `a` and `b` share, or `undefined`. */
+function intersect(a: RangeCoord, b: RangeCoord): RangeCoord | undefined {
+  const top = Math.max(a.top, b.top);
+  const left = Math.max(a.left, b.left);
+  const bottom = Math.min(a.bottom, b.bottom);
+  const right = Math.min(a.right, b.right);
+  return top <= bottom && left <= right ? { sheet: a.sheet, top, left, bottom, right } : undefined;
+}
+
+/** `a` without the cells of `b`, as up to four rectangles. */
+function subtract(a: RangeCoord, b: RangeCoord): RangeCoord[] {
+  const shared = intersect(a, b);
+  if (!shared) {
+    return [a];
+  }
+  const parts: RangeCoord[] = [];
+  const { sheet } = a;
+  if (a.top < shared.top) {
+    parts.push({ sheet, top: a.top, left: a.left, bottom: shared.top - 1, right: a.right });
+  }
+  if (shared.bottom < a.bottom) {
+    parts.push({ sheet, top: shared.bottom + 1, left: a.left, bottom: a.bottom, right: a.right });
+  }
+  if (a.left < shared.left) {
+    parts.push({
+      sheet,
+      top: shared.top,
+      left: a.left,
+      bottom: shared.bottom,
+      right: shared.left - 1
+    });
+  }
+  if (shared.right < a.right) {
+    parts.push({
+      sheet,
+      top: shared.top,
+      left: shared.right + 1,
+      bottom: shared.bottom,
+      right: a.right
+    });
+  }
+  return parts;
+}
+
+/** Visit the key of every formula of `sheet` inside `area`. */
+function forEachFormulaIn(
+  sheet: CellIndex<string> | undefined,
+  area: RangeCoord,
+  visit: (key: string) => void
+): void {
+  forEachIndexedIn(sheet, area.top, area.left, area.bottom, area.right, key => {
+    visit(key);
+  });
 }
 
 // ============================================================================
@@ -139,11 +253,18 @@ function expandRefsToKeys(
  * formula. Since names and structured references are already resolved by
  * the binder, the dependency edges are complete.
  *
+ * An edge always ends at a formula: a cell holding a value cannot change during a calculation,
+ * so only the formulas a formula reads — directly, or through the cells a spill or CSE array
+ * fills — order it. An area is not walked cell by cell: its formulas are looked up by position
+ * and its producers by overlap, so `SUM($A$1:$A$5000)` in a thousand cells costs a thousand
+ * lookups, not five million cell keys.
+ *
  * @param compiled - Map from formula cell key to compiled formula with static deps
- * @param producerMap - Optional map from cell key → formula key that produces
- *   that cell's value (via CSE distribution or dynamic-array spill). Allows
- *   dependency edges to be added to the producer even when the target cell
- *   isn't itself a formula.
+ * @param producers - The cells formulas produce beyond their own (via CSE
+ *   distribution or dynamic-array spill). Allows dependency edges to be added
+ *   to the producer even when the target cell isn't itself a formula.
+ * @param dynamicReads - What each formula with dynamic references read when it
+ *   was last evaluated, added to its static dependencies.
  * @returns The complete dependency graph
  */
 export function buildDependencyGraphFromDeps(
@@ -156,14 +277,6 @@ export function buildDependencyGraphFromDeps(
         col: number;
         isDynamicArray?: boolean;
       };
-      /**
-       * Whether this formula's top-level function is a known dynamic-
-       * array producer (SEQUENCE / FILTER / SORT / …). Used to collapse
-       * downstream `A1:A5`-style range dependencies into a single edge
-       * on the master so dependency ordering stays correct on the first
-       * calc pass (before ghost cells exist in the snapshot).
-       */
-      isDynamicArrayFunction?: boolean;
       staticDeps: {
         cells: readonly { sheet: string; row: number; col: number }[];
         areas: readonly {
@@ -176,110 +289,61 @@ export function buildDependencyGraphFromDeps(
       };
     }
   >,
-  producerMap?: ReadonlyMap<string, string>
+  producers: readonly ProducerArea[] = [],
+  dynamicReads?: ReadonlyMap<string, DynamicReads>
 ): DependencyGraph {
-  // Build a lookup of all formula cell coordinates for range intersection.
-  // We group by sheet so that large-range containment scans only visit the
-  // relevant sheet's formula cells instead of the entire workbook.
-  const formulaKeySet = new Set<string>();
-  const formulaCellCoordsBySheet = new Map<string, Array<[string, CellCoord]>>();
-  const formulaKeys: string[] = [];
+  const formulaKeys = [...compiled.keys()];
+  const formulas = indexFormulas(compiled);
+  const producerSheets = indexProducers(producers);
 
-  for (const [key, cf] of compiled) {
-    formulaKeySet.add(key);
-    // Use the instance's already-known coordinates instead of reverse-parsing
-    // the key string — saves two lastIndexOf calls and two parseInt calls
-    // per formula on cold-start.
-    const inst = cf.instance;
-    const coord: CellCoord = { sheet: inst.sheetName, row: inst.row, col: inst.col };
-    let list = formulaCellCoordsBySheet.get(inst.sheetName);
-    if (!list) {
-      list = [];
-      formulaCellCoordsBySheet.set(inst.sheetName, list);
-    }
-    list.push([key, coord]);
-    formulaKeys.push(key);
-  }
-
-  // Forward edges: formula key → set of keys it depends on
+  // Forward edges: formula key → the formulas it depends on
   const dependsOn = new Map<string, Set<string>>();
-  // Reverse edges: cell key → set of formula keys that depend on it
+  // Reverse edges: formula key → the formulas that depend on it
   const dependedBy = new Map<string, Set<string>>();
+
+  // A cell is a dependency when it is a formula, or one fills it (a spill's or a CSE array's).
+  const addCell = (keys: Set<string>, sheet: string, row: number, col: number) => {
+    const cellKey = makeKey(sheet, row, col);
+    if (compiled.has(cellKey)) {
+      keys.add(cellKey);
+      return;
+    }
+    // The producers covering the cell, of the highest precedence among them.
+    const areas = producerSheets.get(sheet)?.byColumn.get(col);
+    if (areas === undefined) {
+      return;
+    }
+    let precedence = -Infinity;
+    for (const area of areas) {
+      if (row >= area.top && row <= area.bottom) {
+        precedence = Math.max(precedence, area.precedence);
+      }
+    }
+    for (const area of areas) {
+      if (row >= area.top && row <= area.bottom && area.precedence === precedence) {
+        keys.add(area.producer);
+      }
+    }
+  };
 
   for (const [key, cf] of compiled) {
     const deps = cf.staticDeps;
-
-    // Convert StaticDependencySet to DepRef[]
-    const refs: DepRef[] = [];
-    // Keep direct cell coordinates until producer remapping. A direct ref may
-    // point at a dynamic-array ghost that is not itself a formula cell.
-    const directCellKeys: string[] = [];
+    const reads = dynamicReads?.get(key);
+    const depKeys = new Set<string>();
     for (const cell of deps.cells) {
-      directCellKeys.push(makeKey(cell.sheet, cell.row, cell.col));
+      addCell(depKeys, cell.sheet, cell.row, cell.col);
     }
-    // Area deps normally expand into every cell in the range. For areas
-    // that start at a dynamic-array master (e.g. the `A1:A5` in
-    // `SUM(A1:A5)` where A1 is a live `=SEQUENCE(5)`), we replace the
-    // expansion with a single dependency on the master. Evaluator-time
-    // `getCellValue` then reads the master's cached array result for
-    // the ghost positions, so downstream formulas see the full spill
-    // in the same calc pass. Without this, A2..A5 aren't yet in the
-    // snapshot on the first run and the SUM only picks up A1.
-    const dynMasterDeps: string[] = [];
     for (const area of deps.areas) {
-      const topLeftKey = makeKey(area.sheet, area.top, area.left);
-      const masterCf = compiled.get(topLeftKey);
-      const isDynMaster =
-        masterCf !== undefined &&
-        (masterCf.instance.isDynamicArray || masterCf.isDynamicArrayFunction);
-      if (isDynMaster) {
-        dynMasterDeps.push(topLeftKey);
+      addAreaDependencies(depKeys, area, formulas, producerSheets);
+    }
+    if (reads) {
+      for (const cell of reads.cells) {
+        addCell(depKeys, cell.sheet, cell.row, cell.col);
       }
-      refs.push({
-        sheet: area.sheet,
-        top: area.top,
-        left: area.left,
-        bottom: area.bottom,
-        right: area.right
-      });
-    }
-
-    // Expand to concrete cell keys
-    const depKeys = expandRefsToKeys(refs, formulaKeySet, formulaCellCoordsBySheet);
-    for (const directKey of directCellKeys) {
-      depKeys.add(directKey);
-    }
-    for (const mk of dynMasterDeps) {
-      depKeys.add(mk);
-    }
-
-    // Remap producer keys: if a dep points to a cell that's not a formula
-    // but IS produced by another formula (CSE target or spill target),
-    // depend on the producer instead.
-    if (producerMap && producerMap.size > 0) {
-      const remapped = new Set<string>();
-      for (const depKey of depKeys) {
-        if (!formulaKeySet.has(depKey)) {
-          const producer = producerMap.get(depKey);
-          if (producer) {
-            remapped.add(producer);
-            continue;
-          }
-        }
-        remapped.add(depKey);
+      for (const area of reads.areas) {
+        addAreaDependencies(depKeys, area, formulas, producerSheets);
       }
-      dependsOn.set(key, remapped);
-      for (const depKey of remapped) {
-        let set = dependedBy.get(depKey);
-        if (!set) {
-          set = new Set();
-          dependedBy.set(depKey, set);
-        }
-        set.add(key);
-      }
-      continue;
     }
-
     dependsOn.set(key, depKeys);
 
     // Build reverse index
@@ -301,96 +365,6 @@ export function buildDependencyGraphFromDeps(
     dependedBy,
     formulaKeys,
     circularKeys
-  };
-}
-
-// ============================================================================
-// Merge Runtime Dynamic Dependencies
-// ============================================================================
-
-/**
- * Merge runtime-discovered dynamic dependencies into a dependency graph.
- *
- * After evaluating formulas that contain INDIRECT/OFFSET, the runtime
- * dependency recorder has collected the actual cell accesses. This function
- * incorporates those dynamic edges into the graph and re-detects cycles.
- *
- * Returns a new graph if edges were added, or the original graph if no
- * dynamic deps were recorded.
- */
-export function mergeDynamicDeps(
-  graph: DependencyGraph,
-  dynamicDeps: ReadonlyMap<string, ReadonlySet<string>>,
-  producerMap?: ReadonlyMap<string, string>
-): { graph: DependencyGraph; changed: boolean } {
-  if (dynamicDeps.size === 0) {
-    return { graph, changed: false };
-  }
-
-  // First pass: detect whether any new edges would actually be added.
-  // Cloning the full dependsOn/dependedBy maps is expensive for large
-  // workbooks; skip it entirely when there's no real work to do.
-  let needsClone = false;
-  for (const [formulaKey, accessedKeys] of dynamicDeps) {
-    const existing = graph.dependsOn.get(formulaKey);
-    for (const k of accessedKeys) {
-      const depKey = producerMap?.get(k) ?? k;
-      if (!existing || !existing.has(depKey)) {
-        needsClone = true;
-        break;
-      }
-    }
-    if (needsClone) {
-      break;
-    }
-  }
-  if (!needsClone) {
-    return { graph, changed: false };
-  }
-
-  // Clone forward and reverse edges
-  const newDependsOn = new Map<string, Set<string>>();
-  for (const [k, v] of graph.dependsOn) {
-    newDependsOn.set(k, new Set(v));
-  }
-  const newDependedBy = new Map<string, Set<string>>();
-  for (const [k, v] of graph.dependedBy) {
-    newDependedBy.set(k, new Set(v));
-  }
-
-  // Add dynamic edges
-  for (const [formulaKey, accessedKeys] of dynamicDeps) {
-    let deps = newDependsOn.get(formulaKey);
-    if (!deps) {
-      deps = new Set();
-      newDependsOn.set(formulaKey, deps);
-    }
-    for (const accessedKey of accessedKeys) {
-      const depKey = producerMap?.get(accessedKey) ?? accessedKey;
-      if (!deps.has(depKey)) {
-        deps.add(depKey);
-        // Update reverse edge
-        let rev = newDependedBy.get(depKey);
-        if (!rev) {
-          rev = new Set();
-          newDependedBy.set(depKey, rev);
-        }
-        rev.add(formulaKey);
-      }
-    }
-  }
-
-  // Re-detect cycles with the augmented graph
-  const { circularKeys } = detectCircularRefs(graph.formulaKeys, newDependsOn);
-
-  return {
-    graph: {
-      dependsOn: newDependsOn,
-      dependedBy: newDependedBy,
-      formulaKeys: graph.formulaKeys,
-      circularKeys
-    },
-    changed: true
   };
 }
 

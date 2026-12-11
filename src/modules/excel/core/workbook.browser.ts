@@ -1244,8 +1244,21 @@ export interface RegisterFunctionOptions {
   minArity?: number;
   /** The most arguments the function takes. Defaults to 255, Excel's limit. */
   maxArity?: number;
-  /** Recalculate on every calculation, as `NOW()` and `RAND()` are. */
+  /**
+   * Recalculate on every calculation, as `NOW()`, `RAND()` and `INDIRECT()` are, rather than only when what it reads
+   * changes.
+   * @default false
+   */
   volatile?: boolean;
+  /**
+   * The function answers the same when called again with the same arguments while one calculation lasts, so one
+   * call may stand for others: `MAP(A:A, LAMBDA(x, F(x)))` calls it once for all the rows past the data. `false`
+   * for a function that may answer differently each time, as `RAND()` and `NOW()` do: a LAMBDA helper then calls
+   * it for every element, as Excel calls them. A volatile function that reads something only a new calculation can
+   * change (a clock it samples once, an external table) is volatile and repeatable.
+   * @default `!volatile`
+   */
+  repeatable?: boolean;
   /**
    * The function returns an array, so a formula calling it — `=F()`, `=F()*2` — is a dynamic array: the formula
    * engine spills it and the writers store it with dynamic-array metadata, as for `SEQUENCE`. Without it the function
@@ -1261,6 +1274,7 @@ const registerFunctionOptionsSchema = s.object({
   minArity: arity(),
   maxArity: arity(),
   volatile: s.boolean().optional(),
+  repeatable: s.boolean().optional(),
   returnsArray: s.boolean().optional()
 });
 const _registerFunctionOptionsMatch: SchemaMatches<
@@ -1316,6 +1330,7 @@ export function registerFunction(
     minArity: options?.minArity ?? 0,
     maxArity: options?.maxArity ?? 255,
     volatile: options?.volatile,
+    ...(options?.repeatable === undefined ? {} : { repeatable: options.repeatable }),
     ...(options?.returnsArray === undefined ? {} : { returnsArray: options.returnsArray }),
     invoke: fn as (args: never[]) => unknown
   });

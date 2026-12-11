@@ -24,7 +24,10 @@ import {
   rvNumber,
   rvString,
   rvBoolean,
-  rvArray
+  rvArray,
+  rowsToVisit,
+  denseArray,
+  tooLargeToExpand
 } from "@formula/runtime/values";
 import { parseNumberFormat } from "@utils/number-format";
 import { tryRenderNumberFormat } from "@utils/number-format-render";
@@ -45,7 +48,11 @@ export function fnCONCATENATE(args: RuntimeValue[]): RuntimeValue {
   const parts: string[] = [];
   for (const a of args) {
     if (isArray(a)) {
-      for (const row of a.rows) {
+      const rows = rowsToVisit(a, cell => toStringRV(cell) === "");
+      if (!rows) {
+        return ERRORS.CALC;
+      }
+      for (const row of rows) {
         for (const cell of row) {
           const err = checkError(cell);
           if (err) {
@@ -90,7 +97,11 @@ export function fnTEXTJOIN(args: RuntimeValue[]): RuntimeValue {
   for (let i = 2; i < args.length; i++) {
     const a = args[i];
     if (isArray(a)) {
-      for (const row of a.rows) {
+      const rows = rowsToVisit(a, cell => ignoreEmpty && toStringRV(cell) === "");
+      if (!rows) {
+        return ERRORS.CALC;
+      }
+      for (const row of rows) {
         for (const cell of row) {
           const err = checkError(cell);
           if (err) {
@@ -1387,10 +1398,13 @@ export function fnARRAYTOTEXT(args: RuntimeValue[]): RuntimeValue {
   if (arg.kind !== RVKind.Array) {
     return rvString(scalarToText(topLeft(arg), strict));
   }
+  if (tooLargeToExpand(arg)) {
+    return ERRORS.CALC;
+  }
   if (!strict) {
     // Concise: flatten row-major, join with ", ".
     const parts: string[] = [];
-    for (const row of arg.rows) {
+    for (const row of denseArray(arg).rows) {
       for (const cell of row) {
         parts.push(scalarToText(cell, false));
       }
@@ -1399,7 +1413,7 @@ export function fnARRAYTOTEXT(args: RuntimeValue[]): RuntimeValue {
   }
   // Strict: `{row1;row2;...}` with rows as `a,b,c` and strings quoted.
   const rowStrs: string[] = [];
-  for (const row of arg.rows) {
+  for (const row of denseArray(arg).rows) {
     const cellStrs: string[] = [];
     for (const cell of row) {
       cellStrs.push(scalarToText(cell, true));

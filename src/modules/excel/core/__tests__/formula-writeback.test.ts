@@ -87,6 +87,157 @@ describe("formula writeback transaction", () => {
     }
   );
 
+  it("rolls back a spill recalculated over its own ghosts, those it rewrites and those it keeps", () => {
+    const wb = Workbook.create();
+    const ws = Workbook.addWorksheet(wb, "S");
+    Cell.setValue(ws, "A1", 2);
+    Cell.setValue(ws, "B1", { formula: "SEQUENCE(4, 1, 1, A1)" });
+    calculateFormulas(wb);
+    // The spill's ghosts are B2:B4 = 3, 5, 7. The plan below keeps B2's and B3's values, rewrites
+    // B4 and grows into B5, then fails.
+    const before = JSON.stringify(getSheetModel(ws));
+    const snapshot = captureFormulaSnapshot(wb);
+    expect(() =>
+      applyFormulaWriteback(
+        wb,
+        {
+          operations: [
+            {
+              type: "spill",
+              sheetName: "S",
+              sheetId: ws.id,
+              row: 1,
+              col: 2,
+              results: [[1], [3], [5], [8], [9]]
+            },
+            { type: "scalar", sheetName: "S", row: 1, col: 2, value: 1 }
+          ],
+          spillState: { spillRegions: new Map() }
+        },
+        snapshot,
+        snapshot,
+        {
+          afterOperation: (_operation, index) => {
+            if (index === 0) {
+              throw new Error("injected writeback failure");
+            }
+          }
+        }
+      )
+    ).toThrow("injected writeback failure");
+    expect(JSON.stringify(getSheetModel(ws))).toBe(before);
+    expect(["B2", "B3", "B4", "B5"].map(address => Cell.getValue(ws, address))).toEqual([
+      3,
+      5,
+      7,
+      null
+    ]);
+  });
+
+  it("rolls back a ghost the spill keeps when another operation writes over it", () => {
+    const wb = Workbook.create();
+    const ws = Workbook.addWorksheet(wb, "S");
+    Cell.setValue(ws, "B1", { formula: "SEQUENCE(3)" });
+    calculateFormulas(wb);
+    const before = JSON.stringify(getSheetModel(ws));
+    const snapshot = captureFormulaSnapshot(wb);
+    expect(() =>
+      applyFormulaWriteback(
+        wb,
+        {
+          operations: [
+            {
+              type: "spill",
+              sheetName: "S",
+              sheetId: ws.id,
+              row: 1,
+              col: 2,
+              results: [[1], [2], [3]]
+            },
+            { type: "cleanup", sheetName: "S", sheetId: ws.id, cells: [{ row: 3, col: 2 }] },
+            { type: "scalar", sheetName: "S", row: 1, col: 2, value: 1 }
+          ],
+          spillState: { spillRegions: new Map() }
+        },
+        snapshot,
+        snapshot,
+        {
+          afterOperation: (_operation, index) => {
+            if (index === 1) {
+              throw new Error("injected writeback failure");
+            }
+          }
+        }
+      )
+    ).toThrow("injected writeback failure");
+    expect(JSON.stringify(getSheetModel(ws))).toBe(before);
+    expect(Cell.getValue(ws, "B3")).toBe(3);
+  });
+
+  it("rolls back a ghost the spill keeps when an array formula's range covers it", () => {
+    const wb = Workbook.create();
+    const ws = Workbook.addWorksheet(wb, "S");
+    Cell.setValue(ws, "B1", { formula: "SEQUENCE(3)" });
+    calculateFormulas(wb);
+    const snapshot = captureFormulaSnapshot(wb);
+    expect(() =>
+      applyFormulaWriteback(
+        wb,
+        {
+          operations: [
+            {
+              type: "spill",
+              sheetName: "S",
+              sheetId: ws.id,
+              row: 1,
+              col: 2,
+              results: [[1], [2], [3]]
+            },
+            {
+              type: "cse",
+              sheetName: "S",
+              top: 2,
+              left: 1,
+              bottom: 3,
+              right: 2,
+              results: [
+                [7, 7],
+                [7, 7]
+              ]
+            }
+          ],
+          spillState: { spillRegions: new Map() }
+        },
+        snapshot,
+        snapshot,
+        {
+          afterOperation: (_operation, index) => {
+            if (index === 1) {
+              throw new Error("injected writeback failure");
+            }
+          }
+        }
+      )
+    ).toThrow("injected writeback failure");
+    expect(["B2", "B3", "A2"].map(address => Cell.getValue(ws, address))).toEqual([2, 3, null]);
+  });
+
+  it("leaves a spill's ghosts alone when it is calculated again unchanged", () => {
+    const wb = Workbook.create();
+    const ws = Workbook.addWorksheet(wb, "S");
+    Cell.setValue(ws, "A1", { formula: "SEQUENCE(3)" });
+    calculateFormulas(wb);
+    // The ghost's value object is the one written the first time: nothing wrote over it.
+    const held = getCell(ws, 3, 1)._value;
+    calculateFormulas(wb);
+    expect(getCell(ws, 3, 1)._value).toBe(held);
+    expect(Cell.getValue(ws, "A3")).toBe(3);
+    // Changed, they are written; shrunk, what it no longer reaches is cleared.
+    Cell.setValue(ws, "A1", { formula: "SEQUENCE(2, 1, 5)" });
+    calculateFormulas(wb);
+    expect([Cell.getValue(ws, "A2"), Cell.getValue(ws, "A3")]).toEqual([6, null]);
+  });
+
   it("does not invoke a custom function twice while recording a plain dynamic dependency", () => {
     const wb = Workbook.create();
     const ws = Workbook.addWorksheet(wb, "S");

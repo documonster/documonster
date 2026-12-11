@@ -1221,6 +1221,17 @@ Three rules hold in every module:
   array-returning built-in) without `returnsArray: true` is now treated as returning one value** — its formula is
   ordinary and an array it returns is intersected to the top-left value, as Excel computes an ordinary formula (it
   used to spill, by the built-in's name). `calculateFormulas`' `FormulaFunction` takes the same `returnsArray`.
+- A registered function that is not `volatile` is taken to answer the same for the same arguments within one
+  calculation: `MAP` / `BYROW` / `BYCOL` call it once for all the positions past an array's data (a whole column's
+  empty rows), and `REDUCE` / `SCAN` stop calling it there once a step leaves the accumulator as it was. A
+  `volatile` one is called for every element, as `RAND()` is, unless it is also registered with `repeatable: true` —
+  for a function recalculated every time that answers the same within a calculation. `FormulaFunction` takes the
+  same `repeatable`.
+- A reference to more than one area — a 3-D reference (`Jan:Dec!B3`) or a union (`(A1:A3, C1:C3)`) — is taken only
+  by the functions Excel takes one in: `SUM`, `AVERAGE`, `COUNT`, `COUNTA`, `MAX`, `MIN`, `PRODUCT`, `LARGE`, `SMALL`,
+  `MEDIAN`, `RANK`, the `PERCENTILE` / `QUARTILE` / `STDEV` / `VAR` families and the like, as well as `INDEX` and
+  `AREAS` for a union and a registered function. Anywhere else (`SUMPRODUCT`, `COUNTIF`, `VLOOKUP`, an operator) it is
+  `#VALUE!`, as in Excel; it used to read as the areas' cells one after another.
 - A formula set with `{ formula, isDynamicArray: true }` and no `shareType` / `ref` is written to XLSX as a dynamic
   array over its own cell (`t="array"`, `ref` = its cell); it was written as an ordinary `<f>` carrying `cm`, which
   names an array formula that was not one. XLSB already wrote it that way.

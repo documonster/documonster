@@ -72,6 +72,8 @@ export interface WorkbookFunctionDescriptor {
   readonly minArity: number;
   readonly maxArity: number;
   readonly volatile?: boolean;
+  /** {@link RegisterFunctionOptions.repeatable}. */
+  readonly repeatable?: boolean;
   /** {@link RegisterFunctionOptions.returnsArray}. */
   readonly returnsArray?: boolean;
   /** The caller's function, unconverted — see the note above. */

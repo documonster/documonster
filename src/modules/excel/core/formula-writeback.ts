@@ -1,6 +1,7 @@
-import type { CellModel, FormulaResult } from "@excel/core/cell";
+import type { CellData, CellModel, FormulaResult } from "@excel/core/cell";
 import {
   cellGetModel,
+  cellGetValue,
   cellSetModel,
   cellSetResult,
   cellSetValue,
@@ -11,7 +12,12 @@ import type { WorkbookData } from "@excel/core/workbook-core";
 import { getWorksheet } from "@excel/core/workbook.browser";
 import type { WorksheetData } from "@excel/core/worksheet";
 import { findCell, findRow, getCell } from "@excel/core/worksheet";
-import { findStyledBlankAt, getRow, settleStyledBlankRow } from "@excel/core/worksheet-core";
+import {
+  findRows,
+  getRow,
+  hasStyledBlankInRow,
+  settleStyledBlankRow
+} from "@excel/core/worksheet-core";
 import type { CellErrorValue } from "@excel/types";
 import type {
   CellSnapshot,
@@ -48,24 +54,64 @@ export function applyFormulaWriteback(
       hooks?.afterOperation?.(operation, index);
     }
   } catch (error) {
-    rollbackWriteback(wb, journal);
+    rollbackWriteback(journal);
     throw error;
   }
 }
 
 interface JournalEntry {
-  readonly sheetId: number;
+  readonly ws: WorksheetData;
   readonly row: number;
   readonly col: number;
-  readonly model?: CellModel;
+  readonly model: CellModel;
   readonly ghostOwner?: string;
 }
 
-function captureWritebackJournal(wb: WorkbookData, plan: WritebackPlan): JournalEntry[] {
-  const targets = new Map<string, { sheetId: number; row: number; col: number }>();
-  function add(sheetId: number, row: number, col: number): void {
-    targets.set(`${sheetId}:${row}:${col}`, { sheetId, row, col });
-  }
+/** An area of a worksheet the plan writes to. */
+interface JournalTarget {
+  readonly ws: WorksheetData;
+  readonly top: number;
+  readonly left: number;
+  readonly bottom: number;
+  readonly right: number;
+  /** The spill writing the target, and its owner's key. */
+  readonly spill?: { readonly write: SpillWrite; readonly owner: string };
+}
+
+/**
+ * What the plan is about to write over, so that a failed apply can put it back: the areas it
+ * writes, and a copy of every cell that already exists inside them. A target with no cell is not
+ * listed — the rollback removes whatever the apply created in the areas instead — so a spill down
+ * an empty column records one area, not a million positions.
+ */
+interface WritebackJournal {
+  readonly targets: readonly JournalTarget[];
+  readonly entries: readonly JournalEntry[];
+  /**
+   * Per worksheet, the cells that existed in the areas when the journal was taken, by
+   * `cellIndex` — those `entries` copies, and those the apply leaves as they are.
+   */
+  readonly recorded: ReadonlyMap<WorksheetData, ReadonlySet<number>>;
+}
+
+/** Whether `target` holds `row`:`col` of its sheet. */
+function contains(target: JournalTarget, row: number, col: number): boolean {
+  return row >= target.top && row <= target.bottom && col >= target.left && col <= target.right;
+}
+
+/** Whether two targets share a cell. */
+function overlaps(a: JournalTarget, b: JournalTarget): boolean {
+  return (
+    a.ws === b.ws &&
+    a.top <= b.bottom &&
+    a.bottom >= b.top &&
+    a.left <= b.right &&
+    a.right >= b.left
+  );
+}
+
+function captureWritebackJournal(wb: WorkbookData, plan: WritebackPlan): WritebackJournal {
+  const targets: JournalTarget[] = [];
   for (const operation of plan.operations) {
     const ws =
       "sheetId" in operation
@@ -75,57 +121,147 @@ function captureWritebackJournal(wb: WorkbookData, plan: WritebackPlan): Journal
       continue;
     }
     if (operation.type === "cse") {
-      for (let row = operation.top; row <= operation.bottom; row++) {
-        for (let col = operation.left; col <= operation.right; col++) {
-          add(ws.id, row, col);
-        }
-      }
+      targets.push({
+        ws,
+        top: operation.top,
+        left: operation.left,
+        bottom: operation.bottom,
+        right: operation.right
+      });
     } else if (operation.type === "spill") {
-      for (let r = 0; r < operation.results.length; r++) {
-        for (let c = 0; c < (operation.results[r]?.length ?? 0); c++) {
-          add(ws.id, operation.row + r, operation.col + c);
-        }
+      const width = operation.results[0]?.length ?? 0;
+      if (operation.results.length > 0 && width > 0) {
+        targets.push({
+          ws,
+          top: operation.row,
+          left: operation.col,
+          bottom: operation.row + operation.results.length - 1,
+          right: operation.col + width - 1,
+          spill: {
+            write: operation,
+            owner: spillCellKeyFromId(operation.sheetId, operation.row, operation.col)
+          }
+        });
       }
     } else if (operation.type === "cleanup") {
-      for (const cell of operation.cells) {
-        add(ws.id, cell.row, cell.col);
+      for (const { row, col } of operation.cells) {
+        targets.push({ ws, top: row, left: col, bottom: row, right: col });
       }
     } else {
-      add(ws.id, operation.row, operation.col);
+      targets.push({
+        ws,
+        top: operation.row,
+        left: operation.col,
+        bottom: operation.row,
+        right: operation.col
+      });
     }
   }
-  return [...targets.values()].map(target => {
-    const ws = worksheetById(wb, target.sheetId)!;
-    // A target inside a collapsed styled blank is a cell with a format, which the write gives an object: settled here,
-    // so the journal records it and a rollback puts the format back rather than deleting the cell.
-    if (findStyledBlankAt(ws, target.row, target.col) !== undefined) {
-      settleStyledBlankRow(getRow(ws, target.row));
-    }
-    const cell = findCell(ws, target.row, target.col);
-    return {
-      ...target,
-      model: cell ? structuredClone(cellGetModel(cell)) : undefined,
-      ghostOwner: cell?._formulaGhostOwner
-    };
-  });
-}
-
-function rollbackWriteback(wb: WorkbookData, journal: readonly JournalEntry[]): void {
-  for (const entry of journal) {
-    const ws = worksheetById(wb, entry.sheetId);
-    if (!ws) {
-      continue;
-    }
-    if (entry.model) {
-      const cell = getCell(ws, entry.row, entry.col);
-      cellSetModel(cell, structuredClone(entry.model));
-      cell._formulaGhostOwner = entry.ghostOwner;
-    } else {
-      const row = findRow(ws, entry.row);
-      if (row) {
-        row.cells[entry.col - 1] = undefined!;
+  // A ghost the spill leaves alone is still copied if another operation writes over it: the single
+  // cells other operations write, per sheet, and their areas.
+  const singleCells = new Map<WorksheetData, Set<number>>();
+  const areas: JournalTarget[] = [];
+  if (targets.some(target => target.spill)) {
+    for (const target of targets) {
+      if (target.top === target.bottom && target.left === target.right) {
+        let cells = singleCells.get(target.ws);
+        if (!cells) {
+          cells = new Set();
+          singleCells.set(target.ws, cells);
+        }
+        cells.add(cellIndex(target.top, target.left));
+      } else {
+        areas.push(target);
       }
     }
+  }
+  const entries: JournalEntry[] = [];
+  const recorded = new Map<WorksheetData, Set<number>>();
+  for (const target of targets) {
+    const { ws, spill } = target;
+    const cellsElsewhere = singleCells.get(ws);
+    const areasElsewhere = spill
+      ? areas.filter(other => other !== target && overlaps(other, target))
+      : [];
+    let seen = recorded.get(ws);
+    if (!seen) {
+      seen = new Set();
+      recorded.set(ws, seen);
+    }
+    for (let row = target.top; row <= target.bottom; row++) {
+      // A target inside a collapsed styled blank is a cell with a format, which the write gives an object: settled
+      // here, so the journal records it and a rollback puts the format back rather than deleting the cell.
+      if (hasStyledBlankInRow(ws, row, target.left, target.right)) {
+        settleStyledBlankRow(getRow(ws, row));
+      }
+    }
+    forEachCellIn(target, (cell, row, col) => {
+      const key = cellIndex(row, col);
+      if (!seen.has(key)) {
+        seen.add(key);
+        // A ghost already holding what the spill writes there is left as it is (`writeSpill`), so it
+        // needs no copy — unless another operation writes over it.
+        if (
+          spill &&
+          holdsSpilledValue(cell, spill.write, spill.owner, row, col) &&
+          cellsElsewhere?.has(key) !== true &&
+          !areasElsewhere.some(other => contains(other, row, col))
+        ) {
+          return;
+        }
+        entries.push({
+          ws,
+          row,
+          col,
+          model: structuredClone(cellGetModel(cell)),
+          ghostOwner: cell._formulaGhostOwner
+        });
+      }
+    });
+  }
+  return { targets, entries, recorded };
+}
+
+/** A cell's position as one number, unique within a worksheet. */
+function cellIndex(row: number, col: number): number {
+  return (row - 1) * 16384 + (col - 1);
+}
+
+/** Visit the cells that exist in `target`, by row. */
+function forEachCellIn(
+  target: JournalTarget,
+  visit: (cell: CellData, row: number, col: number) => void
+): void {
+  const rows = findRows(target.ws, target.top, target.bottom - target.top + 1);
+  for (let i = 0; i < rows.length; i++) {
+    const cells = rows[i]?.cells;
+    if (!cells) {
+      continue;
+    }
+    const last = Math.min(target.right, cells.length);
+    for (let col = target.left; col <= last; col++) {
+      const cell = cells[col - 1];
+      if (cell !== undefined) {
+        visit(cell, target.top + i, col);
+      }
+    }
+  }
+}
+
+function rollbackWriteback(journal: WritebackJournal): void {
+  // What the apply created where there was no cell goes; what was there comes back.
+  for (const target of journal.targets) {
+    const seen = journal.recorded.get(target.ws);
+    forEachCellIn(target, (_cell, row, col) => {
+      if (!seen?.has(cellIndex(row, col))) {
+        findRow(target.ws, row)!.cells[col - 1] = undefined!;
+      }
+    });
+  }
+  for (const entry of journal.entries) {
+    const cell = getCell(entry.ws, entry.row, entry.col);
+    cellSetModel(cell, structuredClone(entry.model));
+    cell._formulaGhostOwner = entry.ghostOwner;
   }
 }
 
@@ -434,13 +570,57 @@ function writeSpill(ws: WorksheetData, operation: SpillWrite): void {
         cellSetResult(source, snapshotToResult(value));
       } else {
         const target = getCell(ws, operation.row + r, operation.col + c);
-        if (cellType(target) !== Enums.ValueType.Merge) {
+        if (
+          cellType(target) !== Enums.ValueType.Merge &&
+          !holdsSpilledValue(target, operation, owner, operation.row + r, operation.col + c)
+        ) {
           cellSetValue(target, snapshotToCellValue(value));
           target._formulaGhostOwner = owner;
         }
       }
     }
   }
+}
+
+/**
+ * Whether `cell`, at `row`:`col`, is already a ghost of `spill`'s master holding the value the
+ * spill writes there — as every cell of a spill does when it is calculated again unchanged.
+ * Writing it again would change nothing.
+ */
+function holdsSpilledValue(
+  cell: CellData,
+  spill: SpillWrite,
+  owner: string,
+  row: number,
+  col: number
+): boolean {
+  if (cell._formulaGhostOwner !== owner) {
+    return false;
+  }
+  if (row === spill.row && col === spill.col) {
+    return false;
+  }
+  const value = spill.results[row - spill.row]?.[col - spill.col] ?? null;
+  const type = cellType(cell);
+  const held = cellGetValue(cell);
+  if (value === null) {
+    return type === Enums.ValueType.Null;
+  }
+  if (typeof value === "object") {
+    return (
+      type === Enums.ValueType.Error &&
+      typeof held === "object" &&
+      held !== null &&
+      "error" in held &&
+      held.error === value.error
+    );
+  }
+  return (
+    (type === Enums.ValueType.Number ||
+      type === Enums.ValueType.String ||
+      type === Enums.ValueType.Boolean) &&
+    Object.is(held, value)
+  );
 }
 
 function applySpillError(wb: WorkbookData, operation: SpillErrorWrite): void {

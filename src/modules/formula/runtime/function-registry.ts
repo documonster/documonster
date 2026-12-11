@@ -20,7 +20,8 @@ import {
   rvString,
   toNumberRV,
   toStringRV,
-  topLeft
+  topLeft,
+  forEachCellRun
 } from "@formula/runtime/values";
 import { stripFunctionPrefix } from "@formula/syntax/token-types";
 
@@ -39,6 +40,12 @@ export interface FunctionDescriptor {
   /** Maximum number of arguments. Infinity for variadic. */
   readonly maxArity: number;
   readonly volatile?: boolean;
+  /**
+   * Whether a call answers the same when made again with the same arguments within one calculation —
+   * what lets a LAMBDA helper call it once for elements that read the same values. Absent is
+   * `!volatile`.
+   */
+  readonly repeatable?: boolean;
   /**
    * The function implementation.
    * Receives eagerly evaluated arguments as `RuntimeValue[]`.
@@ -405,14 +412,14 @@ function registerNativeInformationAndLogical(): void {
     let count = 0;
     let found = false;
     for (const arg of args) {
-      const r = walkBoolArg(arg, v => {
+      const r = walkBoolArg(arg, (v, times) => {
         // `found` must only flip when `walkBoolArg` actually visits a
         // boolean-like cell. The previous code set it after every
         // argument (even BLANK/empty ranges), so `XOR(A1, B1)` on two
         // empty cells returned FALSE; Excel returns #VALUE!.
         found = true;
         if (v) {
-          count++;
+          count += times;
         }
       });
       if (r) {
@@ -449,39 +456,44 @@ function boolAggregate(
  * Helper: walk a single argument for boolean aggregation.
  * Returns an error value if one is encountered, otherwise undefined.
  */
-function walkBoolArg(arg: RuntimeValue, cb: (val: boolean) => void): RuntimeValue | undefined {
+function walkBoolArg(
+  arg: RuntimeValue,
+  cb: (val: boolean, times: number) => void
+): RuntimeValue | undefined {
   if (arg.kind === RVKind.Error) {
     return arg;
   }
   if (arg.kind === RVKind.Array) {
-    for (const row of arg.rows) {
-      for (const cell of row) {
-        if (cell.kind === RVKind.Error) {
-          return cell;
-        }
-        if (cell.kind === RVKind.Boolean) {
-          cb(cell.value);
-        } else if (cell.kind === RVKind.Number) {
-          cb(cell.value !== 0);
-        }
+    // A blank or text cell inside an array is passed over; any other cell counts.
+    let error: RuntimeValue | undefined;
+    forEachCellRun([arg], ([cell], times) => {
+      if (cell.kind === RVKind.Error) {
+        error = cell;
+        return false;
       }
-    }
-    return undefined;
+      if (cell.kind === RVKind.Boolean) {
+        cb(cell.value, times);
+      } else if (cell.kind === RVKind.Number) {
+        cb(cell.value !== 0, times);
+      }
+      return true;
+    });
+    return error;
   }
   const v = topLeft(arg);
   if (v.kind === RVKind.Error) {
     return v;
   }
   if (v.kind === RVKind.Boolean) {
-    cb(v.value);
+    cb(v.value, 1);
   } else if (v.kind === RVKind.Number) {
-    cb(v.value !== 0);
+    cb(v.value !== 0, 1);
   } else if (v.kind === RVKind.String) {
     const upper = v.value.toUpperCase();
     if (upper === "TRUE") {
-      cb(true);
+      cb(true, 1);
     } else if (upper === "FALSE") {
-      cb(false);
+      cb(false, 1);
     } else {
       return ERRORS.VALUE;
     }

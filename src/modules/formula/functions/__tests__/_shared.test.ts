@@ -16,7 +16,8 @@ import {
   rvArray,
   rvBoolean,
   rvNumber,
-  rvString
+  rvString,
+  rvSparseArray
 } from "../../runtime/values";
 import {
   applyRounding,
@@ -25,7 +26,7 @@ import {
   checkError,
   excelWildcardToRegex,
   firstError,
-  flattenAll,
+  forEachCell,
   flattenNumbers,
   forEachNumber,
   getCell,
@@ -225,22 +226,27 @@ describe("forEachNumber", () => {
 });
 
 // ---------------------------------------------------------------------------
-// flattenAll
+// forEachCell
 // ---------------------------------------------------------------------------
 
-describe("flattenAll", () => {
-  it("keeps every cell including blanks / strings / errors", () => {
-    const arr = rvArray([
-      [rvNumber(1), rvString("x")],
-      [BLANK, ERRORS.NA]
-    ]);
-    const r = flattenAll([arr]);
-    expect(r.length).toBe(4);
+describe("forEachCell", () => {
+  it("visits every cell, blanks / strings / errors too, the cells an array leaves out as one run", () => {
+    const arr = rvSparseArray([[rvNumber(1), rvString("x")]], 3, 2, BLANK);
+    const runs: [string, number][] = [];
+    forEachCell([rvNumber(7), arr, ERRORS.NA], (cell, times) => {
+      runs.push([cell.kind === RVKind.Number ? String(cell.value) : String(cell.kind), times]);
+    });
+    expect(runs.map(([, times]) => times)).toEqual([1, 1, 1, 4, 1]);
+    expect(runs[0][0]).toBe("7");
   });
 
-  it("scalar args go through topLeft", () => {
-    const r = flattenAll([rvNumber(1), rvArray([[rvNumber(2), rvNumber(3)]])]);
-    expect(r.length).toBe(3); // scalar + 2 cells
+  it("stops when the visit says so", () => {
+    let visits = 0;
+    forEachCell([rvArray([[rvNumber(1), rvNumber(2)]]), rvNumber(3)], () => {
+      visits++;
+      return false;
+    });
+    expect(visits).toBe(1);
   });
 });
 

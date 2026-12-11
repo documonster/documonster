@@ -315,7 +315,7 @@ describe("evaluator: broadcasting", () => {
     expect(Cell.getValue(ws, "E3")).toBe(32);
   });
 
-  it("returns #VALUE! when array shapes are incompatible", () => {
+  it("pads the shorter of two arrays with #N/A, as Excel does", () => {
     const wb = Workbook.create();
     const ws = Workbook.addWorksheet(wb, "Sheet1");
     Cell.setValue(ws, "A1", 1);
@@ -323,7 +323,7 @@ describe("evaluator: broadcasting", () => {
     Cell.setValue(ws, "B1", 3);
     Cell.setValue(ws, "B2", 4);
     Cell.setValue(ws, "B3", 5);
-    // 2×1 + 3×1 — row count mismatch
+    // 2×1 + 3×1: the third row has no left element
     Cell.setValue(ws, "C1", {
       formula: "A1:A2+B1:B3",
       result: 0,
@@ -332,7 +332,9 @@ describe("evaluator: broadcasting", () => {
       isDynamicArray: true
     });
     calculateFormulas(wb);
-    expect(Cell.getResult(ws, "C1")).toEqual({ error: "#VALUE!" });
+    expect(Cell.getResult(ws, "C1")).toBe(4);
+    expect(Cell.getValue(ws, "C2")).toBe(6);
+    expect(Cell.getValue(ws, "C3")).toEqual({ error: "#N/A" });
   });
 
   it("applies unary minus element-wise over arrays", () => {
@@ -434,6 +436,23 @@ describe("evaluator: array constants", () => {
 // ============================================================================
 
 describe("evaluator: conditional forms", () => {
+  it("IF over arrays is as large as its largest argument, a row or column repeated", () => {
+    const wb = Workbook.create();
+    const ws = Workbook.addWorksheet(wb, "Sheet1");
+    const formulas = [
+      "ARRAYTOTEXT(IF({TRUE;FALSE}, {1,2}, {3,4}))",
+      "ROWS(IF({1;0;1}, {1,2}, 0)) & COLUMNS(IF({1;0;1}, {1,2}, 0))",
+      "ARRAYTOTEXT(IF({1;0;1}, {7;8}, 0))"
+    ];
+    formulas.forEach((formula, i) => Cell.setValue(ws, `A${i + 1}`, { formula }));
+    calculateFormulas(wb);
+    expect(formulas.map((_, i) => Cell.getResult(ws, `A${i + 1}`))).toEqual([
+      "1, 2, 3, 4",
+      "32",
+      "7, 0, #N/A"
+    ]);
+  });
+
   it("IF short-circuits the untaken branch", () => {
     const wb = Workbook.create();
     const ws = Workbook.addWorksheet(wb, "Sheet1");
@@ -1055,6 +1074,42 @@ describe("evaluator: defined names", () => {
 // ============================================================================
 
 describe("evaluator: 3D references", () => {
+  it("are taken only by the functions Excel takes them in, the others #VALUE!", () => {
+    // Where they are taken, the places of the cells do not matter — and do not depend on how far
+    // each sheet's data reaches, which the value in Z9 changes.
+    for (const far of [false, true]) {
+      const wb = Workbook.create();
+      const s = Workbook.addWorksheet(wb, "S");
+      const t = Workbook.addWorksheet(wb, "T");
+      const out = Workbook.addWorksheet(wb, "Out");
+      Cell.setValue(s, "A1", 10);
+      Cell.setValue(t, "A1", 20);
+      if (far) {
+        Cell.setValue(s, "Z9", 1);
+      }
+      const formulas = [
+        "SUM(S:T!A1:A3)",
+        "LARGE(S:T!A1:A3, 2)",
+        "COUNTA(S:T!A1:A3)",
+        "SUMPRODUCT(S:T!A1:A3, {1;2;3;4;5;6})",
+        'COUNTIF(S:T!A1:A3, ">0")',
+        "S:T!A1 + 1",
+        "SUMPRODUCT((S!A1:A3, T!A1:A3))"
+      ];
+      formulas.forEach((formula, i) => Cell.setValue(out, `A${i + 1}`, { formula }));
+      calculateFormulas(wb);
+      expect(formulas.map((_, i) => Cell.getResult(out, `A${i + 1}`))).toEqual([
+        30,
+        10,
+        2,
+        { error: "#VALUE!" },
+        { error: "#VALUE!" },
+        { error: "#VALUE!" },
+        { error: "#VALUE!" }
+      ]);
+    }
+  });
+
   it("SUM(Sheet1:Sheet3!A1) sums the same cell across sheets", () => {
     const wb = Workbook.create();
     const ws1 = Workbook.addWorksheet(wb, "Sheet1");
@@ -1933,5 +1988,482 @@ describe("evaluator: a function of one value applied over an array", () => {
     calculateFormulas(wb);
     expect(Cell.getResult(ws, "E1")).toBe(5);
     expect(Cell.getResult(ws, "E2")).toBe(4);
+  });
+});
+
+describe("evaluator: a range that runs past the data", () => {
+  // B1:C10 hold k1…k10 and 1…10; the sheet's data ends at row 10.
+  function seeded(): {
+    wb: ReturnType<typeof Workbook.create>;
+    ws: ReturnType<typeof Workbook.addWorksheet>;
+  } {
+    const wb = Workbook.create();
+    const ws = Workbook.addWorksheet(wb, "Sheet1");
+    for (let row = 1; row <= 10; row++) {
+      Cell.setValue(ws, `B${row}`, `k${row}`);
+      Cell.setValue(ws, `C${row}`, row);
+    }
+    return { wb, ws };
+  }
+
+  function results(formulas: readonly string[]): unknown[] {
+    const { wb, ws } = seeded();
+    formulas.forEach((formula, i) => Cell.setValue(ws, `G${i + 1}`, { formula }));
+    calculateFormulas(wb);
+    return formulas.map((_, i) => Cell.getResult(ws, `G${i + 1}`));
+  }
+
+  it("gives what its whole-column twin gives", () => {
+    expect(
+      results([
+        'VLOOKUP("k5", $B$1:$C$1000000, 2, FALSE)',
+        'MATCH("k5", $B$1:$B$1000000, 0)',
+        "SUM($C$1:$C$1000000)",
+        'SUMPRODUCT($C$1:$C$1000000, --($B$1:$B$1000000 = "k5"))',
+        'SUMPRODUCT($C$1:$C$1000000, --($B$2:$B$1000001 = "k5"))',
+        "SUM($C$5:$E$1000000)"
+      ])
+    ).toEqual([5, 5, 55, 5, 4, 45]);
+  });
+
+  it("counts the cells past the data as runs, not one by one", () => {
+    // C1:C10 hold 1…10, B1:B10 text. C:C*1 is the data and a million zeros.
+    expect(
+      results([
+        "COUNTA(C:C*1)",
+        "COUNTBLANK(C:C*1)",
+        "AVERAGEA(B:C)",
+        "MAXA(C:C-20)",
+        "MINA(B:B)",
+        // Right of the formulas: the lambda's answer for an empty cell is the rows' and columns'.
+        "SUM(MAP(H1:XFD100, LAMBDA(x, 1)))"
+      ])
+    ).toEqual([1048576, 0, 55 / 20, -10, 0, 16377 * 100]);
+  });
+
+  it("is #CALC! where it would be held cell by cell past what an array may have", () => {
+    // The whole sheet is read, but not computed from or held one cell at a time.
+    const { wb } = seeded();
+    Workbook.registerFunction(
+      wb,
+      "HOSTN",
+      args => (args[0] as unknown as { rows: unknown[] }).rows.length
+    );
+    const formulas = [
+      "SUM(Sheet1!A:XFD)",
+      "COUNTA(Sheet1!A:XFD)",
+      'TEXTJOIN(",", TRUE, Sheet1!A1:XFD1)',
+      "MEDIAN(Sheet1!A:XFD + 1)",
+      "SUM(-Sheet1!A:XFD)",
+      'TEXTJOIN(",", FALSE, Sheet1!A:XFD)',
+      "HOSTN(Sheet1!A:XFD)",
+      "ARRAYTOTEXT(Sheet1!A:XFD)",
+      "MAP(Sheet1!A:XFD, LAMBDA(x, 1))",
+      "SCAN(0, Sheet1!A:XFD, LAMBDA(a, v, a))"
+    ];
+    const out = Workbook.addWorksheet(wb, "Out");
+    formulas.forEach((formula, i) => Cell.setValue(out, `A${i + 1}`, { formula }));
+    calculateFormulas(wb);
+    expect(formulas.map((_, i) => Cell.getResult(out, `A${i + 1}`))).toEqual([
+      55,
+      20,
+      "k1,1",
+      ...new Array(7).fill({ error: "#CALC!" })
+    ]);
+  });
+
+  it("keeps its size, blank cells included — a whole column too", () => {
+    expect(
+      results([
+        'ROWS($B$1:$B$1000000 & "")',
+        'SUMPRODUCT(--($B$1:$B$1000000 = ""))',
+        'COLUMNS($A$1:$ZZ$1 & "")',
+        "SUMPRODUCT($C$1:$C$1000000, $C$1:$C$999999)",
+        "INDEX($C$1:$C$1000000 + 0, 1000000)",
+        'ROWS(B:B & "")',
+        'SUMPRODUCT(--(B:B = ""))',
+        'COLUMNS(1:1 & "")',
+        "COUNT(C:C * 1)",
+        "SUM(C:C + 1)",
+        "ROWS(SORT(C:C))",
+        "INDEX(SORT(C:C, 1, -1), 1048576)"
+      ])
+    ).toEqual([
+      1000000,
+      999990,
+      702,
+      { error: "#VALUE!" },
+      0,
+      1048576,
+      1048566,
+      16384,
+      1048576,
+      1048631,
+      1048576,
+      1
+    ]);
+  });
+
+  it("is repeated against a row as Excel repeats it, a whole column too", () => {
+    // A column against a row is a column-by-row table; C1:E1 is 1 and two empty cells. A whole
+    // column against a whole row, 17 billion cells, is more than the engine computes: #CALC!.
+    expect(
+      results([
+        "SUM(C:C * {1,2,3})",
+        "SUM((C:C > 3) * C1:E1)",
+        "ROWS(C:C * {1,2})",
+        "SUM(IF(C:C > 8, {1,2}, 0))",
+        "SUM(C:C * 1:1)"
+      ])
+    ).toEqual([330, 7, 1048576, 6, { error: "#CALC!" }]);
+  });
+
+  it("answers formulas over a million rows twenty times over without reading the rows", () => {
+    // Each of these used to look up, or compute, a million cells or more: about a second apiece,
+    // so the test's timeout is what checks it.
+    const { wb, ws } = seeded();
+    const formulas = [
+      'VLOOKUP("k5", $B$1:$C$1000000, 2, FALSE)',
+      'SUMPRODUCT($C$1:$C$1000000, --($B$1:$B$1000000 = "k5"))',
+      'IFERROR(MATCH("zz", B:B, 0), 0)',
+      "SUM((C:C > 5) * C:C)",
+      'SUM(INDIRECT("C1:C1000000"))',
+      "ROWS(UNIQUE(B:B))"
+    ];
+    formulas.forEach((formula, col) => {
+      for (let row = 1; row <= 20; row++) {
+        Cell.setValue(ws, { row, col: 8 + col }, { formula });
+      }
+    });
+    calculateFormulas(wb);
+    expect(formulas.map((_, col) => Cell.getResult(ws, { row: 20, col: 8 + col }))).toEqual([
+      5, 5, 0, 40, 55, 11
+    ]);
+  });
+
+  it("includes what a spill put below the data, as a whole column does", () => {
+    const wb = Workbook.create();
+    const ws = Workbook.addWorksheet(wb, "Sheet1");
+    Cell.setValue(ws, "E1", { formula: "SEQUENCE(100)" });
+    Cell.setValue(ws, "F1", { formula: "SUM(E:E)" });
+    Cell.setValue(ws, "F2", { formula: "SUM(E1:E1000)" });
+    Cell.setValue(ws, "F3", { formula: 'SUMIF(E:E, ">90")' });
+    Cell.setValue(ws, "F4", { formula: 'COUNTIF(E1:E1000, "")' });
+    Cell.setValue(ws, "F5", { formula: "SEQUENCE(1, 5)" });
+    Cell.setValue(ws, "F6", { formula: "SUM(F5:Z5)" });
+    calculateFormulas(wb);
+    expect(Cell.getResult(ws, "F1")).toBe(5050);
+    expect(Cell.getResult(ws, "F2")).toBe(5050);
+    expect(Cell.getResult(ws, "F3")).toBe(955);
+    expect(Cell.getResult(ws, "F4")).toBe(900);
+    expect(Cell.getResult(ws, "F6")).toBe(15);
+  });
+
+  it("spills its full size, the cells past the data as 0", () => {
+    const { wb, ws } = seeded();
+    Cell.setValue(ws, "E1", { formula: "SORT($C$1:$C$40)" });
+    calculateFormulas(wb);
+    expect([Cell.getValue(ws, "E2"), Cell.getValue(ws, "E10"), Cell.getValue(ws, "E40")]).toEqual([
+      2, 10, 0
+    ]);
+    expect(Cell.getValue(ws, "E41")).toBeNull();
+  });
+
+  it("waits for a spill that reaches into it from outside, however large it is", () => {
+    // The formulas come before the spill they read, so only a dependency on it orders them after.
+    const wb = Workbook.create();
+    const ws = Workbook.addWorksheet(wb, "Sheet1");
+    const formulas = ["SUM(E:E)", "SUM(E1:E20000)", "SUM(E1:E200)", 'SUM(INDIRECT("E1:E20000"))'];
+    formulas.forEach((formula, i) => Cell.setValue(ws, `A${i + 1}`, { formula }));
+    Cell.setValue(ws, "D1", { formula: "SEQUENCE(100, 2)" });
+    calculateFormulas(wb);
+    expect(formulas.map((_, i) => Cell.getResult(ws, `A${i + 1}`))).toEqual([
+      10100, 10100, 10100, 10100
+    ]);
+  });
+});
+
+describe("evaluator: Analysis ToolPak functions", () => {
+  // A1:A3 hold 40, 80, 120; B1:B3 hold 2, 4, 6.
+  function results(formulas: readonly string[]): unknown[] {
+    const wb = Workbook.create();
+    const ws = Workbook.addWorksheet(wb, "Sheet1");
+    for (let row = 1; row <= 3; row++) {
+      Cell.setValue(ws, `A${row}`, row * 40);
+      Cell.setValue(ws, `B${row}`, row * 2);
+    }
+    formulas.forEach((formula, i) => Cell.setValue(ws, `D${i + 1}`, { formula }));
+    calculateFormulas(wb);
+    return formulas.map((_, i) => Cell.getResult(ws, `D${i + 1}`));
+  }
+
+  it("refuse a range where they take one value, as Excel does", () => {
+    expect(
+      results([
+        "EOMONTH(A1:A3, 0)",
+        "SUMPRODUCT(--ISEVEN(B1:B3))",
+        "RANDBETWEEN(A1:A2, 1000)",
+        "WORKDAY.INTL(A1:A2, 1)",
+        "QUOTIENT(A1, B1:B3)"
+      ])
+    ).toEqual(new Array(5).fill({ error: "#VALUE!" }));
+  });
+
+  it("take a single cell, and a range where they take many values", () => {
+    expect(
+      results([
+        "EOMONTH(A1, 0)",
+        "EOMONTH(A1:A1, 0)",
+        "GCD(B1:B3)",
+        "WORKDAY(A1, 3, A2:A3)",
+        "ROWS(CUMIPMT(0.01, 12, 1000, 1, B1:B3, 0))",
+        "SUM(CUMIPMT(0.01, 12, 1000, 1, B1:B3, 0)) - SUM(CUMIPMT(0.01, 12, 1000, 1, {2,4,6}, 0))"
+      ])
+    ).toEqual([59, 59, 2, 45, 3, 0]);
+  });
+
+  it("are applied element by element over an array", () => {
+    expect(
+      results([
+        "ARRAYTOTEXT(EOMONTH(+A1:A3, 0))",
+        "SUMPRODUCT(--ISEVEN(+B1:B3))",
+        "ARRAYTOTEXT(QUOTIENT(A1, +B1:B3))",
+        "ARRAYTOTEXT(EDATE(SEQUENCE(2) * 40, 1))",
+        "ROWS(RANDBETWEEN(SEQUENCE(4), 10))"
+      ])
+    ).toEqual(["59, 91, 121", 3, "20, 10, 6", "69, 111", 4]);
+  });
+
+  it("draw a random number for every element, past a range's data too", () => {
+    // 990 draws from a trillion: the cells past the data are not drawn once and repeated.
+    expect(
+      results([
+        "ROWS(UNIQUE(RANDBETWEEN(SEQUENCE(990) * 0 + 1, 1E12)))",
+        "ROWS(UNIQUE(RANDBETWEEN(+$C$11:$C$1000 * 0 + 1, 1E12)))"
+      ])
+    ).toEqual([990, 990]);
+  });
+});
+
+describe("evaluator: a range read by many formulas", () => {
+  it("is read once, not once per formula", () => {
+    // 4000 lookups into one 5000-row table: each used to read the whole table, about 7 ms apiece.
+    const wb = Workbook.create();
+    const ws = Workbook.addWorksheet(wb, "Sheet1");
+    for (let row = 1; row <= 5000; row++) {
+      Cell.setValue(ws, `A${row}`, `k${row}`);
+      Cell.setValue(ws, `B${row}`, row);
+    }
+    for (let row = 1; row <= 4000; row++) {
+      Cell.setValue(ws, `D${row}`, { formula: `VLOOKUP("k${row}", $A$1:$B$5000, 2, FALSE)` });
+    }
+    calculateFormulas(wb);
+    expect(Cell.getResult(ws, "D4000")).toBe(4000);
+  });
+
+  it("sees the formulas inside it once they are evaluated, whichever order they come in", () => {
+    // The readers come first; the range's formulas are evaluated by the first read, and a
+    // spill reaching into column E from D1 arrives after the readers have read it.
+    const wb = Workbook.create();
+    const ws = Workbook.addWorksheet(wb, "Sheet1");
+    for (let row = 1; row <= 4; row++) {
+      Cell.setValue(ws, `A${row}`, { formula: "SUM($B$1:$B$3)" });
+      Cell.setValue(ws, `C${row}`, { formula: 'SUM(INDIRECT("E1:E10"))' });
+      Cell.setValue(ws, `G${row}`, { formula: "SUM($E$1:$E$10)" });
+      Cell.setValue(ws, `F${row}`, { formula: 'SUM(INDIRECT("B1:B3"))' });
+    }
+    Cell.setValue(ws, "B1", { formula: "1+0" });
+    Cell.setValue(ws, "B2", { formula: "B1*2" });
+    Cell.setValue(ws, "B3", { formula: "B2*2" });
+    Cell.setValue(ws, "D1", { formula: "SEQUENCE(10, 2)" });
+    calculateFormulas(wb);
+    for (let row = 1; row <= 4; row++) {
+      expect([
+        Cell.getResult(ws, `A${row}`),
+        Cell.getResult(ws, `C${row}`),
+        Cell.getResult(ws, `F${row}`),
+        Cell.getResult(ws, `G${row}`)
+      ]).toEqual([7, 110, 7, 110]);
+    }
+  });
+
+  it("hands a host function rows of its own, not the ones it keeps for the next read", () => {
+    const wb = Workbook.create();
+    const ws = Workbook.addWorksheet(wb, "Sheet1");
+    for (let row = 1; row <= 3; row++) {
+      Cell.setValue(ws, `A${row}`, row);
+    }
+    Workbook.registerFunction(wb, "SCRIBBLE", args => {
+      const rows = (args[0] as unknown as { rows: { kind: number; value?: number }[][] }).rows;
+      rows[0][0] = { kind: 1, value: 1000 };
+      return rows.length;
+    });
+    for (let row = 1; row <= 3; row++) {
+      Cell.setValue(ws, `C${row}`, { formula: "SCRIBBLE($A$1:$A$3)" });
+      Cell.setValue(ws, `D${row}`, { formula: "SUM($A$1:$A$3)" });
+    }
+    calculateFormulas(wb);
+    expect([1, 2, 3].map(row => Cell.getResult(ws, `C${row}`))).toEqual([3, 3, 3]);
+    expect([1, 2, 3].map(row => Cell.getResult(ws, `D${row}`))).toEqual([6, 6, 6]);
+  });
+
+  it("follows an iterative calculation from one pass to the next", () => {
+    // A1 = SUM(A1:A3)/2 + 1 over A2 = 1, A3 = 2: x = (x + 3)/2 + 1, whose fixed point is 5.
+    const wb = Workbook.create();
+    const ws = Workbook.addWorksheet(wb, "Sheet1");
+    wb.calcProperties = { iterate: true, iterateCount: 200, iterateDelta: 1e-9 };
+    Cell.setValue(ws, "A2", 1);
+    Cell.setValue(ws, "A3", 2);
+    Cell.setValue(ws, "A1", { formula: "SUM(A1:A3)/2+1", result: 0 });
+    Cell.setValue(ws, "B1", { formula: "SUM(A1:A3)" });
+    Cell.setValue(ws, "B2", { formula: "SUM(A1:A3)" });
+    calculateFormulas(wb);
+    expect(Cell.getResult(ws, "A1")).toBeCloseTo(5, 6);
+    expect(Cell.getResult(ws, "B1")).toBeCloseTo(8, 6);
+    expect(Cell.getResult(ws, "B2")).toBeCloseTo(8, 6);
+  });
+});
+
+describe("evaluator: LAMBDA helpers over a range past its data", () => {
+  it("calls a lambda once for the rows past the data, unless it may answer differently", () => {
+    const wb = Workbook.create();
+    const ws = Workbook.addWorksheet(wb, "Sheet1");
+    for (let row = 1; row <= 3; row++) {
+      Cell.setValue(ws, `A${row}`, row);
+    }
+    let calls = 0;
+    Workbook.registerFunction(wb, "COUNTED", args => {
+      calls++;
+      return args[0];
+    });
+    let ticks = 0;
+    Workbook.registerFunction(
+      wb,
+      "TICKED",
+      args => {
+        ticks++;
+        return args[0];
+      },
+      { volatile: true }
+    );
+    const formulas = [
+      "SUM(MAP(Sheet1!A:A, LAMBDA(x, COUNTED(x) * 2)))",
+      "SUM(BYROW(Sheet1!A:A, LAMBDA(r, COUNTED(SUM(r)) + 1)))",
+      "SUM(BYCOL(Sheet1!1:1, LAMBDA(c, COUNTED(SUM(c)) + 1)))",
+      "REDUCE(0, Sheet1!A:A, LAMBDA(a, v, COUNTED(a + v)))",
+      "SUM(SCAN(0, Sheet1!A:A, LAMBDA(a, v, COUNTED(a + v))))",
+      "INDEX(SCAN(0, Sheet1!A:A, LAMBDA(a, v, COUNTED(a + v))), 1048576)",
+      "COUNT(MAP(Sheet1!A1:A5, LAMBDA(x, TICKED(x))))",
+      "SUM(BYROW(Sheet1!A1:A5, LAMBDA(r, TICKED(1))))",
+      "REDUCE(0, Sheet1!A1:A5, LAMBDA(a, v, TICKED(a)))"
+    ];
+    // On a sheet of their own, so that Sheet1's data ends at A3.
+    const out = Workbook.addWorksheet(wb, "Out");
+    formulas.forEach((formula, i) => Cell.setValue(out, `A${i + 1}`, { formula }));
+    calculateFormulas(wb);
+    expect(formulas.map((_, i) => Cell.getResult(out, `A${i + 1}`))).toEqual([
+      12,
+      6 + 1048576,
+      1 + 16384,
+      6,
+      1 + 3 + 6 * 1048574,
+      6,
+      3,
+      5,
+      0
+    ]);
+    // MAP, BYROW and BYCOL: the stored cells and one call for the rest. REDUCE and SCAN: the
+    // stored cells, then one step that leaves the total as it was.
+    expect(calls).toBe(4 + 4 + 2 + 4 + 4 + 4);
+    // A volatile host function is called for every cell: 5 + 5 + 5.
+    expect(ticks).toBe(15);
+  });
+
+  it("calls a volatile host function once for the rows past the data when it is repeatable", () => {
+    const wb = Workbook.create();
+    const ws = Workbook.addWorksheet(wb, "Sheet1");
+    for (let row = 1; row <= 3; row++) {
+      Cell.setValue(ws, `A${row}`, row);
+    }
+    let calls = 0;
+    Workbook.registerFunction(
+      wb,
+      "LOOKED_UP",
+      args => {
+        calls++;
+        return args[0];
+      },
+      { volatile: true, repeatable: true }
+    );
+    const out = Workbook.addWorksheet(wb, "Out");
+    Cell.setValue(out, "A1", { formula: "SUM(MAP(Sheet1!A:A, LAMBDA(x, LOOKED_UP(x) + 1)))" });
+    calculateFormulas(wb);
+    expect(Cell.getResult(out, "A1")).toBe(6 + 1048576);
+    expect(calls).toBe(4);
+    // Volatile still: the next calculation calls it again.
+    calculateFormulas(wb);
+    expect(calls).toBe(8);
+  });
+
+  it("refuses a repeatable option that is not a boolean", () => {
+    const wb = Workbook.create();
+    expect(() =>
+      Workbook.registerFunction(wb, "BAD", () => 1, { repeatable: "yes" as unknown as boolean })
+    ).toThrow("options.repeatable");
+  });
+
+  it("calls a lambda that may answer differently in Excel's order, one call per element", () => {
+    const wb = Workbook.create();
+    const ws = Workbook.addWorksheet(wb, "Sheet1");
+    Cell.setValue(ws, "A1", 5);
+    Cell.setValue(ws, "A2", 6);
+    let ticks = 0;
+    Workbook.registerFunction(wb, "TICK", () => ++ticks, { volatile: true });
+    const out = Workbook.addWorksheet(wb, "Out");
+    const formulas = [
+      "ARRAYTOTEXT(MAP(Sheet1!A1:A5, LAMBDA(x, TICK())))",
+      "ARRAYTOTEXT(BYROW(Sheet1!A1:A5, LAMBDA(r, TICK())))",
+      "ARRAYTOTEXT(BYCOL(Sheet1!A1:C1, LAMBDA(c, TICK())))"
+    ];
+    formulas.forEach((formula, i) => Cell.setValue(out, `A${i + 1}`, { formula }));
+    calculateFormulas(wb);
+    expect(formulas.map((_, i) => Cell.getResult(out, `A${i + 1}`))).toEqual([
+      "1, 2, 3, 4, 5",
+      "6, 7, 8, 9, 10",
+      "11, 12, 13"
+    ]);
+  });
+
+  it("is #CALC! when a lambda helper's lambda returns more than one value", () => {
+    const wb = Workbook.create();
+    const ws = Workbook.addWorksheet(wb, "Sheet1");
+    const formulas = [
+      "MAP({1;2}, LAMBDA(x, {1,2}))",
+      "BYROW({1,2;3,4}, LAMBDA(r, r))",
+      "BYCOL({1,2;3,4}, LAMBDA(c, c * 2))",
+      "SCAN(0, {1,2}, LAMBDA(a, v, HSTACK(a, v)))",
+      "MAKEARRAY(2, 2, LAMBDA(r, c, SEQUENCE(2)))",
+      "MAP(1, LAMBDA(x, {1,2}))",
+      "MAP(Sheet1!B1, LAMBDA(x, {1,2}))",
+      "MAP(Sheet1!B1:B1, LAMBDA(x, {1,2}))",
+      "MAP(5, LAMBDA(x, {7}))",
+      "ARRAYTOTEXT(MAP({1;2}, LAMBDA(x, {7})))",
+      "ARRAYTOTEXT(REDUCE(0, {1,2}, LAMBDA(a, v, HSTACK(a, v))))"
+    ];
+    formulas.forEach((formula, i) => Cell.setValue(ws, `A${i + 1}`, { formula }));
+    calculateFormulas(wb);
+    expect(formulas.map((_, i) => Cell.getResult(ws, `A${i + 1}`))).toEqual([
+      { error: "#CALC!" },
+      { error: "#CALC!" },
+      { error: "#CALC!" },
+      { error: "#CALC!" },
+      { error: "#CALC!" },
+      { error: "#CALC!" },
+      { error: "#CALC!" },
+      { error: "#CALC!" },
+      7,
+      "7, 7",
+      "0, 1, 2"
+    ]);
   });
 });

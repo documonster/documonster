@@ -7,10 +7,11 @@
 import {
   argToNumber,
   asArrayArg,
-  flattenAll,
+  forEachCell,
   flattenNumbers,
   firstError,
-  forEachNumber
+  forEachNumber,
+  addRepeated
 } from "@formula/functions/_shared";
 import {
   logGamma,
@@ -31,7 +32,13 @@ import {
   toNumberRV,
   toBooleanRV,
   topLeft,
-  isError
+  isError,
+  denseArray,
+  tooLargeToExpand,
+  arrayCell,
+  forEachCellRun,
+  storedWidth,
+  BLANK
 } from "@formula/runtime/values";
 
 // ============================================================================
@@ -150,8 +157,11 @@ export function fnLARGE(args: RuntimeValue[]): RuntimeValue {
     // when LARGE(A1:A100, {1;2;3;…}) evaluates over long ranges.
     const totalCells = kArr.height * kArr.width;
     const sortedDesc = totalCells > 1 ? values.slice().sort((a, b) => b - a) : null;
+    if (tooLargeToExpand(kArr)) {
+      return ERRORS.CALC;
+    }
     const outRows: ScalarValue[][] = [];
-    for (const row of kArr.rows) {
+    for (const row of denseArray(kArr).rows) {
       const outRow: ScalarValue[] = [];
       for (const cell of row) {
         if (cell.kind === RVKind.Error) {
@@ -203,8 +213,11 @@ export function fnSMALL(args: RuntimeValue[]): RuntimeValue {
     // the same optimisation and rationale.
     const totalCells = kArr.height * kArr.width;
     const sortedAsc = totalCells > 1 ? values.slice().sort((a, b) => a - b) : null;
+    if (tooLargeToExpand(kArr)) {
+      return ERRORS.CALC;
+    }
     const outRows: ScalarValue[][] = [];
-    for (const row of kArr.rows) {
+    for (const row of denseArray(kArr).rows) {
       const outRow: ScalarValue[] = [];
       for (const cell of row) {
         if (cell.kind === RVKind.Error) {
@@ -640,43 +653,78 @@ function pairedNumbers(
   // where either side is non-numeric (text, blank, boolean) — they do
   // NOT drop the non-numeric cells from one side and then pair by
   // surviving position, which would realign unrelated values.
-  const aArg = args[aIdx];
-  const bArg = args[bIdx];
-  const aCells: ScalarValue[] = [];
-  const bCells: ScalarValue[] = [];
-  collectCells(aArg, aCells);
-  collectCells(bArg, bCells);
+  const a = flatCells(args[aIdx]);
+  const b = flatCells(args[bIdx]);
+  return pairCells(a, b, Math.min(a.length, b.length));
+}
+
+/** A value's cells in reading order: `at(i)`; from `tail` on, every one of them is `fill`. */
+interface FlatCells {
+  readonly length: number;
+  readonly tail: number;
+  readonly fill: ScalarValue;
+  readonly at: (i: number) => ScalarValue;
+}
+
+function flatCells(arg: RuntimeValue): FlatCells {
+  if (arg.kind === RVKind.Array) {
+    const { height, width } = arg;
+    // Up to the last stored cell: its row's start, then the stored cells in it.
+    const tail = arg.rows.length === 0 ? 0 : (arg.rows.length - 1) * width + storedWidth(arg);
+    return {
+      length: height * width,
+      tail,
+      fill: arg.fill ?? BLANK,
+      at: i => arrayCell(arg, Math.floor(i / width), i % width)
+    };
+  }
+  if (arg.kind === RVKind.Reference || arg.kind === RVKind.Lambda) {
+    return { length: 0, tail: 0, fill: BLANK, at: () => BLANK };
+  }
+  return { length: 1, tail: 1, fill: arg, at: () => arg };
+}
+
+/**
+ * The first `n` cells of `a` and `b`, position by position, as the pairs where both are numbers;
+ * the first error either holds instead. Past both values' stored cells every pair is the same,
+ * and is taken once for all of them.
+ */
+function pairCells(
+  a: FlatCells,
+  b: FlatCells,
+  n: number
+): { xs: number[]; ys: number[] } | ErrorValue {
   const xs: number[] = [];
   const ys: number[] = [];
-  const n = Math.min(aCells.length, bCells.length);
-  for (let i = 0; i < n; i++) {
-    const a = aCells[i];
-    const b = bCells[i];
-    if (a.kind === RVKind.Error) {
-      return a;
+  const head = Math.min(n, Math.max(a.tail, b.tail));
+  const pair = (x: ScalarValue, y: ScalarValue, times: number): ErrorValue | undefined => {
+    if (x.kind === RVKind.Error) {
+      return x;
     }
-    if (b.kind === RVKind.Error) {
-      return b;
+    if (y.kind === RVKind.Error) {
+      return y;
     }
-    if (a.kind === RVKind.Number && b.kind === RVKind.Number) {
-      xs.push(a.value);
-      ys.push(b.value);
+    if (x.kind === RVKind.Number && y.kind === RVKind.Number) {
+      for (let k = 0; k < times; k++) {
+        xs.push(x.value);
+        ys.push(y.value);
+      }
+    }
+    return undefined;
+  };
+  for (let i = 0; i < head; i++) {
+    const error = pair(a.at(i), b.at(i), 1);
+    if (error) {
+      return error;
+    }
+  }
+  if (head < n) {
+    const error = pair(a.fill, b.fill, n - head);
+    if (error) {
+      return error;
     }
   }
   return { xs, ys };
-}
-
-/** Walk a runtime value and push every scalar cell (in row-major order). */
-function collectCells(arg: RuntimeValue, out: ScalarValue[]): void {
-  if (arg.kind === RVKind.Array) {
-    for (const row of arg.rows) {
-      for (const cell of row) {
-        out.push(cell);
-      }
-    }
-  } else if (arg.kind !== RVKind.Reference && arg.kind !== RVKind.Lambda) {
-    out.push(arg);
-  }
 }
 
 /**
@@ -1132,32 +1180,13 @@ function pairedNumericValues(
   // zip, which silently shifted the rest of the pairs and produced a
   // spurious covariance. Excel's COVARIANCE.P / .S pair cells by
   // position and skip only the pairs where either side is non-numeric.
-  const aCells: ScalarValue[] = [];
-  const bCells: ScalarValue[] = [];
-  collectCells(a, aCells);
-  collectCells(b, bCells);
+  const aCells = flatCells(a);
+  const bCells = flatCells(b);
   // Arrays of different sizes are #N/A, as Excel answers.
   if (aCells.length !== bCells.length) {
     return ERRORS.NA;
   }
-  const xs: number[] = [];
-  const ys: number[] = [];
-  const n = aCells.length;
-  for (let i = 0; i < n; i++) {
-    const x = aCells[i];
-    const y = bCells[i];
-    if (x.kind === RVKind.Error) {
-      return x;
-    }
-    if (y.kind === RVKind.Error) {
-      return y;
-    }
-    if (x.kind === RVKind.Number && y.kind === RVKind.Number) {
-      xs.push(x.value);
-      ys.push(y.value);
-    }
-  }
-  return { xs, ys };
+  return pairCells(aCells, bCells, aCells.length);
 }
 
 /** COVARIANCE.P — population covariance. */
@@ -1274,28 +1303,30 @@ export function fnFISHERINV(args: RuntimeValue[]): RuntimeValue {
 }
 
 export function fnAVERAGEA(args: RuntimeValue[]): RuntimeValue {
-  const all = flattenAll(args);
-  if (all.length === 0) {
-    return ERRORS.DIV0;
-  }
   let sum = 0;
   let count = 0;
-  for (const v of all) {
-    if (v.kind === RVKind.Blank) {
-      continue;
+  let error: ErrorValue | undefined;
+  forEachCell(args, (cell, times) => {
+    if (cell.kind === RVKind.Error) {
+      error = cell;
+      return false;
     }
-    if (v.kind === RVKind.Error) {
-      return v;
+    if (cell.kind !== RVKind.Blank) {
+      sum = addRepeated(sum, valueOfA(cell), times);
+      count += times;
     }
-    if (v.kind === RVKind.Number) {
-      sum += v.value;
-    } else if (v.kind === RVKind.Boolean) {
-      sum += v.value ? 1 : 0;
-    }
-    // Text = 0 for AVERAGEA (no addition needed)
-    count++;
-  }
-  return count === 0 ? ERRORS.DIV0 : rvNumber(sum / count);
+    return true;
+  });
+  return error ?? (count === 0 ? ERRORS.DIV0 : rvNumber(sum / count));
+}
+
+/** What a cell counts as in the `*A` functions: a boolean is 1 or 0, text 0. */
+function valueOfA(cell: ScalarValue): number {
+  return cell.kind === RVKind.Number
+    ? cell.value
+    : cell.kind === RVKind.Boolean && cell.value
+      ? 1
+      : 0;
 }
 
 export function fnMAXA(args: RuntimeValue[]): RuntimeValue {
@@ -1325,20 +1356,19 @@ function reduceAValue(
 ): RuntimeValue {
   let best = identity;
   let found = false;
-  const all = flattenAll(args);
-  for (const v of all) {
-    if (v.kind === RVKind.Blank) {
-      continue;
+  let error: ErrorValue | undefined;
+  forEachCell(args, cell => {
+    if (cell.kind === RVKind.Error) {
+      error = cell;
+      return false;
     }
-    if (v.kind === RVKind.Error) {
-      return v;
+    if (cell.kind !== RVKind.Blank) {
+      best = fold(best, valueOfA(cell));
+      found = true;
     }
-    const n =
-      v.kind === RVKind.Number ? v.value : v.kind === RVKind.Boolean ? (v.value ? 1 : 0) : 0; // text counts as 0 for MAXA / MINA.
-    best = fold(best, n);
-    found = true;
-  }
-  return rvNumber(found ? best : 0);
+    return true;
+  });
+  return error ?? rvNumber(found ? best : 0);
 }
 
 // ============================================================================
@@ -2448,8 +2478,11 @@ function extractMatrix(arg: RuntimeValue): { m: Matrix; orient: Orientation } | 
     }
     return { m: { data: [[n.value]], rows: 1, cols: 1 }, orient: "row" };
   }
+  if (tooLargeToExpand(arg)) {
+    return ERRORS.CALC;
+  }
   const data: number[][] = [];
-  for (const row of arg.rows) {
+  for (const row of denseArray(arg).rows) {
     const out: number[] = [];
     for (const cell of row) {
       if (cell.kind === RVKind.Error) {
@@ -3738,25 +3771,25 @@ export function fnCHISQ_TEST(args: RuntimeValue[]): RuntimeValue {
     return ERRORS.NA;
   }
   let chi2 = 0;
-  for (let r = 0; r < a.height; r++) {
-    for (let c = 0; c < a.width; c++) {
-      const av = a.rows[r][c];
-      const ev = e.rows[r][c];
-      if (av.kind === RVKind.Error) {
-        return av;
-      }
-      if (ev.kind === RVKind.Error) {
-        return ev;
-      }
-      if (av.kind !== RVKind.Number || ev.kind !== RVKind.Number) {
-        return ERRORS.VALUE;
-      }
-      if (ev.value <= 0) {
-        return ERRORS.NUM;
-      }
+  let failure: ErrorValue | undefined;
+  forEachCellRun([a, e], ([av, ev], count) => {
+    if (av.kind === RVKind.Error) {
+      failure = av;
+    } else if (ev.kind === RVKind.Error) {
+      failure = ev;
+    } else if (av.kind !== RVKind.Number || ev.kind !== RVKind.Number) {
+      failure = ERRORS.VALUE;
+    } else if (ev.value <= 0) {
+      failure = ERRORS.NUM;
+    } else {
       const diff = av.value - ev.value;
-      chi2 += (diff * diff) / ev.value;
+      chi2 = addRepeated(chi2, (diff * diff) / ev.value, count);
+      return true;
     }
+    return false;
+  });
+  if (failure) {
+    return failure;
   }
   // df: (rows-1)(cols-1) for contingency tables, n-1 for 1-D.
   let df: number;

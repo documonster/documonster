@@ -13,7 +13,7 @@ import {
 } from "@formula/functions/year-fraction";
 import type { FunctionRuntimeContext } from "@formula/runtime/function-context";
 import { DEFAULT_FUNCTION_CONTEXT } from "@formula/runtime/function-context";
-import type { RuntimeValue, NumberValue, ErrorValue } from "@formula/runtime/values";
+import type { RuntimeValue, NumberValue, ErrorValue, ScalarValue } from "@formula/runtime/values";
 import {
   RVKind,
   ERRORS,
@@ -23,7 +23,9 @@ import {
   toBooleanRV,
   topLeft,
   rvNumber,
-  rvBoolean
+  rvBoolean,
+  rowsToVisit,
+  isBlankCell
 } from "@formula/runtime/values";
 import { gregorianDaysInMonth, partsToSerial } from "@utils/excel-serial";
 
@@ -183,7 +185,13 @@ export function fnNPV(
   for (let i = 1; i < args.length; i++) {
     const a = args[i];
     if (isArray(a)) {
-      for (const row of a.rows) {
+      const ignored = (cell: ScalarValue) =>
+        cell.kind !== RVKind.Error && cell.kind !== RVKind.Number;
+      const rows = rowsToVisit(a, ignored);
+      if (!rows) {
+        return ERRORS.CALC;
+      }
+      for (const row of rows) {
         for (const cell of row) {
           // Propagate errors encountered inside the cash-flow range —
           // previously silently filtered, hiding `#N/A` / `#DIV/0!`
@@ -226,7 +234,11 @@ export function fnIRR(
     return cashFlows;
   }
   const values: number[] = [];
-  for (const row of cashFlows.rows) {
+  const rows = rowsToVisit(cashFlows, cell => cell.kind !== RVKind.Number);
+  if (!rows) {
+    return ERRORS.CALC;
+  }
+  for (const row of rows) {
     for (const cell of row) {
       if (cell.kind === RVKind.Number) {
         values.push(cell.value);
@@ -908,7 +920,11 @@ export function fnFVSCHEDULE(
     return ERRORS.VALUE;
   };
   if (scheduleArg.kind === RVKind.Array) {
-    for (const row of scheduleArg.rows) {
+    const rows = rowsToVisit(scheduleArg, isBlankCell);
+    if (!rows) {
+      return ERRORS.CALC;
+    }
+    for (const row of rows) {
       for (const cell of row) {
         const err = visit(cell);
         if (err) {

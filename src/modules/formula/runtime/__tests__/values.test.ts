@@ -23,7 +23,17 @@ import {
   BLANK,
   ERRORS,
   RVKind,
+  arrayCell,
+  denseArray,
+  fillCount,
+  forEachCellRun,
   fromSnapshotValue,
+  mapArray,
+  rowsToVisit,
+  rvSparseArray,
+  storedWidth,
+  subArray,
+  toCellResult,
   isArray,
   isError,
   isLambda,
@@ -441,5 +451,111 @@ describe("rvArrayRect — fast-path constructor", () => {
     const a = rvArrayRect([row1, row2], 2, 2);
     expect(a.rows[0]).toBe(row1);
     expect(a.rows[1]).toBe(row2);
+  });
+});
+
+describe("values — an array that stores only its top-left block", () => {
+  const one = rvNumber(1);
+  const two = rvNumber(2);
+  // 4 × 3, storing the 2 × 2 block [[1, 2], [2, 1]]; every other cell is blank.
+  const sparse = () =>
+    rvSparseArray(
+      [
+        [one, two],
+        [two, one]
+      ],
+      4,
+      3,
+      BLANK,
+      5,
+      2
+    );
+
+  it("reads every cell, stored or not, and counts the ones left out", () => {
+    const arr = sparse();
+    expect(arr.height).toBe(4);
+    expect(arr.width).toBe(3);
+    expect(arr.rows.length).toBe(2);
+    expect(storedWidth(arr)).toBe(2);
+    expect(arrayCell(arr, 1, 0)).toBe(two);
+    expect(arrayCell(arr, 1, 2)).toBe(BLANK);
+    expect(arrayCell(arr, 3, 0)).toBe(BLANK);
+    expect(fillCount(arr)).toBe(8);
+    expect(topLeft(rvSparseArray([], 2, 2, two))).toBe(two);
+  });
+
+  it("is an ordinary array when the block covers it", () => {
+    const arr = rvSparseArray([[one], [two]], 2, 1, BLANK);
+    expect(arr.fill).toBeUndefined();
+    expect(fillCount(arr)).toBe(0);
+  });
+
+  it("expands to every cell, with the rows below the block shared", () => {
+    const dense = denseArray(sparse());
+    expect(dense.fill).toBeUndefined();
+    expect(
+      dense.rows.map(row => row.map(cell => (cell.kind === RVKind.Number ? cell.value : "")))
+    ).toEqual([
+      [1, 2, ""],
+      [2, 1, ""],
+      ["", "", ""],
+      ["", "", ""]
+    ]);
+    // The rows below the stored block share one row, as an array's rows are read-only; a host
+    // function, which may write into them, gets copies (`hostArray`).
+    expect(dense.rows[2]).toBe(dense.rows[3]);
+    expect(dense.originRow).toBe(5);
+    expect(dense.originCol).toBe(2);
+  });
+
+  it("maps the cells outside the block once, as one", () => {
+    let calls = 0;
+    const mapped = mapArray(sparse(), cell => {
+      calls++;
+      return cell.kind === RVKind.Blank ? rvNumber(0) : cell;
+    });
+    expect(calls).toBe(5);
+    expect(mapped.height).toBe(4);
+    expect(arrayCell(mapped, 3, 2)).toEqual(rvNumber(0));
+    expect(arrayCell(mapped, 0, 1)).toBe(two);
+  });
+
+  it("is a cell result whose empty cells are 0", () => {
+    const result = toCellResult(sparse()) as ArrayValue;
+    expect(arrayCell(result, 3, 2)).toEqual(rvNumber(0));
+    expect(result.height).toBe(4);
+  });
+
+  it("is visited by its stored rows when the reader passes over the cells left out", () => {
+    const arr = sparse();
+    expect(rowsToVisit(arr, cell => cell.kind === RVKind.Blank)).toBe(arr.rows);
+    expect(rowsToVisit(arr, () => false)?.length).toBe(4);
+    // Every cell of A:XFD, held one by one, is more than an array may have.
+    expect(rowsToVisit(rvSparseArray([], 1048576, 16384, BLANK), () => false)).toBeUndefined();
+  });
+
+  it("is walked with other arrays of its size in reading order, the cells left out as runs", () => {
+    const other = rvSparseArray([[two]], 4, 3, rvNumber(9));
+    const runs: string[] = [];
+    forEachCellRun([sparse(), other], (cells, count) => {
+      runs.push(
+        `${cells.map(cell => (cell.kind === RVKind.Number ? cell.value : "_")).join("")}×${count}`
+      );
+    });
+    // Row 0: (1,2) (2,9), then the rest of the row; row 1: (2,9) (1,9), the rest; rows 2–3 at once.
+    expect(runs).toEqual(["12×1", "29×1", "_9×1", "29×1", "19×1", "_9×1", "_9×6"]);
+    let visits = 0;
+    forEachCellRun([rvSparseArray([], 3, 0, BLANK)], () => {
+      visits++;
+    });
+    expect(visits).toBe(0);
+  });
+
+  it("is cut to a part of itself, the cells left out still left out", () => {
+    const part = subArray(sparse(), 1, 4, 1, 3);
+    expect([part.height, part.width, part.rows.length, fillCount(part)]).toEqual([3, 2, 1, 4]);
+    expect(arrayCell(part, 0, 0)).toBe(one);
+    expect(arrayCell(part, 2, 1)).toBe(BLANK);
+    expect(rvSparseArray([], 2, 0, one).fill).toBeUndefined();
   });
 });

@@ -20,6 +20,7 @@ import type {
 } from "@formula/compile/bound-ast";
 import { BoundExprKind, nameExprKey, nameExprLocalKey } from "@formula/compile/bound-ast";
 import type { CompiledFormula } from "@formula/compile/compiled-formula";
+import type { DynamicReads } from "@formula/compile/dependency-analysis";
 import {
   LAST_COL,
   LAST_ROW,
@@ -33,16 +34,19 @@ import {
 } from "@formula/compile/structured-ref-utils";
 import { FormulaError } from "@formula/errors";
 import { selectIndexArea } from "@formula/functions/lookup";
-import type { WorkbookSnapshot } from "@formula/integration/workbook-snapshot";
+import type { WorkbookSnapshot, WorksheetSnapshot } from "@formula/integration/workbook-snapshot";
 import {
   snapshotCellKey,
   formulaCellKey,
   resolveDefinedName as resolveDefinedNameFromSnapshot
 } from "@formula/integration/workbook-snapshot";
-import { isSpillAvailable } from "@formula/materialize/spill-availability";
+import { isSpillAvailable, previousGhostOwner } from "@formula/materialize/spill-availability";
+import type { SpillRegion } from "@formula/materialize/writeback-plan";
 import type { FunctionRuntimeContext } from "@formula/runtime/function-context";
 import { lookupFunction } from "@formula/runtime/function-registry";
 import type { FunctionDescriptor } from "@formula/runtime/function-registry";
+import { LiveSpills } from "@formula/runtime/live-spills";
+import { RangeReadCache } from "@formula/runtime/range-read-cache";
 import type {
   RuntimeValue,
   ScalarValue,
@@ -61,6 +65,11 @@ import {
   rvError,
   rvArray,
   rvArrayRect,
+  rvSparseArray,
+  arrayCell,
+  denseArray,
+  mapArray,
+  storedWidth,
   rvRef,
   rvCellRef,
   rvLambda,
@@ -73,6 +82,11 @@ import {
   topLeft,
   toCellResult,
   scalarEquals,
+  sameScalar,
+  forEachCellRun,
+  subArray,
+  MAX_ARRAY_CELLS,
+  tooLargeToExpand,
   compareScalarsSameKind,
   fromSnapshotValue
 } from "@formula/runtime/values";
@@ -105,6 +119,35 @@ interface CachedResult {
 }
 
 /**
+ * A map that reports every change made to it — `undefined` for `clear` — so that what depends on
+ * its contents can tell when to stop trusting a copy.
+ */
+class ReportingMap<V> extends Map<string, V> {
+  constructor(private readonly changed: (key: string | undefined) => void) {
+    super();
+  }
+
+  override set(key: string, value: V): this {
+    super.set(key, value);
+    this.changed(key);
+    return this;
+  }
+
+  override delete(key: string): boolean {
+    const had = super.delete(key);
+    if (had) {
+      this.changed(key);
+    }
+    return had;
+  }
+
+  override clear(): void {
+    super.clear();
+    this.changed(undefined);
+  }
+}
+
+/**
  * Per-calculation mutable state.
  */
 export class EvalSession {
@@ -116,46 +159,60 @@ export class EvalSession {
    * (for materialize). This replaces the previous separate cache/rawCache
    * pattern with a single, self-documenting structure.
    */
-  readonly resultCache = new Map<string, CachedResult>();
+  readonly resultCache: Map<string, CachedResult> = new ReportingMap(key => this.noteChange(key));
   /** Cache for runtime name resolution (defined names that need parsing). */
   readonly nameCache = new Map<string, RuntimeValue>();
   /** Fallback values for circular references during iterative calculation. */
-  readonly circularFallback = new Map<string, RuntimeValue>();
+  readonly circularFallback: Map<string, RuntimeValue> = new ReportingMap(key =>
+    this.noteChange(key)
+  );
   /** Full previous-iteration results used when reading circular spill elements. */
-  readonly circularRawFallback = new Map<string, RuntimeValue>();
+  readonly circularRawFallback: Map<string, RuntimeValue> = new ReportingMap(key =>
+    this.noteChange(key)
+  );
+  /**
+   * The ranges read so far, for the next formula that reads one of them. Every change above
+   * — a result, a fallback — and every spill appearing or going is reported to it.
+   */
+  readonly reads = new RangeReadCache();
 
   /**
-   * Live spill map: cell key → (masterKey, row-offset, col-offset).
+   * The spills of this calculation, one rectangle per master (`addSpill`, `removeSpill`).
    *
    * Populated as soon as a dynamic-array formula is evaluated and yields
    * an array result. Downstream formulas that read a cell inside the
-   * spill region look the master's cached array up via this map and
+   * spill region look the master's cached array up through it and
    * return the correct element — even before materialize has written
    * the ghost cells to the snapshot.
-   *
-   * This is the fix for "first-pass `=SUM(A1:A5)` over a `=SEQUENCE(5)`
-   * spill" — without the live map, `getCellValue("S", 2, 1)` returned
-   * BLANK and SUM only counted the master cell.
    */
-  readonly liveSpills = new Map<
-    string,
-    { masterKey: string; rowOffset: number; colOffset: number }
-  >();
-  /** Previous unmodified ghost cells, keyed like formula cells. */
-  readonly staleGhosts = new Set<string>();
+  readonly liveSpills = new LiveSpills();
+  /**
+   * The last row and column any live spill of this session has reached, per sheet (keyed by
+   * `sheetNameKey`). A spill can land below or right of the snapshot's used range, which is
+   * where a read stops, so the read extent takes this in. It only grows: a spill that is
+   * later withdrawn leaves blanks behind, and reading those costs time, not correctness.
+   */
+  readonly spillExtents = new Map<string, { rows: number; cols: number }>();
+  /**
+   * The previous calculation's spills. Their cells that still hold what was spilled there are
+   * logically absent during this calculation (`previousGhostOwner`): a new spill may take them
+   * over, and where it no longer reaches, they read as blank rather than as stale values.
+   */
+  previousSpills: ReadonlyMap<string, SpillRegion> = new Map();
 
   /**
    * Runtime dependency recorder — tracks cell accesses made during evaluation.
    *
    * When a formula with `hasDynamicRefs` (INDIRECT/OFFSET) is being evaluated,
-   * every `getCellValue` / `buildRangeArray` call records the accessed cell/range
-   * key here. After evaluation, these dynamic edges can be merged with the
-   * compiled static dependency set to produce a complete dependency graph.
+   * every `getCellValue` call records the cell it read, and every
+   * `buildRangeArray` call the area — one rectangle, however many cells. After
+   * evaluation they are added to the compiled static dependencies, and expand
+   * as those do, to produce a complete dependency graph.
    *
-   * Key: formula cell key being evaluated → Set of accessed cell keys.
+   * Key: formula cell key being evaluated → what it read.
    * Only populated for formulas that have `hasDynamicRefs === true`.
    */
-  readonly dynamicDeps = new Map<string, Set<string>>();
+  readonly dynamicDeps = new Map<string, RecordedReads>();
 
   /**
    * The formula cell key currently being recorded (null if recording is off).
@@ -171,6 +228,13 @@ export class EvalSession {
   lambdaDepth = 0;
 
   /**
+   * How many calls have been made to a function that may answer differently for the same
+   * arguments (`UNREPEATABLE_FUNCTIONS`, a host function that is not `repeatable`). A lambda call during which
+   * this did not change answers the same when made again with the same arguments.
+   */
+  unrepeatableCalls = 0;
+
+  /**
    * AST cache for INDIRECT re-parsing. INDIRECT receives a runtime string
    * describing a reference; re-parsing it per invocation would be wasted
    * work, so we memoise the `bound` expression keyed on the reference
@@ -184,6 +248,60 @@ export class EvalSession {
     return formulaCellKey(sheet, row, col);
   }
 
+  /** Record that `masterKey` spills `height` × `width` cells from `top`:`left` of `sheet`. */
+  addSpill(
+    masterKey: string,
+    sheet: string,
+    top: number,
+    left: number,
+    height: number,
+    width: number
+  ): void {
+    const footprint = this.liveSpills.add(masterKey, sheet, top, left, height, width);
+    this.reads.noteArea(sheet, footprint.top, footprint.left, footprint.bottom, footprint.right);
+    const sheetKey = sheetNameKey(sheet);
+    const reached = this.spillExtents.get(sheetKey);
+    if (!reached) {
+      this.spillExtents.set(sheetKey, { rows: footprint.bottom, cols: footprint.right });
+    } else {
+      reached.rows = Math.max(reached.rows, footprint.bottom);
+      reached.cols = Math.max(reached.cols, footprint.right);
+    }
+  }
+
+  /** Forget the spill of `masterKey`, if it has one. */
+  removeSpill(masterKey: string): void {
+    const footprint = this.liveSpills.remove(masterKey);
+    if (footprint) {
+      this.reads.noteArea(
+        footprint.sheet,
+        footprint.top,
+        footprint.left,
+        footprint.bottom,
+        footprint.right
+      );
+    }
+  }
+
+  /**
+   * The value of the formula cell `key` may have changed, and with it what its spill shows;
+   * `undefined` when any may have.
+   */
+  private noteChange(key: string | undefined): void {
+    if (key === undefined) {
+      this.reads.flush();
+      return;
+    }
+    const bang = key.lastIndexOf("!");
+    const colon = key.lastIndexOf(":");
+    const sheet = key.slice(0, bang);
+    this.reads.noteCell(sheet, Number(key.slice(bang + 1, colon)), Number(key.slice(colon + 1)));
+    const footprint = this.liveSpills.footprintOf(key);
+    if (footprint) {
+      this.reads.noteArea(sheet, footprint.top, footprint.left, footprint.bottom, footprint.right);
+    }
+  }
+
   /**
    * Record a cell access for the currently-recording formula.
    */
@@ -191,13 +309,53 @@ export class EvalSession {
     if (this.recordingKey === null) {
       return;
     }
-    let deps = this.dynamicDeps.get(this.recordingKey);
-    if (!deps) {
-      deps = new Set();
-      this.dynamicDeps.set(this.recordingKey, deps);
+    const reads = this.recordedReads(this.recordingKey);
+    const key = formulaCellKey(sheet, row, col);
+    if (!reads.cellKeys.has(key)) {
+      reads.cellKeys.add(key);
+      reads.cells.push({ sheet, row, col });
     }
-    deps.add(formulaCellKey(sheet, row, col));
   }
+
+  /** Record that the currently-recording formula read an area as a whole. */
+  recordAreaAccess(sheet: string, top: number, left: number, bottom: number, right: number): void {
+    if (this.recordingKey === null) {
+      return;
+    }
+    const reads = this.recordedReads(this.recordingKey);
+    const key = `${sheet}!${top}:${left}:${bottom}:${right}`;
+    if (!reads.areaKeys.has(key)) {
+      reads.areaKeys.add(key);
+      reads.areas.push({ sheet, top, left, bottom, right });
+    }
+  }
+
+  /** Begin recording for the formula `key`, discarding what it read before. */
+  startRecording(key: string): void {
+    this.recordingKey = key;
+    this.dynamicDeps.set(key, noReads());
+  }
+
+  private recordedReads(key: string): RecordedReads {
+    let reads = this.dynamicDeps.get(key);
+    if (!reads) {
+      reads = noReads();
+      this.dynamicDeps.set(key, reads);
+    }
+    return reads;
+  }
+}
+
+function noReads(): RecordedReads {
+  return { cells: [], cellKeys: new Set(), areas: [], areaKeys: new Set() };
+}
+
+/** What one formula read while recording: `DynamicReads`, and their keys so each is kept once. */
+interface RecordedReads extends DynamicReads {
+  readonly cells: { sheet: string; row: number; col: number }[];
+  readonly cellKeys: Set<string>;
+  readonly areas: RefArea[];
+  readonly areaKeys: Set<string>;
 }
 
 // ============================================================================
@@ -353,9 +511,8 @@ function evaluateLiteral(expr: {
 // them at the caller to shave one call frame.
 
 // A whole column or row is a reference to all of it — `ROWS(A:A)` is 1048576 and `MATCH` counts
-// from row 1 — and only reading its cells stops at the sheet's used area (`readableArea`). It
-// used to be narrowed here, to the used rows, which moved every position by the empty rows above
-// the data and gave two sheets' columns different sizes.
+// from row 1 — and so is the array it is read as: `buildRangeArray` keeps the area's size and
+// stores only the cells up to the sheet's used area.
 function evaluateColRange(expr: {
   sheet: string;
   leftCol: number;
@@ -372,93 +529,32 @@ function evaluateRowRange(expr: {
   return rvRef(expr.sheet, expr.topRow, 1, expr.bottomRow, LAST_COL);
 }
 
-/**
- * How many rows of a whole column, and columns of a whole row, are read: up to the last used
- * row (column) of the sheet, or — given for the arguments of one call — of any of their sheets,
- * so that all of them are read to the same length and still pair up cell by cell.
- */
+/** The last row and column of a sheet that can hold a value; every cell beyond is blank. */
 interface ReadExtent {
   readonly rows: number;
   readonly cols: number;
 }
 
-function isWholeColumn(area: RefArea): boolean {
-  return area.top === 1 && area.bottom === LAST_ROW;
-}
-
-function isWholeRow(area: RefArea): boolean {
-  return area.left === 1 && area.right === LAST_COL;
-}
-
-function usedExtent(sheet: string, ctx: EvalContext): ReadExtent {
-  const dims = ctx.snapshot.worksheetsByName.get(sheetNameKey(sheet))?.dimensions;
-  return { rows: dims?.bottom ?? 0, cols: dims?.right ?? 0 };
-}
-
-/** The extent shared by the whole columns and rows among a call's arguments. */
-function wholeReadExtent(
-  values: readonly RuntimeValue[],
-  ctx: EvalContext
-): ReadExtent | undefined {
-  let rows = 0;
-  let cols = 0;
-  let found = false;
-  for (const v of values) {
-    if (v.kind !== RVKind.Reference) {
-      continue;
-    }
-    for (const area of v.areas) {
-      if (isWholeColumn(area) || isWholeRow(area)) {
-        const used = usedExtent(area.sheet, ctx);
-        rows = Math.max(rows, used.rows);
-        cols = Math.max(cols, used.cols);
-        found = true;
-      }
-    }
-  }
-  return found ? { rows, cols } : undefined;
-}
-
 /**
- * The part of `area` whose cells are read when it is dereferenced. A whole column ends at the
- * last used row (`extent`, by default its sheet's), a whole row at the last used column —
- * everything beyond is empty, and reading a million blanks would only cost time. `null` when that
- * leaves nothing. Any other area is read as it is, since its size is part of its value.
+ * The extent of `sheet`: its used range, or further where a live spill of this session reached.
  */
-function readableArea(area: RefArea, ctx: EvalContext, extent?: ReadExtent): RefArea | null {
-  const wholeColumn = isWholeColumn(area);
-  const wholeRow = isWholeRow(area);
-  if (!wholeColumn && !wholeRow) {
-    return area;
-  }
-  const limit = extent ?? usedExtent(area.sheet, ctx);
-  const bottom = wholeColumn ? Math.min(area.bottom, limit.rows) : area.bottom;
-  const right = wholeRow ? Math.min(area.right, limit.cols) : area.right;
-  if (bottom < area.top || right < area.left) {
-    return null;
-  }
-  return { sheet: area.sheet, top: area.top, left: area.left, bottom, right };
+function usedExtent(sheet: string, ctx: EvalContext, session: EvalSession): ReadExtent {
+  const key = sheetNameKey(sheet);
+  return sheetExtent(ctx.snapshot.worksheetsByName.get(key), key, session);
 }
 
-/** The cells of one area, as `dereferenceValue` reads them. */
-function buildAreaArray(
-  area: RefArea,
-  ctx: EvalContext,
-  session: EvalSession,
-  extent?: ReadExtent
-): ArrayValue {
-  const readable = readableArea(area, ctx, extent);
-  return readable
-    ? buildRangeArray(
-        ctx,
-        session,
-        readable.sheet,
-        readable.top,
-        readable.left,
-        readable.bottom,
-        readable.right
-      )
-    : rvArray([]);
+/** `usedExtent` of the sheet `ws`, whose `sheetNameKey` is `key`. */
+function sheetExtent(
+  ws: WorksheetSnapshot | undefined,
+  key: string,
+  session: EvalSession
+): ReadExtent {
+  const dims = ws?.dimensions;
+  const spilled = session.spillExtents.get(key);
+  return {
+    rows: Math.max(dims?.bottom ?? 0, spilled?.rows ?? 0),
+    cols: Math.max(dims?.right ?? 0, spilled?.cols ?? 0)
+  };
 }
 
 function evaluateRef3D(expr: {
@@ -476,7 +572,7 @@ function evaluateRef3D(expr: {
         right: expr.inner.col
       });
     } else {
-      // A whole column or row stays whole; `readableArea` limits the read to each sheet's data.
+      // A whole column or row stays whole; `buildRangeArray` reads only each sheet's data.
       const { top, left, bottom, right } = expr.inner;
       areas.push({ sheet, top, left, bottom, right });
     }
@@ -488,6 +584,11 @@ function evaluateRef3D(expr: {
 // Build Range Array from Snapshot
 // ============================================================================
 
+/**
+ * The cells of `sheet`'s area `top`:`left`–`bottom`:`right`, as an array of the area's size. Only
+ * the cells up to the sheet's extent (`usedExtent`) are looked up and stored; every cell beyond
+ * is blank and is the array's `fill`, so `A:A` or `$B$1:$C$1000000` costs what the data costs.
+ */
 function buildRangeArray(
   ctx: EvalContext,
   session: EvalSession,
@@ -497,66 +598,84 @@ function buildRangeArray(
   bottom: number,
   right: number
 ): ArrayValue {
-  // Hoist the worksheet lookup once for the entire range — avoids
-  // N redundant toLowerCase()/Map.get() calls inside the hot loop.
   const ws = ctx.snapshot.worksheetsByName.get(sheetNameKey(sheet));
-  const cells = ws?.cells;
-  const wsHiddenRows = ws?.hiddenRows;
   // Use the canonical sheet name for cache-key computation so that a
   // mis-cased sheet identifier (e.g. `sheet1` when the workbook has
   // `Sheet1`) doesn't bypass the compiled-formula / result caches. The
   // map is keyed by snapshot.worksheets[].name, so any divergence would
   // cause spurious re-compilation.
   const canonicalSheet = ws?.name ?? sheet;
+  session.recordAreaAccess(canonicalSheet, top, left, bottom, right);
+
+  // Missing worksheet: every cell is blank. The tokenizer and binder usually report these as
+  // #REF! at compile time, but `evaluateRef3D` and runtime INDIRECT can still synthesise refs
+  // into non-existent sheets.
+  if (!ws) {
+    return rvSparseArray([], bottom - top + 1, right - left + 1, BLANK, top, left);
+  }
+  // A range read before is handed out again while nothing inside it has changed.
+  const readKey = `${canonicalSheet}!${top}:${left}:${bottom}:${right}`;
+  const kept = session.reads.get(readKey);
+  if (kept) {
+    return kept;
+  }
+  const stamp = session.reads.stamp();
+  const array = readRangeCells(ctx, session, ws, top, left, bottom, right);
+  session.reads.offer(readKey, array, stamp, canonicalSheet, top, left, bottom, right);
+  return array;
+}
+
+/** `buildRangeArray`'s read of the cells themselves. */
+function readRangeCells(
+  ctx: EvalContext,
+  session: EvalSession,
+  ws: WorksheetSnapshot,
+  top: number,
+  left: number,
+  bottom: number,
+  right: number
+): ArrayValue {
+  const { cells, hiddenRows: wsHiddenRows, name: canonicalSheet } = ws;
   const compiledFormulas = ctx.compiledFormulas;
   const resultCache = session.resultCache;
-  // Hoist the recording guard — when not recording, skip recordAccess
-  // entirely in the loop instead of paying the function-call overhead.
-  const recording = session.recordingKey !== null;
-
   const height = bottom - top + 1;
   const width = right - left + 1;
+  // Looked up per cell only where they can hold anything: a spill on this sheet, a ghost of the
+  // previous calculation's.
+  const spills = session.liveSpills.hasSheet(canonicalSheet);
+  const ghosts = session.previousSpills.size > 0;
 
-  // Missing worksheet: emit an all-BLANK rectangle without entering the
-  // hot path. The tokenizer and binder usually report these as #REF! at
-  // compile time, but `evaluateRef3D` and runtime INDIRECT can still
-  // synthesise refs into non-existent sheets.
-  if (!cells) {
-    const rows: ScalarValue[][] = new Array<ScalarValue[]>(height);
-    for (let r = 0; r < height; r++) {
-      rows[r] = new Array<ScalarValue>(width).fill(BLANK);
-    }
-    if (recording) {
-      for (let r = top; r <= bottom; r++) {
-        for (let c = left; c <= right; c++) {
-          session.recordAccess(sheet, r, c);
-        }
+  const rows: ScalarValue[][] = [];
+  // Positions of SUBTOTAL/AGGREGATE outputs and of hidden rows, made into masks at the end — only
+  // when the range has any, so a plain data range carries no extra metadata.
+  const subtotalCells: (readonly [number, number])[] = [];
+  const hiddenRows: number[] = [];
+  // How far the data reaches. It is taken again before a row or column is given up on, because a
+  // formula this read evaluates may spill past it — always below and right of itself, so never
+  // into a row or column already given up on.
+  const sheetKey = sheetNameKey(canonicalSheet);
+  let limit = sheetExtent(ws, sheetKey, session);
+  let storedCols = 0;
+  for (let r = top; r <= bottom; r++) {
+    if (r > limit.rows) {
+      limit = sheetExtent(ws, sheetKey, session);
+      if (r > limit.rows) {
+        break;
       }
     }
-    return rvArrayRect(rows, height, width, top, left);
-  }
-
-  const rows: ScalarValue[][] = new Array<ScalarValue[]>(height);
-  // Lazily-allocated masks: only materialized once we encounter a
-  // SUBTOTAL/AGGREGATE cell or a hidden row inside the range. For the
-  // common case (plain data range, no hidden rows) we never touch these
-  // and emit an ArrayValue without extra metadata.
-  let subtotalMask: boolean[][] | undefined;
-  let hiddenRowMask: boolean[] | undefined;
-  for (let r = top; r <= bottom; r++) {
     const ri = r - top;
-    const row = new Array<ScalarValue>(width);
+    const row: ScalarValue[] = [];
     // Record row visibility — SUBTOTAL 1xx / AGGREGATE opt 5/7 use it.
     if (wsHiddenRows?.has(r)) {
-      if (!hiddenRowMask) {
-        hiddenRowMask = new Array<boolean>(height).fill(false);
-      }
-      hiddenRowMask[ri] = true;
+      hiddenRows.push(ri);
     }
     for (let c = left; c <= right; c++) {
       const ci = c - left;
-      if (recording) {
-        session.recordAccess(canonicalSheet, r, c);
+      if (c > limit.cols) {
+        limit = sheetExtent(ws, sheetKey, session);
+        if (c > limit.cols) {
+          break;
+        }
       }
 
       const cell = cells.get(snapshotCellKey(r, c));
@@ -564,7 +683,7 @@ function buildRangeArray(
         // No snapshot cell yet — might still be inside a live spill
         // (e.g. reading A2..A5 while A1 = SEQUENCE(5) is still being
         // materialized). See `readLiveSpill` for the lookup path.
-        const live = readLiveSpill(canonicalSheet, r, c, session);
+        const live = spills ? readLiveSpill(canonicalSheet, r, c, session) : undefined;
         row[ci] = live ? topLeft(live) : BLANK;
         continue;
       }
@@ -576,13 +695,7 @@ function buildRangeArray(
         // AGGREGATE over this range knows to skip them (Excel's
         // no-double-count semantics).
         if (compiled?.isSubtotalOutput) {
-          if (!subtotalMask) {
-            subtotalMask = new Array<boolean[]>(height);
-            for (let i = 0; i < height; i++) {
-              subtotalMask[i] = new Array<boolean>(width).fill(false);
-            }
-          }
-          subtotalMask[ri][ci] = true;
+          subtotalCells.push([ri, ci]);
         }
         const cached = resultCache.get(fKey);
         if (cached !== undefined) {
@@ -599,20 +712,48 @@ function buildRangeArray(
       // that a fresh dynamic-array spill is about to overwrite. Prefer
       // the live value when a master is registered so this-pass SUM /
       // LOOKUP / etc. see the new spill immediately.
-      const live = readLiveSpill(canonicalSheet, r, c, session);
+      const live = spills ? readLiveSpill(canonicalSheet, r, c, session) : undefined;
       if (live) {
         row[ci] = topLeft(live);
         continue;
       }
-      if (session.staleGhosts.has(formulaCellKey(canonicalSheet, r, c))) {
+      if (ghosts && previousGhostOwner(session.previousSpills, ws.id, r, c, cell) !== undefined) {
         row[ci] = BLANK;
         continue;
       }
       row[ci] = topLeft(fromSnapshotValue(cell.value));
     }
-    rows[ri] = row;
+    storedCols = Math.max(storedCols, row.length);
+    rows.push(row);
   }
-  return rvArrayRect(rows, height, width, top, left, subtotalMask, hiddenRowMask);
+  // The stored block is rectangular: a row read before a spill widened the extent is blank there.
+  for (const row of rows) {
+    if (row.length < storedCols) {
+      const read = row.length;
+      row.length = storedCols;
+      row.fill(BLANK, read);
+    }
+  }
+  let subtotalMask: boolean[][] | undefined;
+  if (subtotalCells.length > 0) {
+    // Rows without such a cell share one row of `false`.
+    const unmasked = new Array<boolean>(storedCols).fill(false);
+    subtotalMask = new Array<boolean[]>(rows.length).fill(unmasked);
+    for (const [ri, ci] of subtotalCells) {
+      if (subtotalMask[ri] === unmasked) {
+        subtotalMask[ri] = unmasked.slice();
+      }
+      subtotalMask[ri][ci] = true;
+    }
+  }
+  let hiddenRowMask: boolean[] | undefined;
+  if (hiddenRows.length > 0) {
+    hiddenRowMask = new Array<boolean>(rows.length).fill(false);
+    for (const ri of hiddenRows) {
+      hiddenRowMask[ri] = true;
+    }
+  }
+  return rvSparseArray(rows, height, width, BLANK, top, left, subtotalMask, hiddenRowMask);
 }
 
 // ============================================================================
@@ -623,14 +764,18 @@ function buildRangeArray(
  * Resolve a `ReferenceValue` to its concrete value (scalar or array).
  * - Single-cell references (from CellRef nodes) resolve to a scalar.
  * - Area references (even 1x1 from A1:A1) produce an array.
- * - Multi-area references (from 3D refs) flatten all areas into one array.
+ * - A reference to more than one area (a 3-D reference, a union) is `#VALUE!`, as Excel has it,
+ *   except to a function that takes one (`multiArea`, `MULTI_AREA_FUNCTIONS`): it then reads as
+ *   the cells of each area in turn, as wide as the widest. Those functions take the cells and
+ *   not their places, so the blank cells past each area's data are counted at the end, as the
+ *   array's fill, rather than stored between the areas.
  * Non-reference values are returned unchanged.
  */
 function dereferenceValue(
   v: RuntimeValue,
   ctx: EvalContext,
   session: EvalSession,
-  extent?: ReadExtent
+  multiArea = false
 ): RuntimeValue {
   if (v.kind !== RVKind.Reference) {
     return v;
@@ -643,72 +788,53 @@ function dereferenceValue(
     const area = v.areas[0];
     return getCellValue(area.sheet, area.top, area.left, ctx, session);
   }
+  const readArea = (area: RefArea): ArrayValue =>
+    buildRangeArray(ctx, session, area.sheet, area.top, area.left, area.bottom, area.right);
   // Single area — build range array
   if (v.areas.length === 1) {
-    return buildAreaArray(v.areas[0], ctx, session, extent);
+    return readArea(v.areas[0]);
   }
-  // Multi-area (3D reference) — flatten all areas into one array
+  if (!multiArea) {
+    return ERRORS.VALUE;
+  }
+  const arrays = v.areas.map(readArea);
+  const width = Math.max(...arrays.map(arr => arr.width));
+  let height = 0;
   const allRows: ScalarValue[][] = [];
+  // Masks follow the stored rows; they are made only once an area has one.
   let mergedSubtotal: boolean[][] | undefined;
   let mergedHidden: boolean[] | undefined;
-  for (const area of v.areas) {
-    const arr = buildAreaArray(area, ctx, session, extent);
+  for (const arr of arrays) {
+    height += arr.height;
     const startRow = allRows.length;
     for (const row of arr.rows) {
-      allRows.push([...row]);
+      const padded = row.slice();
+      padded.length = width;
+      allRows.push(padded.fill(BLANK, row.length));
     }
-    // Merge masks from this area into the flattened output. Only
-    // allocate the merged masks when the first masked area shows up —
-    // most multi-area refs have no masks and should pay no overhead.
-    if (arr.subtotalMask || arr.hiddenRowMask) {
-      const height = arr.height;
-      if (arr.subtotalMask) {
-        if (!mergedSubtotal) {
-          mergedSubtotal = [];
-          for (let i = 0; i < startRow; i++) {
-            // Widths may differ across areas; mask rows use each area's
-            // own width so an outer SUBTOTAL reads the right positions.
-            mergedSubtotal.push([]);
-          }
-        }
-        for (let r = 0; r < height; r++) {
-          mergedSubtotal.push([...arr.subtotalMask[r]]);
-        }
-      } else if (mergedSubtotal) {
-        // Pad with empty rows so indices stay aligned.
-        for (let r = 0; r < height; r++) {
-          mergedSubtotal.push([]);
-        }
-      }
-      if (arr.hiddenRowMask) {
-        if (!mergedHidden) {
-          mergedHidden = new Array<boolean>(startRow).fill(false);
-        }
-        for (let r = 0; r < height; r++) {
-          mergedHidden.push(arr.hiddenRowMask[r] ?? false);
-        }
-      } else if (mergedHidden) {
-        for (let r = 0; r < height; r++) {
-          mergedHidden.push(false);
-        }
-      }
-    } else if (mergedSubtotal || mergedHidden) {
-      // An earlier area had masks; pad this area's rows with non-masked
-      // entries to keep row indices aligned.
-      const height = arr.height;
-      if (mergedSubtotal) {
-        for (let r = 0; r < height; r++) {
-          mergedSubtotal.push([]);
-        }
-      }
-      if (mergedHidden) {
-        for (let r = 0; r < height; r++) {
-          mergedHidden.push(false);
-        }
-      }
+    if (arr.subtotalMask && !mergedSubtotal) {
+      mergedSubtotal = Array.from({ length: startRow }, () => []);
+    }
+    if (arr.hiddenRowMask && !mergedHidden) {
+      mergedHidden = new Array<boolean>(startRow).fill(false);
+    }
+    if (mergedSubtotal || mergedHidden) {
+      arr.rows.forEach((_, r) => {
+        mergedSubtotal?.push(arr.subtotalMask ? [...arr.subtotalMask[r]] : []);
+        mergedHidden?.push(arr.hiddenRowMask?.[r] ?? false);
+      });
     }
   }
-  return rvArray(allRows, undefined, undefined, mergedSubtotal, mergedHidden);
+  return rvSparseArray(
+    allRows,
+    height,
+    width,
+    BLANK,
+    undefined,
+    undefined,
+    mergedSubtotal,
+    mergedHidden
+  );
 }
 
 // ============================================================================
@@ -786,7 +912,7 @@ function getCellValue(
   if (spill) {
     return spill;
   }
-  if (session.staleGhosts.has(formulaCellKey(canonicalSheet, row, col))) {
+  if (previousGhostOwner(session.previousSpills, ws.id, row, col, cell) !== undefined) {
     return BLANK;
   }
   return fromSnapshotValue(cell.value);
@@ -804,8 +930,7 @@ function readLiveSpill(
   col: number,
   session: EvalSession
 ): RuntimeValue | undefined {
-  const key = session.makeKey(sheetName, row, col);
-  const spill = session.liveSpills.get(key);
+  const spill = session.liveSpills.find(sheetName, row, col);
   if (!spill) {
     return undefined;
   }
@@ -814,11 +939,9 @@ function readLiveSpill(
   if (!raw || raw.kind !== RVKind.Array) {
     return undefined;
   }
-  const arr = raw;
-  if (spill.rowOffset >= arr.height || spill.colOffset >= arr.width) {
-    return undefined;
-  }
-  return arr.rows[spill.rowOffset][spill.colOffset];
+  const r = row - spill.top;
+  const c = col - spill.left;
+  return r < raw.height && c < raw.width ? arrayCell(raw, r, c) : undefined;
 }
 
 // ============================================================================
@@ -868,8 +991,7 @@ function evaluateFormulaInner(
   ctx.currentSheet = inst.sheetName;
   // Enable runtime dependency recording for formulas with dynamic refs
   if (compiled.hasDynamicRefs) {
-    session.recordingKey = key;
-    session.dynamicDeps.set(key, new Set());
+    session.startRecording(key);
   }
 
   try {
@@ -882,7 +1004,7 @@ function evaluateFormulaInner(
     const scalar = isDyn
       ? topLeft(raw)
       : toCellResult(dereferenceValue(implicitIntersect(result, ctx), ctx, session));
-    removeLiveSpillMappings(key, session);
+    session.removeSpill(key);
     const spillBlocked =
       isDyn &&
       raw.kind === RVKind.Array &&
@@ -898,19 +1020,7 @@ function evaluateFormulaInner(
     // `=SEQUENCE(5)` master) can now pick up the ghost-cell values
     // before materialize writes them back to the snapshot.
     if (!spillBlocked && isDyn && raw.kind === RVKind.Array && (raw.height > 1 || raw.width > 1)) {
-      for (let r = 0; r < raw.height; r++) {
-        for (let c = 0; c < raw.width; c++) {
-          if (r === 0 && c === 0) {
-            continue; // master cell already points to its own cache entry
-          }
-          const targetKey = session.makeKey(inst.sheetName, inst.row + r, inst.col + c);
-          session.liveSpills.set(targetKey, {
-            masterKey: key,
-            rowOffset: r,
-            colOffset: c
-          });
-        }
-      }
+      session.addSpill(key, inst.sheetName, inst.row, inst.col, raw.height, raw.width);
     }
     return entry;
   } catch (err) {
@@ -943,18 +1053,16 @@ function canExposeLiveSpill(
     sourceCol: inst.col,
     rows: raw.height,
     cols: raw.width,
-    isReusableGhost: (row, col) =>
-      session.staleGhosts.has(formulaCellKey(inst.sheetName, row, col)),
-    isClaimed: (row, col) => session.liveSpills.has(formulaCellKey(inst.sheetName, row, col))
+    sheetId: inst.sheetId,
+    previousSpills: session.previousSpills,
+    claims: session.liveSpills.overlapping(
+      inst.sheetName,
+      inst.row,
+      inst.col,
+      inst.row + raw.height - 1,
+      inst.col + raw.width - 1
+    )
   });
-}
-
-function removeLiveSpillMappings(masterKey: string, session: EvalSession): void {
-  for (const [key, spill] of session.liveSpills) {
-    if (spill.masterKey === masterKey) {
-      session.liveSpills.delete(key);
-    }
-  }
 }
 
 /**
@@ -1308,6 +1416,59 @@ function elementwiseClasses(name: string): FunctionClasses | null {
 }
 
 /**
+ * The parameters taking one value in a function that came from the Analysis ToolPak (`EOMONTH`,
+ * `YEARFRAC`, the engineering and bond functions, …) or from one of them (`WORKDAY.INTL`, …): the
+ * `RR` parameters of `iftab` 384–476. Such a parameter refuses a reference to more than one cell —
+ * `EOMONTH(A1:A3,0)` is #VALUE! — while an array (`EOMONTH(+A1:A3,0)`) is applied element by
+ * element. `CUMIPMT` takes a range there all the same (`TOOLPAK_RANGES_TAKEN`). `undefined` for
+ * any other function.
+ */
+function toolPakValueParams(name: string): ((index: number) => boolean) | undefined {
+  if (TOOLPAK_VALUE_PARAMS.has(name)) {
+    return TOOLPAK_VALUE_PARAMS.get(name);
+  }
+  let params: ((index: number) => boolean) | undefined;
+  const derived = TOOLPAK_DERIVED_VALUE_PARAMS.get(name);
+  if (derived !== undefined) {
+    params = index => index < derived;
+  } else {
+    const id = FUNCTION_ID_BY_NAME.get(name);
+    if (id !== undefined && id >= 384 && id <= 476) {
+      const classes = functionClasses(id);
+      params = index => {
+        const param = paramClassAt(classes, index);
+        return !param.valueType && param.conversion === "repeat";
+      };
+    }
+  }
+  TOOLPAK_VALUE_PARAMS.set(name, params);
+  return params;
+}
+
+/** The Analysis ToolPak functions whose parameters taking one value take a range too. */
+const TOOLPAK_RANGES_TAKEN: ReadonlySet<string> = new Set(["CUMIPMT"]);
+
+/** Per function name, `toolPakValueParams`. */
+const TOOLPAK_VALUE_PARAMS = new Map<string, ((index: number) => boolean) | undefined>();
+
+/** The functions derived from Analysis ToolPak ones, and how many leading parameters take one value. */
+const TOOLPAK_DERIVED_VALUE_PARAMS: ReadonlyMap<string, number> = new Map([
+  ["WORKDAY.INTL", 3],
+  ["NETWORKDAYS.INTL", 3],
+  ["ERF.PRECISE", 1],
+  ["ERFC.PRECISE", 1]
+]);
+
+/** Whether `v` is a reference to more than one cell. */
+function isMultiCellReference(v: RuntimeValue): boolean {
+  return (
+    v.kind === RVKind.Reference &&
+    !v.singleCell &&
+    (v.areas.length > 1 || v.areas.some(a => a.top !== a.bottom || a.left !== a.right))
+  );
+}
+
+/**
  * Call a function, applying it element by element over an array handed to a parameter that takes one value.
  *
  * Which parameters those are is the operand-class table Excel's own token streams follow
@@ -1340,7 +1501,10 @@ function invokeElementwise(
       break;
     }
     const param = paramClassAt(classes, i);
-    if (!param.valueType || (param.conversion !== "repeat" && param.conversion !== "value")) {
+    const takesOneValue = param.valueType
+      ? param.conversion === "repeat" || param.conversion === "value"
+      : toolPakValueParams(name)?.(i) === true;
+    if (!takesOneValue) {
       continue;
     }
     lifted ??= new Array<boolean>(args.length).fill(false);
@@ -1351,27 +1515,132 @@ function invokeElementwise(
   if (lifted === undefined) {
     return desc.invoke(args, ctx.functionContext);
   }
-  if (height * width > 10_000_000) {
-    return ERRORS.CALC;
-  }
-  const rows: ScalarValue[][] = [];
-  for (let r = 0; r < height; r++) {
-    const row: ScalarValue[] = [];
-    for (let c = 0; c < width; c++) {
+  // Elements that read the same arguments get the same answer, so the cells an array leaves out
+  // are computed once — except by a volatile function, which is called for every element:
+  // `RANDBETWEEN(+A1:A1000, 9)` draws a thousand numbers, not one.
+  const operands = args.filter(
+    (arg, i): arg is ArrayValue => lifted![i] && arg.kind === RVKind.Array
+  );
+  return combineCells(
+    height,
+    width,
+    operands,
+    (r, c) => {
       const callArgs = args.map((arg, i) =>
         lifted![i] && arg.kind === RVKind.Array ? elementAt(arg, r, c) : arg
       );
-      row.push(topLeft(desc.invoke(callArgs, ctx.functionContext)));
-    }
-    rows.push(row);
-  }
-  return rvArray(rows);
+      return topLeft(desc.invoke(callArgs, ctx.functionContext));
+    },
+    undefined,
+    undefined,
+    elementwiseClasses(name)?.volatile === true
+  );
 }
 
 function elementAt(arr: ArrayValue, r: number, c: number): ScalarValue {
   const row = arr.height === 1 ? 0 : r;
   const col = arr.width === 1 ? 0 : c;
-  return row < arr.height && col < arr.width ? arr.rows[row][col] : ERRORS.NA;
+  return row < arr.height && col < arr.width ? arrayCell(arr, row, col) : ERRORS.NA;
+}
+
+/** The most cells an operation computes one by one; more is `#CALC!`. */
+const MAX_COMPUTED_CELLS = 10_000_000;
+
+/**
+ * The `height` × `width` array whose cell (r, c) is `cellAt(r, c)`, which reads `operands` there.
+ * Only the cells where some operand holds a stored cell are computed one by one, the rest once:
+ * `A:A = ""` computes the rows that hold data, `A:A * B1:K1` ten cells per such row and one row
+ * for the million below. A shorter operand, read as `#N/A` past its end, and `everyCell` (a
+ * function that may answer differently for the same arguments) have every cell computed.
+ * `#CALC!` past `MAX_COMPUTED_CELLS` computed or `MAX_ARRAY_CELLS` in all.
+ */
+function combineCells(
+  height: number,
+  width: number,
+  operands: readonly ArrayValue[],
+  cellAt: (r: number, c: number) => ScalarValue,
+  originRow?: number,
+  originCol?: number,
+  everyCell = false
+): ArrayValue | ErrorValue {
+  if (height * width > MAX_ARRAY_CELLS) {
+    return ERRORS.CALC;
+  }
+  // The rows and columns over which some operand changes cell by cell: those of a stored cell
+  // of an operand as tall (wide) as the result. One repeated down (across) the result does not
+  // change from row to row (column to column).
+  let blockRows = everyCell ? height : 0;
+  let blockCols = everyCell ? width : 0;
+  let aligned = true;
+  for (const a of operands) {
+    const tall = a.height === height;
+    const wide = a.width === width;
+    if ((!tall && a.height !== 1) || (!wide && a.width !== 1)) {
+      // A shorter array, padded past its end: computed cell by cell.
+      blockRows = height;
+      blockCols = width;
+      continue;
+    }
+    aligned &&= (tall && wide) || (a.height === 1 && a.width === 1);
+    if (tall) {
+      blockRows = Math.max(blockRows, a.fill === undefined ? height : a.rows.length);
+    }
+    if (wide) {
+      blockCols = Math.max(blockCols, a.fill === undefined ? width : storedWidth(a));
+    }
+  }
+  const full = blockRows === height && blockCols === width;
+  // The block, then the corner past it (sparse) or each row's rest and the row below (dense).
+  const computed = full
+    ? height * width
+    : aligned
+      ? blockRows * blockCols + 1
+      : (blockRows + (blockRows < height ? 1 : 0)) * (blockCols + (blockCols < width ? 1 : 0));
+  if (computed > MAX_COMPUTED_CELLS) {
+    return ERRORS.CALC;
+  }
+  if (full) {
+    const rows = new Array<ScalarValue[]>(height);
+    for (let r = 0; r < height; r++) {
+      const row = new Array<ScalarValue>(width);
+      for (let c = 0; c < width; c++) {
+        row[c] = cellAt(r, c);
+      }
+      rows[r] = row;
+    }
+    return rvArrayRect(rows, height, width, originRow, originCol);
+  }
+  // A row of the result: its first `blockCols` cells one by one, the rest one value.
+  const rowAt = (r: number, cols: number): ScalarValue[] => {
+    const row = new Array<ScalarValue>(cols);
+    for (let c = 0; c < Math.min(cols, blockCols); c++) {
+      row[c] = cellAt(r, c);
+    }
+    if (blockCols < cols) {
+      row.fill(cellAt(r, width - 1), blockCols);
+    }
+    return row;
+  };
+  if (aligned) {
+    // Past the block every cell is one value, (height - 1, width - 1)'s: the array leaves it out.
+    const rows: ScalarValue[][] = [];
+    for (let r = 0; r < blockRows; r++) {
+      rows.push(rowAt(r, blockCols));
+    }
+    return rvSparseArray(rows, height, width, cellAt(height - 1, width - 1), originRow, originCol);
+  }
+  const rows = new Array<ScalarValue[]>(height);
+  for (let r = 0; r < blockRows; r++) {
+    rows[r] = rowAt(r, width);
+  }
+  if (blockRows < height) {
+    // Every row past the block is the same: one row, shared — an array's rows are read-only.
+    const below = rowAt(height - 1, width);
+    for (let r = blockRows; r < height; r++) {
+      rows[r] = below;
+    }
+  }
+  return rvArrayRect(rows, height, width, originRow, originCol);
 }
 
 function broadcastBinaryOp(op: string, left: RuntimeValue, right: RuntimeValue): RuntimeValue {
@@ -1386,60 +1655,36 @@ function broadcastBinaryOp(op: string, left: RuntimeValue, right: RuntimeValue):
   const outRows = Math.max(lRows, rRows);
   const outCols = Math.max(lCols, rCols);
 
-  if (
-    (lRows !== 1 && rRows !== 1 && lRows !== rRows) ||
-    (lCols !== 1 && rCols !== 1 && lCols !== rCols)
-  ) {
-    return ERRORS.VALUE;
+  // Arrays of different sizes are paired as Excel pairs them: a single row or column repeats along
+  // the other dimension, and past the end of a shorter one the element is `#N/A`
+  // (`{1,2,3}+{1,2}` is `{2,4,#N/A}`).
+  // A side that is not an array is the same value at every (r, c): worked out once.
+  const lScalar: ScalarValue | undefined = lArr ? undefined : topLeft(left);
+  const rScalar: ScalarValue | undefined = rArr ? undefined : topLeft(right);
+  const operands: ArrayValue[] = [];
+  if (lArr) {
+    operands.push(lArr);
   }
-
-  // Guard against pathological broadcasts (e.g. A:A * 1:1 = ~17B cells).
-  // 10M cells is well beyond any legitimate array use case.
-  if (outRows * outCols > 10_000_000) {
-    return ERRORS.CALC;
-  }
-
-  // Precompute scalar-broadcast values once outside the hot cell loop.
-  // When one side is a non-array `RuntimeValue`, it expands to the same
-  // `ScalarValue` for every (r, c); repeating `topLeft(left)` inside the
-  // inner loop (outRows × outCols calls) was pure overhead.
-  const lScalarFallback: ScalarValue | undefined = lArr ? undefined : topLeft(left);
-  const rScalarFallback: ScalarValue | undefined = rArr ? undefined : topLeft(right);
-
-  // Hoist broadcast-flag checks outside the hot loop. The four flags are
-  // constant for the entire operation; JS engines usually fold these, but
-  // turning them into `const` locals lets the inner loop read bools rather
-  // than recomputing `=== 1` each cell.
-  const lRowBroadcast = lRows === 1;
-  const lColBroadcast = lCols === 1;
-  const rRowBroadcast = rRows === 1;
-  const rColBroadcast = rCols === 1;
-
-  const rows: ScalarValue[][] = new Array<ScalarValue[]>(outRows);
-  for (let r = 0; r < outRows; r++) {
-    // Cache the row handle once per output row — avoids `arr.rows[lR]`
-    // double-indexing per cell. When the left operand broadcasts along
-    // rows (height 1) we read the same row handle every iteration.
-    const lRow = lArr ? lArr.rows[lRowBroadcast ? 0 : r] : undefined;
-    const rRow = rArr ? rArr.rows[rRowBroadcast ? 0 : r] : undefined;
-
-    const outRow = new Array<ScalarValue>(outCols);
-    for (let c = 0; c < outCols; c++) {
-      const lVal: ScalarValue = lRow
-        ? lRow[lColBroadcast ? 0 : c]
-        : (lScalarFallback as ScalarValue);
-      const rVal: ScalarValue = rRow
-        ? rRow[rColBroadcast ? 0 : c]
-        : (rScalarFallback as ScalarValue);
-      outRow[c] = applyScalarBinaryOp(op, lVal, rVal);
-    }
-    rows[r] = outRow;
+  if (rArr) {
+    operands.push(rArr);
   }
 
   // Propagate origin metadata
   const originRow = lArr?.originRow ?? rArr?.originRow;
   const originCol = lArr?.originCol ?? rArr?.originCol;
-  return rvArrayRect(rows, outRows, outCols, originRow, originCol);
+  return combineCells(
+    outRows,
+    outCols,
+    operands,
+    (r, c) =>
+      applyScalarBinaryOp(
+        op,
+        lArr ? elementAt(lArr, r, c) : (lScalar as ScalarValue),
+        rArr ? elementAt(rArr, r, c) : (rScalar as ScalarValue)
+      ),
+    originRow,
+    originCol
+  );
 }
 
 // ============================================================================
@@ -1467,11 +1712,9 @@ function evaluateUnaryOp(
   const val = dereferenceValue(rawVal, ctx, session);
 
   if (val.kind === RVKind.Array) {
-    const rows: ScalarValue[][] = [];
-    for (const row of val.rows) {
-      rows.push(row.map(cell => applyScalarUnary(op, cell)));
-    }
-    return rvArray(rows, val.originRow, val.originCol);
+    return val.height * val.width > MAX_ARRAY_CELLS
+      ? ERRORS.CALC
+      : mapArray(val, cell => applyScalarUnary(op, cell), val.originRow, val.originCol);
   }
 
   return applyScalarUnary(op, topLeft(val));
@@ -1541,23 +1784,20 @@ function evaluatePercent(
   session: EvalSession
 ): RuntimeValue {
   const val = dereferenceValue(evaluate(operandExpr, ctx, session), ctx, session);
+  if (val.kind === RVKind.Array && val.height * val.width > MAX_ARRAY_CELLS) {
+    return ERRORS.CALC;
+  }
   if (val.kind === RVKind.Array) {
-    const rows: ScalarValue[][] = [];
-    for (const row of val.rows) {
-      rows.push(
-        row.map(cell => {
-          if (isError(cell)) {
-            return cell;
-          }
-          const n = toNumberRV(cell);
-          if (isError(n)) {
-            return n;
-          }
-          return rvNumber(n.value / 100);
-        })
-      );
-    }
-    return rvArray(rows);
+    return mapArray(val, cell => {
+      if (isError(cell)) {
+        return cell;
+      }
+      const n = toNumberRV(cell);
+      if (isError(n)) {
+        return n;
+      }
+      return rvNumber(n.value / 100);
+    });
   }
   const scalar = topLeft(val);
   if (isError(scalar)) {
@@ -1574,10 +1814,78 @@ function evaluatePercent(
 // Function Call (Eager)
 // ============================================================================
 
+/**
+ * The built-ins that may answer differently each time they are called with the same arguments
+ * within one calculation: those that draw a random number or read the clock. `INDIRECT`, `OFFSET`,
+ * `CELL` and `INFO` are volatile — recalculated every time — yet answer the same for the same
+ * arguments while one calculation lasts.
+ */
+const UNREPEATABLE_FUNCTIONS: ReadonlySet<string> = new Set([
+  "RAND",
+  "RANDBETWEEN",
+  "RANDARRAY",
+  "NOW",
+  "TODAY"
+]);
+
+/**
+ * The functions that take a reference to more than one area — a 3-D reference (`SUM(Jan:Dec!B3)`)
+ * or a union (`SUM((A1:A3, C1:C3))`): those Excel lists for 3-D references, with the legacy names
+ * of its `STDEV.S` and `VAR.S` family. Each takes the cells, not their places. A host function
+ * takes one as well, as an Excel add-in function gets a multi-area range.
+ */
+const MULTI_AREA_FUNCTIONS: ReadonlySet<string> = new Set([
+  "AVERAGE",
+  "AVERAGEA",
+  "COUNT",
+  "COUNTA",
+  "HARMEAN",
+  "KURT",
+  "LARGE",
+  "MAX",
+  "MAXA",
+  "MEDIAN",
+  "MIN",
+  "MINA",
+  "PERCENTILE",
+  "PERCENTILE.EXC",
+  "PERCENTILE.INC",
+  "PERCENTRANK",
+  "PERCENTRANK.EXC",
+  "PERCENTRANK.INC",
+  "PRODUCT",
+  "QUARTILE",
+  "QUARTILE.EXC",
+  "QUARTILE.INC",
+  "RANK",
+  "RANK.AVG",
+  "RANK.EQ",
+  "SKEW",
+  "SMALL",
+  "STDEV",
+  "STDEV.P",
+  "STDEV.S",
+  "STDEVA",
+  "STDEVP",
+  "STDEVPA",
+  "SUM",
+  "TRIMMEAN",
+  "VAR",
+  "VAR.P",
+  "VAR.S",
+  "VARA",
+  "VARP",
+  "VARPA"
+]);
+
 function evaluateCall(expr: BoundCall, ctx: EvalContext, session: EvalSession): RuntimeValue {
   // Reference functions: ROW, COLUMN, ROWS, COLUMNS
   // (Accept _XLFN. prefixed names transparently.)
   const canonical = stripFunctionPrefix(expr.name);
+  const host = ctx.userFunctions?.get(canonical);
+  if (host ? !(host.repeatable ?? host.volatile !== true) : UNREPEATABLE_FUNCTIONS.has(canonical)) {
+    session.unrepeatableCalls++;
+  }
   const refResult = tryEvaluateRefFunction(canonical, expr.args, ctx);
   if (refResult !== undefined) {
     return refResult;
@@ -1646,7 +1954,7 @@ function evaluateCall(expr: BoundCall, ctx: EvalContext, session: EvalSession): 
   }
 
   // ── INDEX of a reference returns a reference ──
-  if (canonical === "INDEX" && !ctx.userFunctions?.has(canonical)) {
+  if (canonical === "INDEX" && host === undefined) {
     return evaluateINDEX(expr.args, ctx, session);
   }
 
@@ -1673,7 +1981,7 @@ function evaluateCall(expr: BoundCall, ctx: EvalContext, session: EvalSession): 
   // ── Criteria functions and LOOKUP read their ranges as references ──
   // To stretch an argument from its first cell, and to count the empty cells of a whole column
   // without reading them. A user function of the same name takes precedence, as for every call.
-  if (!ctx.userFunctions?.has(canonical)) {
+  if (host === undefined) {
     if (CRITERIA_RANGE_ARGUMENTS.has(canonical)) {
       return evaluateCriteriaCall(canonical, expr.args, ctx, session);
     }
@@ -1682,11 +1990,18 @@ function evaluateCall(expr: BoundCall, ctx: EvalContext, session: EvalSession): 
     }
   }
 
-  // Evaluate all arguments eagerly and dereference references. Whole columns (rows) among them
-  // are read to the same length, so that they still pair up cell by cell.
+  // Evaluate all arguments eagerly and dereference references — but an Analysis ToolPak
+  // function refuses a range where it takes one value (`toolPakValueParams`).
   const raw = expr.args.map(arg => evaluate(arg, ctx, session));
-  const extent = wholeReadExtent(raw, ctx);
-  const args: RuntimeValue[] = raw.map(v => dereferenceValue(v, ctx, session, extent));
+  const toolPak =
+    host !== undefined || TOOLPAK_RANGES_TAKEN.has(canonical)
+      ? undefined
+      : toolPakValueParams(canonical);
+  if (toolPak && raw.some((v, i) => toolPak(i) && isMultiCellReference(v))) {
+    return ERRORS.VALUE;
+  }
+  const multiArea = host !== undefined || MULTI_AREA_FUNCTIONS.has(canonical);
+  const args: RuntimeValue[] = raw.map(v => dereferenceValue(v, ctx, session, multiArea));
 
   // Look up function via the canonical (prefix-stripped) name computed
   // above. Previously we passed `expr.name`, forcing `lookupFunction`
@@ -1698,18 +2013,25 @@ function evaluateCall(expr: BoundCall, ctx: EvalContext, session: EvalSession): 
   // `IRR` with a domain-specific variant) or register entirely new
   // names (`MYFN`). The resulting descriptor still goes through the
   // same arity check.
-  const userDesc = ctx.userFunctions?.get(canonical);
-  if (userDesc) {
+  if (host) {
     // Validate arity first — same rule as built-ins.
-    if (args.length < userDesc.minArity || args.length > userDesc.maxArity) {
+    if (args.length < host.minArity || args.length > host.maxArity) {
       return ERRORS.VALUE;
     }
     // User-supplied code can throw; catch at the boundary so a buggy
     // custom function surfaces as `#VALUE!` rather than tearing down
     // the whole calculation pass. Any RuntimeValue return (including
     // error values the user constructed intentionally) passes through.
+    // A host function reads an array's `rows` as all of it, so it gets every cell stored — in
+    // rows of its own: the array may be one the session keeps for its next read of the range.
+    if (args.some(arg => arg.kind === RVKind.Array && tooLargeToExpand(arg))) {
+      return ERRORS.CALC;
+    }
     try {
-      return userDesc.invoke(args, ctx.functionContext);
+      return host.invoke(
+        args.map(arg => (arg.kind === RVKind.Array ? hostArray(arg) : arg)),
+        ctx.functionContext
+      );
     } catch {
       return ERRORS.VALUE;
     }
@@ -1755,6 +2077,17 @@ function evaluateCall(expr: BoundCall, ctx: EvalContext, session: EvalSession): 
   }
 
   return ERRORS.NAME;
+}
+
+/** `arr` as a host function receives it: every cell stored, in rows and masks of its own. */
+function hostArray(arr: ArrayValue): ArrayValue {
+  const dense = denseArray(arr);
+  return {
+    ...dense,
+    rows: dense.rows.map(row => row.slice()),
+    ...(dense.subtotalMask ? { subtotalMask: dense.subtotalMask.map(row => row.slice()) } : {}),
+    ...(dense.hiddenRowMask ? { hiddenRowMask: dense.hiddenRowMask.slice() } : {})
+  };
 }
 
 /** A built-in, called with values, after the arity check every call gets. */
@@ -1837,10 +2170,9 @@ function evaluateCriteriaCall(
   if (areas.length !== rangeIndexes.length) {
     // Not every range is a reference: read them all as values, stretching only a reference sum
     // range, to the criteria range's shape.
-    const extent = wholeReadExtent(raw, ctx);
     const args = raw.map((v, i) => {
       if (i === stretched && v.kind === RVKind.Reference) {
-        const range = asShape(dereferenceValue(raw[0], ctx, session, extent));
+        const range = asShape(dereferenceValue(raw[0], ctx, session));
         const start = v.areas[0];
         return readWindow(
           stretchArea(start.sheet, start.top, start.left, range.height, range.width),
@@ -1850,7 +2182,7 @@ function evaluateCriteriaCall(
           session
         );
       }
-      return dereferenceValue(v, ctx, session, extent);
+      return dereferenceValue(v, ctx, session);
     });
     return invokeBuiltin(name, args, ctx);
   }
@@ -1866,11 +2198,9 @@ function evaluateCriteriaCall(
   let rows = 0;
   let cols = 0;
   for (const a of areas) {
-    const dims = ctx.snapshot.worksheetsByName.get(sheetNameKey(a.sheet))?.dimensions;
-    if (dims) {
-      rows = Math.max(rows, Math.min(height, dims.bottom - a.top + 1));
-      cols = Math.max(cols, Math.min(width, dims.right - a.left + 1));
-    }
+    const used = usedExtent(a.sheet, ctx, session);
+    rows = Math.max(rows, Math.min(height, used.rows - a.top + 1));
+    cols = Math.max(cols, Math.min(width, used.cols - a.left + 1));
   }
   if (rows <= 0 || cols <= 0) {
     rows = 0;
@@ -1958,15 +2288,8 @@ function readWindow(
   if (read.height === rows && read.width === cols) {
     return read;
   }
-  const out: ScalarValue[][] = [];
-  for (let r = 0; r < rows; r++) {
-    const row: ScalarValue[] = [];
-    for (let c = 0; c < cols; c++) {
-      row.push(r < read.height && c < read.width ? read.rows[r][c] : BLANK);
-    }
-    out.push(row);
-  }
-  return rvArray(out);
+  // Past the sheet's edge, like past its data, every cell is blank.
+  return rvSparseArray(read.rows, rows, cols, BLANK);
 }
 
 // ============================================================================
@@ -2029,32 +2352,37 @@ function evaluateIF(
   // `IF({TRUE,FALSE,TRUE}, "Y", "N")` return `{"Y","N","Y"}`. The branches
   // are evaluated eagerly — Excel does this too because array broadcasting
   // requires both shapes to be known — and each cell in the output picks
-  // from the corresponding cell of the chosen branch (with scalar branches
-  // broadcasting to fill the condition array's shape).
+  // from the corresponding cell of the chosen branch. The result is as large
+  // as the largest of the three, as for any function applied element by
+  // element: a single row or column repeats along the other dimension
+  // (`IF(A1:A3>0, B1:C1, 0)` is three rows by two columns), and past the end
+  // of a shorter array the element is `#N/A`.
   if (condRaw.kind === RVKind.Array) {
     const trueVal = evalDeref(args[1], ctx, session);
     const falseVal =
       args.length > 2 ? evalDeref(args[2], ctx, session) : (rvBoolean(false) as RuntimeValue);
-    const rows: ScalarValue[][] = [];
-    for (let r = 0; r < condRaw.height; r++) {
-      const outRow: ScalarValue[] = [];
-      for (let c = 0; c < condRaw.width; c++) {
-        const cell = condRaw.rows[r][c];
-        if (cell.kind === RVKind.Error) {
-          outRow.push(cell);
-          continue;
-        }
-        const b = toBooleanRV(cell);
-        if (b.kind === RVKind.Error) {
-          outRow.push(b);
-          continue;
-        }
-        const branch = b.value ? trueVal : falseVal;
-        outRow.push(pickCellBroadcast(branch, r, c));
+    const operands = [condRaw];
+    let height = condRaw.height;
+    let width = condRaw.width;
+    for (const branch of [trueVal, falseVal]) {
+      if (branch.kind === RVKind.Array) {
+        operands.push(branch);
+        height = Math.max(height, branch.height);
+        width = Math.max(width, branch.width);
       }
-      rows.push(outRow);
     }
-    return rvArray(rows);
+    return combineCells(height, width, operands, (r, c) => {
+      const cell = elementAt(condRaw, r, c);
+      if (cell.kind === RVKind.Error) {
+        return cell;
+      }
+      const b = toBooleanRV(cell);
+      if (b.kind === RVKind.Error) {
+        return b;
+      }
+      const branch = b.value ? trueVal : falseVal;
+      return branch.kind === RVKind.Array ? elementAt(branch, r, c) : topLeft(branch);
+    });
   }
 
   const cond = topLeft(condRaw);
@@ -2072,29 +2400,6 @@ function evaluateIF(
 }
 
 /**
- * Pick a scalar from `branch` corresponding to grid position (r, c), with
- * broadcasting: scalar branches are repeated; smaller arrays are indexed
- * modulo their bounds (out-of-range → BLANK) matching Excel's array
- * alignment rules for IF/IFS/etc.
- */
-function pickCellBroadcast(branch: RuntimeValue, r: number, c: number): ScalarValue {
-  if (branch.kind !== RVKind.Array) {
-    return topLeft(branch);
-  }
-  const row = r < branch.height ? r : branch.height === 1 ? 0 : -1;
-  const col = c < branch.width ? c : branch.width === 1 ? 0 : -1;
-  if (row < 0 || col < 0) {
-    // Misaligned array branch (smaller than the condition, and not a
-    // broadcastable 1-row / 1-column shape). Excel fills the gaps with
-    // `#N/A` rather than BLANK, so downstream consumers can distinguish
-    // "branch didn't cover this cell" from "branch actually returned
-    // empty". (R6-P1-7)
-    return ERRORS.NA;
-  }
-  return branch.rows[row][col];
-}
-
-/**
  * Shared array-aware error replacement used by IFERROR and IFNA. Scans `val`
  * for cells matching `isMatch`; if any are found, replaces each with the
  * top-left scalar of `replacement` (lazily evaluated). Scalar inputs follow
@@ -2108,31 +2413,12 @@ function replaceErrorsIn(
   isMatch: (err: ErrorValue) => boolean
 ): RuntimeValue {
   if (val.kind === RVKind.Array) {
-    let anyMatch = false;
-    for (const row of val.rows) {
-      for (const cell of row) {
-        if (cell.kind === RVKind.Error && isMatch(cell)) {
-          anyMatch = true;
-          break;
-        }
-      }
-      if (anyMatch) {
-        break;
-      }
-    }
-    if (!anyMatch) {
+    const matches = (cell: ScalarValue) => cell.kind === RVKind.Error && isMatch(cell);
+    if (!(val.fill && matches(val.fill)) && !val.rows.some(row => row.some(matches))) {
       return val;
     }
     const replaceScalar = topLeft(evalDeref(args[1], ctx, session));
-    const rows: ScalarValue[][] = [];
-    for (const row of val.rows) {
-      const newRow: ScalarValue[] = [];
-      for (const cell of row) {
-        newRow.push(cell.kind === RVKind.Error && isMatch(cell) ? replaceScalar : cell);
-      }
-      rows.push(newRow);
-    }
-    return rvArray(rows);
+    return mapArray(val, cell => (matches(cell) ? replaceScalar : cell));
   }
   return isError(val) && isMatch(val) ? evalDeref(args[1], ctx, session) : val;
 }
@@ -2496,9 +2782,9 @@ function evaluateHigherOrder(
     case "MAKEARRAY":
       return evaluateMAKEARRAY(args, ctx, session);
     case "BYROW":
-      return evaluateBYROW(args, ctx, session);
+      return evaluateByLine(args, true, ctx, session);
     case "BYCOL":
-      return evaluateBYCOL(args, ctx, session);
+      return evaluateByLine(args, false, ctx, session);
     default:
       return ERRORS.VALUE;
   }
@@ -2555,6 +2841,136 @@ function invokeLambda(
   }
 }
 
+/**
+ * `invokeLambda`, and whether the call answers the same when made again with the same arguments:
+ * whether it reached no function that may answer differently (`EvalSession.unrepeatableCalls`).
+ * Which functions a lambda reaches can depend on its arguments, so the answer is for these.
+ */
+function invokeLambdaRepeatably(
+  lambda: LambdaValue,
+  lambdaArgs: RuntimeValue[],
+  ctx: EvalContext,
+  session: EvalSession
+): { readonly value: RuntimeValue; readonly repeatable: boolean } {
+  const before = session.unrepeatableCalls;
+  const value = invokeLambda(lambda, lambdaArgs, ctx, session);
+  return { value, repeatable: session.unrepeatableCalls === before };
+}
+
+/**
+ * The element a LAMBDA helper makes of what its lambda returned: that value, or `undefined` for
+ * an array of more than one — Excel has no arrays of arrays, so the helper's whole result is then
+ * `#CALC!` ("Nested arrays aren't supported").
+ */
+function lambdaElement(value: RuntimeValue): ScalarValue | undefined {
+  if (value.kind === RVKind.Array) {
+    return value.height * value.width === 1 ? arrayCell(value, 0, 0) : undefined;
+  }
+  return topLeft(value);
+}
+
+/** `lambda` called with `lambdaArgs`, as an element of a LAMBDA helper's result (`lambdaElement`). */
+function callForElement(
+  lambda: LambdaValue,
+  lambdaArgs: RuntimeValue[],
+  ctx: EvalContext,
+  session: EvalSession
+): ScalarValue | undefined {
+  return lambdaElement(invokeLambda(lambda, lambdaArgs, ctx, session));
+}
+
+/**
+ * What a BYROW / BYCOL lambda answers for each of `count` rows (columns), in Excel's order: the
+ * first `stored` are `itemAt(i)`, the rest all `fillItem()`. If the first call over the fill
+ * answers the same when made again, that answer is the rest's (`rest`, and `values` stops before
+ * them); otherwise each is called. `undefined` when an answer is more than one value.
+ */
+function callPerItem(
+  lambda: LambdaValue,
+  count: number,
+  stored: number,
+  itemAt: (i: number) => RuntimeValue,
+  fillItem: () => RuntimeValue,
+  ctx: EvalContext,
+  session: EvalSession
+): { readonly values: ScalarValue[]; readonly rest?: ScalarValue } | undefined {
+  const values: ScalarValue[] = [];
+  for (let i = 0; i < stored; i++) {
+    const value = callForElement(lambda, [itemAt(i)], ctx, session);
+    if (value === undefined) {
+      return undefined;
+    }
+    values.push(value);
+  }
+  if (stored < count) {
+    const item = fillItem();
+    const first = invokeLambdaRepeatably(lambda, [item], ctx, session);
+    const value = lambdaElement(first.value);
+    if (value === undefined) {
+      return undefined;
+    }
+    if (first.repeatable) {
+      return { values, rest: value };
+    }
+    values.push(value);
+    for (let i = stored + 1; i < count; i++) {
+      const next = callForElement(lambda, [item], ctx, session);
+      if (next === undefined) {
+        return undefined;
+      }
+      values.push(next);
+    }
+  }
+  return { values };
+}
+
+/**
+ * REDUCE's and SCAN's steps: `acc` folded with each cell of `arr` in reading order, `onStep`
+ * given each accumulator and how many steps it stands for. In a run of one value, a step that
+ * leaves a single value as it was, without calling anything that may answer differently, would
+ * do so again: it stands for the rest of the run (`REDUCE(0, A:A, LAMBDA(a, v, a + v))` stops at
+ * the first empty row past the data). `undefined` when `onStep` returns `false`, or past
+ * `MAX_COMPUTED_CELLS` calls.
+ */
+function foldCells(
+  lambda: LambdaValue,
+  acc: RuntimeValue,
+  arr: ArrayValue,
+  ctx: EvalContext,
+  session: EvalSession,
+  onStep: (acc: RuntimeValue, steps: number) => boolean
+): RuntimeValue | undefined {
+  let calls = 0;
+  let failed = false;
+  forEachCellRun([arr], (cells, count) => {
+    const cell = cells[0];
+    for (let i = 0; i < count; i++) {
+      if (++calls > MAX_COMPUTED_CELLS) {
+        failed = true;
+        return false;
+      }
+      const before = session.unrepeatableCalls;
+      const next = invokeLambda(lambda, [acc, cell], ctx, session);
+      const settled =
+        i < count - 1 &&
+        session.unrepeatableCalls === before &&
+        isScalar(acc) &&
+        isScalar(next) &&
+        sameScalar(acc, next);
+      acc = next;
+      if (!onStep(acc, settled ? count - i : 1)) {
+        failed = true;
+        return false;
+      }
+      if (settled) {
+        break;
+      }
+    }
+    return true;
+  });
+  return failed ? undefined : acc;
+}
+
 function evaluateMAP(
   args: readonly BoundExpr[],
   ctx: EvalContext,
@@ -2591,7 +3007,8 @@ function evaluateMAP(
   }
   const allScalar = arrayArgs.every(a => a.kind !== RVKind.Array);
   if (allScalar) {
-    return invokeLambda(lambdaVal, arrayArgs, ctx, session);
+    // A single value is a one-by-one array, as `A1` is `A1:A1`: its element is one value too.
+    return callForElement(lambdaVal, arrayArgs, ctx, session) ?? ERRORS.CALC;
   }
   // Shape-mismatch rejection for arrays that neither broadcast nor
   // agree: each non-scalar array must match the target shape exactly
@@ -2601,18 +3018,66 @@ function evaluateMAP(
       return ERRORS.VALUE;
     }
   }
-  const rows: ScalarValue[][] = [];
-  for (let r = 0; r < height; r++) {
-    const outRow: ScalarValue[] = [];
-    for (let c = 0; c < width; c++) {
-      const callArgs: RuntimeValue[] = arrayArgs.map(a =>
-        a.kind === RVKind.Array ? a.rows[r][c] : a
-      );
-      outRow.push(topLeft(invokeLambda(lambdaVal, callArgs, ctx, session)));
-    }
-    rows.push(outRow);
+  if (height * width > MAX_ARRAY_CELLS) {
+    return ERRORS.CALC;
   }
-  return rvArray(rows);
+  const argsAt = (r: number, c: number): RuntimeValue[] =>
+    arrayArgs.map(a => (a.kind === RVKind.Array ? arrayCell(a, r, c) : a));
+  const arrays = arrayArgs.filter((a): a is ArrayValue => a.kind === RVKind.Array);
+  // Past the arrays' stored blocks every position reads each array's fill. The first call with
+  // those arguments, made where Excel's order reaches one, tells whether they answer the same when
+  // called again: if so, that answer is every such position's, and the result leaves the rows past
+  // the blocks out — `MAP(A:A, f)` calls `f` once for the rows past the data. If not
+  // (`LAMBDA(x, x + RAND())`), every position is called, as Excel calls it.
+  const sparse = arrays.every(a => a.fill !== undefined);
+  if (!sparse && height * width > MAX_COMPUTED_CELLS) {
+    return ERRORS.CALC;
+  }
+  const blockRows = sparse ? Math.max(...arrays.map(a => a.rows.length)) : height;
+  const blockCols = sparse ? Math.max(...arrays.map(storedWidth)) : width;
+  const fillArgs = sparse ? arrayArgs.map(a => (a.kind === RVKind.Array ? a.fill! : a)) : [];
+  // The first fill call's answer, and whether it stands for the others.
+  let fill: ScalarValue | undefined;
+  let reuse = false;
+  const rows: ScalarValue[][] = [];
+  for (let r = 0; r < height && !(r >= blockRows && reuse); r++) {
+    const row: ScalarValue[] = [];
+    for (let c = 0; c < width; c++) {
+      if (c >= blockCols && reuse) {
+        // The rest of the row is the fill's answer, which the result leaves out.
+        row.length = blockCols;
+        break;
+      }
+      const callArgs = argsAt(r, c);
+      const fillCall = sparse && callArgs.every((a, i) => a === fillArgs[i]);
+      let value: ScalarValue | undefined;
+      if (fillCall && reuse) {
+        value = fill;
+      } else if (fillCall && fill === undefined) {
+        const first = invokeLambdaRepeatably(lambdaVal, callArgs, ctx, session);
+        value = fill = lambdaElement(first.value);
+        reuse = first.repeatable;
+        if (!reuse && height * width > MAX_COMPUTED_CELLS) {
+          return ERRORS.CALC;
+        }
+      } else {
+        value = callForElement(lambdaVal, callArgs, ctx, session);
+      }
+      if (value === undefined) {
+        return ERRORS.CALC;
+      }
+      row.push(value);
+    }
+    rows.push(row);
+  }
+  if (!reuse) {
+    return rvArray(rows);
+  }
+  // Rows written before the fill's answer was known to stand for others run to the full width.
+  for (const row of rows) {
+    row.length = Math.min(row.length, blockCols);
+  }
+  return rvSparseArray(rows, height, width, fill!);
 }
 
 function evaluateREDUCE(
@@ -2623,7 +3088,7 @@ function evaluateREDUCE(
   if (args.length < 3) {
     return ERRORS.VALUE;
   }
-  let acc = evalDeref(args[0], ctx, session);
+  const acc = evalDeref(args[0], ctx, session);
   const arrVal = evalDeref(args[1], ctx, session);
   const lambdaVal = evalDeref(args[2], ctx, session);
   if (!isLambda(lambdaVal)) {
@@ -2636,22 +3101,11 @@ function evaluateREDUCE(
     return ERRORS.VALUE;
   }
   if (arrVal.kind === RVKind.Array) {
-    for (const row of arrVal.rows) {
-      for (const cell of row) {
-        // `acc` may legitimately be an array (the lambda returning one
-        // is allowed — VSTACK inside the reducer, etc.). Only flatten
-        // scalars when passing to the lambda; keeping the array shape
-        // means subsequent iterations see the lambda's full output.
-        acc = invokeLambda(lambdaVal, [acc, cell], ctx, session);
-      }
-    }
-  } else {
-    // Scalar input: Excel treats the scalar as a 1×1 array and invokes the
-    // reducer exactly once. Previously we returned `init` unchanged, which
-    // silently broke `REDUCE(0, some_scalar, lambda)` callers.
-    acc = invokeLambda(lambdaVal, [acc, topLeft(arrVal)], ctx, session);
+    // `acc` may be an array (VSTACK inside the reducer): each step sees the previous one whole.
+    return foldCells(lambdaVal, acc, arrVal, ctx, session, () => true) ?? ERRORS.CALC;
   }
-  return acc;
+  // A single value is a one-by-one array: the reducer is called once.
+  return invokeLambda(lambdaVal, [acc, topLeft(arrVal)], ctx, session);
 }
 
 function evaluateSCAN(
@@ -2662,7 +3116,7 @@ function evaluateSCAN(
   if (args.length < 3) {
     return ERRORS.VALUE;
   }
-  let acc = evalDeref(args[0], ctx, session);
+  const acc = evalDeref(args[0], ctx, session);
   const arrVal = evalDeref(args[1], ctx, session);
   const lambdaVal = evalDeref(args[2], ctx, session);
   if (!isLambda(lambdaVal)) {
@@ -2672,27 +3126,52 @@ function evaluateSCAN(
   if (lambdaVal.params.length !== 2) {
     return ERRORS.VALUE;
   }
-  const rows: ScalarValue[][] = [];
   if (arrVal.kind === RVKind.Array) {
-    for (const row of arrVal.rows) {
-      const outRow: ScalarValue[] = [];
-      for (const cell of row) {
-        // Pass `acc` through without topLeft so the lambda sees the full
-        // previous result (matches the REDUCE fix). Each output cell
-        // still captures the scalar top-left of `acc` so the result
-        // grid stays rectangular.
-        acc = invokeLambda(lambdaVal, [acc, cell], ctx, session);
-        outRow.push(topLeft(acc));
-      }
-      rows.push(outRow);
+    const { height, width } = arrVal;
+    if (height === 0 || width === 0) {
+      return ERRORS.CALC;
     }
-    return rows.length > 0 ? rvArray(rows) : ERRORS.CALC;
+    if (height * width > MAX_ARRAY_CELLS) {
+      return ERRORS.CALC;
+    }
+    // Each output cell is `acc`, which the lambda sees whole (as in REDUCE), and must be one value.
+    const rows: ScalarValue[][] = [];
+    let row: ScalarValue[] = [];
+    let written = 0;
+    let last: ScalarValue = BLANK;
+    const write = (value: ScalarValue) => {
+      row.push(value);
+      if (row.length === width) {
+        rows.push(row);
+        row = [];
+      }
+    };
+    const folded = foldCells(lambdaVal, acc, arrVal, ctx, session, (next, steps) => {
+      const value = lambdaElement(next);
+      if (value === undefined) {
+        return false;
+      }
+      last = value;
+      // The steps a settled one stands for are written out — unless they end the array: the
+      // result then leaves out the rows they fill, writing only the rest of the row under way.
+      const ends = written + steps === height * width;
+      const count = ends ? (width - row.length) % width : steps;
+      for (let i = 0; i < count; i++) {
+        write(value);
+      }
+      written += steps;
+      return true;
+    });
+    if (folded === undefined) {
+      return ERRORS.CALC;
+    }
+    return rvSparseArray(rows, height, width, last);
   }
   // Scalar input: emit a single-cell array containing the one accumulated
   // value. Previously we returned #CALC! here, which was an artefact of the
   // array-only implementation path.
-  const result = invokeLambda(lambdaVal, [acc, topLeft(arrVal)], ctx, session);
-  return rvArray([[topLeft(result)]]);
+  const result = callForElement(lambdaVal, [acc, topLeft(arrVal)], ctx, session);
+  return result === undefined ? ERRORS.CALC : rvArray([[result]]);
 }
 
 function evaluateMAKEARRAY(
@@ -2739,15 +3218,21 @@ function evaluateMAKEARRAY(
   for (let r = 1; r <= rCount; r++) {
     const outRow: ScalarValue[] = [];
     for (let c = 1; c <= cCount; c++) {
-      outRow.push(topLeft(invokeLambda(lambdaVal, [rvNumber(r), rvNumber(c)], ctx, session)));
+      const value = callForElement(lambdaVal, [rvNumber(r), rvNumber(c)], ctx, session);
+      if (value === undefined) {
+        return ERRORS.CALC;
+      }
+      outRow.push(value);
     }
     rows.push(outRow);
   }
   return rvArray(rows);
 }
 
-function evaluateBYROW(
+/** BYROW (`byRow`) or BYCOL: the lambda applied to each row (column) of the array. */
+function evaluateByLine(
   args: readonly BoundExpr[],
+  byRow: boolean,
   ctx: EvalContext,
   session: EvalSession
 ): RuntimeValue {
@@ -2756,63 +3241,48 @@ function evaluateBYROW(
   }
   const arrVal = evalDeref(args[0], ctx, session);
   const lambdaVal = evalDeref(args[1], ctx, session);
-  if (!isLambda(lambdaVal)) {
-    return ERRORS.VALUE;
-  }
-  // BYROW requires a single-parameter lambda (the row). Mismatched arity
-  // is rejected by Excel at call time — our previous impl silently left
-  // extra params undefined.
-  if (lambdaVal.params.length !== 1) {
+  // The lambda takes one parameter, the row (column).
+  if (!isLambda(lambdaVal) || lambdaVal.params.length !== 1) {
     return ERRORS.VALUE;
   }
   if (arrVal.kind !== RVKind.Array) {
-    return invokeLambda(lambdaVal, [rvArray([[topLeft(arrVal)]])], ctx, session);
+    return callForElement(lambdaVal, [rvArray([[topLeft(arrVal)]])], ctx, session) ?? ERRORS.CALC;
   }
-  // Empty array (height 0) → Excel's BYROW reports `#CALC!` because
-  // there is nothing to iterate over. Previously we returned an empty
-  // array value which downstream arithmetic could not use.
+  // Nothing to apply it to.
   if (arrVal.height === 0 || arrVal.width === 0) {
     return ERRORS.CALC;
   }
-  const rows: ScalarValue[][] = [];
-  for (const row of arrVal.rows) {
-    const rowArr = rvArray([row.map(c => c)]);
-    rows.push([topLeft(invokeLambda(lambdaVal, [rowArr], ctx, session))]);
-  }
-  return rvArray(rows);
-}
-
-function evaluateBYCOL(
-  args: readonly BoundExpr[],
-  ctx: EvalContext,
-  session: EvalSession
-): RuntimeValue {
-  if (args.length < 2) {
-    return ERRORS.VALUE;
-  }
-  const arrVal = evalDeref(args[0], ctx, session);
-  const lambdaVal = evalDeref(args[1], ctx, session);
-  if (!isLambda(lambdaVal)) {
-    return ERRORS.VALUE;
-  }
-  // BYCOL requires a single-parameter lambda (the column). See BYROW.
-  if (lambdaVal.params.length !== 1) {
-    return ERRORS.VALUE;
-  }
-  if (arrVal.kind !== RVKind.Array) {
-    return invokeLambda(lambdaVal, [rvArray([[topLeft(arrVal)]])], ctx, session);
-  }
-  // Empty array → `#CALC!` (see BYROW).
-  if (arrVal.height === 0 || arrVal.width === 0) {
+  const { height, width } = arrVal;
+  // A row (column) keeps the cells left out of the array's stored block left out.
+  const result = byRow
+    ? callPerItem(
+        lambdaVal,
+        height,
+        arrVal.rows.length,
+        r => subArray(arrVal, r, r + 1, 0, width),
+        () => rvSparseArray([], 1, width, arrVal.fill!),
+        ctx,
+        session
+      )
+    : callPerItem(
+        lambdaVal,
+        width,
+        storedWidth(arrVal),
+        c => subArray(arrVal, 0, height, c, c + 1),
+        () => rvSparseArray([], height, 1, arrVal.fill!),
+        ctx,
+        session
+      );
+  if (result === undefined) {
     return ERRORS.CALC;
   }
-  const numCols = arrVal.width;
-  const outRow: ScalarValue[] = [];
-  for (let c = 0; c < numCols; c++) {
-    const colArr = rvArray(arrVal.rows.map(row => [row[c]]));
-    outRow.push(topLeft(invokeLambda(lambdaVal, [colArr], ctx, session)));
+  if (byRow) {
+    const rows = result.values.map(value => [value]);
+    return result.rest === undefined ? rvArray(rows) : rvSparseArray(rows, height, 1, result.rest);
   }
-  return rvArray([outRow]);
+  return result.rest === undefined
+    ? rvArray([result.values])
+    : rvSparseArray([result.values], 1, width, result.rest);
 }
 
 // ============================================================================
@@ -3596,12 +4066,12 @@ export function implicitIntersect(val: RuntimeValue, ctx: EvalContext): RuntimeV
     return BLANK;
   }
   if (arr.height === 1 && arr.width === 1) {
-    return arr.rows[0][0];
+    return arrayCell(arr, 0, 0);
   }
 
   const addr = ctx.currentAddress;
   if (!addr) {
-    return arr.rows[0][0];
+    return arrayCell(arr, 0, 0);
   }
 
   // An array with an origin was read from a range, element for element, and is intersected as that range would be —
@@ -3610,18 +4080,18 @@ export function implicitIntersect(val: RuntimeValue, ctx: EvalContext): RuntimeV
   if (arr.height === 1) {
     if (arr.originCol !== undefined) {
       const colIdx = addr.col - arr.originCol;
-      return colIdx >= 0 && colIdx < arr.width ? arr.rows[0][colIdx] : ERRORS.VALUE;
+      return colIdx >= 0 && colIdx < arr.width ? arrayCell(arr, 0, colIdx) : ERRORS.VALUE;
     }
-    return arr.rows[0][0];
+    return arrayCell(arr, 0, 0);
   }
 
   // Single column — pick row by offset
   if (arr.width === 1) {
     if (arr.originRow !== undefined) {
       const rowIdx = addr.row - arr.originRow;
-      return rowIdx >= 0 && rowIdx < arr.height ? arr.rows[rowIdx][0] : ERRORS.VALUE;
+      return rowIdx >= 0 && rowIdx < arr.height ? arrayCell(arr, rowIdx, 0) : ERRORS.VALUE;
     }
-    return arr.rows[0][0];
+    return arrayCell(arr, 0, 0);
   }
 
   // Multi-row, multi-column
@@ -3629,11 +4099,11 @@ export function implicitIntersect(val: RuntimeValue, ctx: EvalContext): RuntimeV
     const rowIdx = addr.row - arr.originRow;
     const colIdx = addr.col - arr.originCol;
     return rowIdx >= 0 && rowIdx < arr.height && colIdx >= 0 && colIdx < arr.width
-      ? arr.rows[rowIdx][colIdx]
+      ? arrayCell(arr, rowIdx, colIdx)
       : ERRORS.VALUE;
   }
 
-  return arr.rows[0][0];
+  return arrayCell(arr, 0, 0);
 }
 
 // ============================================================================

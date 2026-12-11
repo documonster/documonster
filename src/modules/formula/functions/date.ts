@@ -14,7 +14,7 @@ import { argToNumber, checkError } from "@formula/functions/_shared";
 import { calendarParts, yearFraction } from "@formula/functions/year-fraction";
 import type { FunctionRuntimeContext } from "@formula/runtime/function-context";
 import { DEFAULT_FUNCTION_CONTEXT } from "@formula/runtime/function-context";
-import type { RuntimeValue, ErrorValue, NumberValue } from "@formula/runtime/values";
+import type { RuntimeValue, ErrorValue, NumberValue, ScalarValue } from "@formula/runtime/values";
 import {
   RVKind,
   ERRORS,
@@ -25,7 +25,8 @@ import {
   toBooleanRV,
   topLeft,
   rvNumber,
-  rvBoolean
+  rvBoolean,
+  rowsToVisit
 } from "@formula/runtime/values";
 import type { ExcelDateTimeParts } from "@utils/excel-serial";
 import {
@@ -101,7 +102,13 @@ function collectHolidays(
 ): Set<number> | ErrorValue {
   const set = new Set<number>();
   if (isArray(arg)) {
-    for (const row of arg.rows) {
+    const ignored = (cell: ScalarValue) =>
+      cell.kind !== RVKind.Error && cell.kind !== RVKind.Number;
+    const rows = rowsToVisit(arg, ignored);
+    if (!rows) {
+      return ERRORS.CALC;
+    }
+    for (const row of rows) {
       for (const cell of row) {
         // Propagate errors from the holidays list rather than silently
         // skipping them — Excel surfaces `#N/A` from a holiday cell.

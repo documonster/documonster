@@ -31,7 +31,8 @@ import {
   spillCellKeyFromId,
   formulaCellKey
 } from "@formula/integration/workbook-snapshot";
-import { isSpillAvailable } from "@formula/materialize/spill-availability";
+import type { SpillClaim } from "@formula/materialize/spill-availability";
+import { forEachSnapshotCellIn, isSpillAvailable } from "@formula/materialize/spill-availability";
 import type {
   SpillRegion,
   WritebackPlan,
@@ -42,19 +43,10 @@ import type {
   CSEWrite,
   ScalarWrite
 } from "@formula/materialize/writeback-plan";
+import { LiveSpills } from "@formula/runtime/live-spills";
 import type { RuntimeValue, ScalarValue, ArrayValue } from "@formula/runtime/values";
-import { RVKind } from "@formula/runtime/values";
+import { RVKind, arrayCell } from "@formula/runtime/values";
 import { sheetNameKey } from "@utils/name-key";
-
-// ============================================================================
-// Spill Tracking State
-// ============================================================================
-
-/**
- * Tracks which cells are ghost cells (spill targets).
- * Key: ghost cell key → source cell key.
- */
-type GhostMap = Map<string, string>;
 
 // ============================================================================
 // Build Writeback Plan
@@ -78,12 +70,9 @@ export function buildWritebackPlan(
   const cleanupOperations: WriteOperation[] = [];
   const writeOperations: WriteOperation[] = [];
   const spillRegions = new Map<string, SpillRegion>();
-  // Target cells already claimed by a spill produced EARLIER in this
-  // calc pass. Without this set, two dynamic-array formulas whose spill
-  // regions overlap would each pass the availability check against the
-  // immutable snapshot and then silently clobber each other during
-  // apply. See R5-P0-6.
-  const activeSpillTargets = new Set<string>();
+  // The spills placed so far in this pass: two that overlap would each pass the availability check
+  // against the snapshot and clobber each other on apply.
+  const placedSpills = new LiveSpills();
 
   // Build a set of current formula cell keys (using worksheet-id-based keys)
   const formulaKeys = new Set<string>();
@@ -122,33 +111,6 @@ export function buildWritebackPlan(
         col: inst.col,
         value: runtimeToSnapshotValue(scalar)
       });
-    }
-  }
-
-  // Build ghost map from previous spills (validated against snapshot)
-  const ghostMap: GhostMap = new Map();
-  for (const [srcKey, region] of previousSpills) {
-    // Hoist the worksheet lookup once per region — the previous code did
-    // `snapshot.worksheetsById.get(…)` inside the inner cell loop,
-    // paying the Map lookup cost `region.rows × region.cols` times.
-    const ws = snapshot.worksheetsById.get(region.worksheetId);
-    if (!ws) {
-      continue;
-    }
-    for (let r = 0; r < region.rows; r++) {
-      for (let c = 0; c < region.cols; c++) {
-        if (r === 0 && c === 0) {
-          continue;
-        }
-        const targetRow = region.sourceRow + r;
-        const targetCol = region.sourceCol + c;
-        const targetKey = spillCellKeyFromId(region.worksheetId, targetRow, targetCol);
-        // Validate ghost cell is still unmodified
-        const cell = ws.cells.get(snapshotCellKey(targetRow, targetCol));
-        if (isGhostUnmodified(cell, srcKey)) {
-          ghostMap.set(targetKey, srcKey);
-        }
-      }
     }
   }
 
@@ -204,13 +166,13 @@ export function buildWritebackPlan(
         inst,
         result,
         srcKey,
-        ghostMap,
+        previousSpills,
         previousSpills.get(srcKey),
         snapshot,
         spillRegions,
         cleanupOperations,
         writeOperations,
-        activeSpillTargets
+        placedSpills
       );
 
       if (spillResult === "error") {
@@ -295,7 +257,7 @@ function buildCSEWrite(inst: FormulaInstance, result: RuntimeValue): CSEWrite | 
         // us. R6-P1-3.
         const inBounds = r < result.height && c < result.width;
         const val = inBounds
-          ? result.rows[r][c]
+          ? arrayCell(result, r, c)
           : { kind: RVKind.Error as const, code: "#N/A" as const };
         row.push(runtimeToSnapshotValue(val));
       }
@@ -372,20 +334,17 @@ function buildSpillWrite(
   inst: FormulaInstance,
   arr: ArrayValue,
   srcKey: string,
-  ghostMap: GhostMap,
+  previousSpills: ReadonlyMap<string, SpillRegion>,
   previousRegion: SpillRegion | undefined,
   snapshot: WorkbookSnapshot,
   spillRegions: Map<string, SpillRegion>,
   cleanupOperations: WriteOperation[],
   writeOperations: WriteOperation[],
   /**
-   * Target cell keys claimed by spill regions produced EARLIER in this
-   * same calc pass. The snapshot is immutable during a pass, so without
-   * an explicit set the availability check wouldn't see the A1→A1:A5
-   * spill that the previous iteration just committed, and a subsequent
-   * formula spilling over A3:A7 would silently overwrite half of it.
+   * The spills placed earlier in this pass, keyed by worksheet id. The snapshot does not change
+   * during a pass, so without them a spill over A3:A7 would not see the A1:A5 one just placed.
    */
-  activeSpillTargets: Set<string>
+  placedSpills: LiveSpills
 ): "ok" | "error" {
   const ws = snapshot.worksheetsByName.get(sheetNameKey(inst.sheetName));
   if (!ws) {
@@ -395,7 +354,9 @@ function buildSpillWrite(
   // 1x1 result: just write scalar, no spilling
   if (arr.height <= 1 && arr.width <= 1) {
     const val =
-      arr.height > 0 && arr.width > 0 ? arr.rows[0][0] : ({ kind: RVKind.Blank } as ScalarValue);
+      arr.height > 0 && arr.width > 0
+        ? arrayCell(arr, 0, 0)
+        : ({ kind: RVKind.Blank } as ScalarValue);
     writeOperations.push({
       type: "scalar",
       sheetName: inst.sheetName,
@@ -416,6 +377,12 @@ function buildSpillWrite(
     return "ok";
   }
 
+  const claim: SpillClaim = {
+    top: inst.row,
+    left: inst.col,
+    bottom: inst.row + arr.height - 1,
+    right: inst.col + arr.width - 1
+  };
   if (
     !isSpillAvailable({
       snapshot,
@@ -424,14 +391,15 @@ function buildSpillWrite(
       sourceCol: inst.col,
       rows: arr.height,
       cols: arr.width,
-      isReusableGhost: (row, col) => {
-        const key = spillCellKeyFromId(inst.sheetId, row, col);
-        const owner = ghostMap.get(key);
-        return (
-          owner !== undefined && isGhostUnmodified(ws.cells.get(snapshotCellKey(row, col)), owner)
-        );
-      },
-      isClaimed: (row, col) => activeSpillTargets.has(spillCellKeyFromId(inst.sheetId, row, col))
+      sheetId: inst.sheetId,
+      previousSpills,
+      claims: placedSpills.overlapping(
+        String(inst.sheetId),
+        inst.row,
+        inst.col,
+        claim.bottom,
+        claim.right
+      )
     })
   ) {
     return "error";
@@ -439,25 +407,18 @@ function buildSpillWrite(
 
   // Now that availability is confirmed, claim the target cells so the
   // next spill in this pass sees them as occupied.
-  for (let r = 0; r < arr.height; r++) {
-    for (let c = 0; c < arr.width; c++) {
-      if (r === 0 && c === 0) {
-        continue;
-      }
-      const targetRow = inst.row + r;
-      const targetCol = inst.col + c;
-      activeSpillTargets.add(spillCellKeyFromId(inst.sheetId, targetRow, targetCol));
-    }
-  }
+  placedSpills.add(srcKey, String(inst.sheetId), inst.row, inst.col, arr.height, arr.width);
 
-  // Clean up previous spill region if size changed
+  // Clean up what the previous spill reached and this one does not: the cells both reach are
+  // written over by this one.
   if (previousRegion) {
     emitPreviousSpillCleanup(
       previousRegion,
       snapshot,
       cleanupOperations,
       inst.sheetName,
-      inst.sheetId
+      inst.sheetId,
+      claim
     );
   }
 
@@ -466,7 +427,7 @@ function buildSpillWrite(
   for (let r = 0; r < arr.height; r++) {
     const row: SnapshotCellValue[] = [];
     for (let c = 0; c < arr.width; c++) {
-      const val = arr.rows[r]?.[c] ?? ({ kind: RVKind.Blank } as ScalarValue);
+      const val = arrayCell(arr, r, c);
       const sv = runtimeToSnapshotValue(val);
       row.push(sv);
     }
@@ -500,40 +461,50 @@ function buildSpillWrite(
 
 function collectStaleGhosts(
   region: SpillRegion,
-  snapshot: WorkbookSnapshot
+  snapshot: WorkbookSnapshot,
+  except: SpillClaim | undefined
 ): { row: number; col: number }[] {
   const cells: { row: number; col: number }[] = [];
   const ws = snapshot.worksheetsById.get(region.worksheetId);
   if (!ws) {
     return cells;
   }
-  for (let r = 0; r < region.rows; r++) {
-    for (let c = 0; c < region.cols; c++) {
-      if (r === 0 && c === 0) {
-        continue;
+  const sourceKey = spillCellKeyFromId(region.worksheetId, region.sourceRow, region.sourceCol);
+  // Only a cell that exists can be a ghost: an absent one has nothing to clear.
+  forEachSnapshotCellIn(
+    ws,
+    region.sourceRow,
+    region.sourceCol,
+    region.sourceRow + region.rows - 1,
+    region.sourceCol + region.cols - 1,
+    cell => {
+      const { row, col } = cell;
+      if (row === region.sourceRow && col === region.sourceCol) {
+        return;
       }
-      const targetRow = region.sourceRow + r;
-      const targetCol = region.sourceCol + c;
+      if (
+        except &&
+        row >= except.top &&
+        row <= except.bottom &&
+        col >= except.left &&
+        col <= except.right
+      ) {
+        return;
+      }
       // If the user (or a previous edit) has placed this former ghost
       // inside a merged region, skip it. The cell is now either a merge
       // master (carrying the user's intentional value) or a merge slave
       // (whose `cell.value = null` writeback would forward through
       // `MergeValue`'s setter and clobber the master). Either way,
-      // cleanup must not touch it. The snapshot builder filters merge
-      // slaves out of `ws.cells`, so the
-      // `isGhostUnmodified` check below would otherwise miss this case
-      // — `cell` would be `undefined`, which currently means
-      // "unmodified, safe to wipe".
-      if (isInMergedRegion(ws, targetRow, targetCol)) {
-        continue;
+      // cleanup must not touch it.
+      if (isInMergedRegion(ws, row, col)) {
+        return;
       }
-      const cell = ws.cells.get(snapshotCellKey(targetRow, targetCol));
-      const sourceKey = spillCellKeyFromId(region.worksheetId, region.sourceRow, region.sourceCol);
       if (isGhostUnmodified(cell, sourceKey)) {
-        cells.push({ row: targetRow, col: targetCol });
+        cells.push({ row, col });
       }
     }
-  }
+  );
   return cells;
 }
 
@@ -551,9 +522,10 @@ function emitPreviousSpillCleanup(
   snapshot: WorkbookSnapshot,
   operations: WriteOperation[],
   sheetName: string,
-  sheetId: number
+  sheetId: number,
+  except?: SpillClaim
 ): void {
-  const cleanupCells = collectStaleGhosts(previousRegion, snapshot);
+  const cleanupCells = collectStaleGhosts(previousRegion, snapshot, except);
   if (cleanupCells.length === 0) {
     return;
   }
@@ -582,7 +554,7 @@ function isInMergedRegion(ws: WorksheetSnapshot, row: number, col: number): bool
   return false;
 }
 
-export function isGhostUnmodified(
+function isGhostUnmodified(
   cell: { formulaKind: string; ghostOwner?: string } | undefined,
   sourceKey: string
 ): boolean {
@@ -592,7 +564,7 @@ export function isGhostUnmodified(
 function scalarFromResult(v: RuntimeValue): ScalarValue {
   if (v.kind === RVKind.Array) {
     if (v.height > 0 && v.width > 0) {
-      return v.rows[0][0];
+      return arrayCell(v, 0, 0);
     }
     return { kind: RVKind.Blank };
   }
@@ -632,7 +604,7 @@ function runtimeToSnapshotValue(v: ScalarValue | RuntimeValue): SnapshotCellValu
     case RVKind.Array:
       // Take top-left
       if (v.height > 0 && v.width > 0) {
-        return runtimeToSnapshotValue(v.rows[0][0]);
+        return runtimeToSnapshotValue(arrayCell(v, 0, 0));
       }
       return null;
     default:

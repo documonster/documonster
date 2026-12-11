@@ -4,7 +4,10 @@
 
 import {
   asArrayArg,
+  columnVector,
+  forEachRun,
   getCell,
+  rowVector,
   stripErrorCells,
   stripHiddenRowCells,
   stripSubtotalMaskedCells
@@ -43,7 +46,13 @@ import {
   toBooleanRV,
   topLeft,
   isError,
-  isArray
+  isArray,
+  arrayCell,
+  BLANK,
+  rvSparseArray,
+  sameScalar,
+  storedWidth,
+  subArray
 } from "@formula/runtime/values";
 
 function isScalarError(v: ScalarValue): boolean {
@@ -134,18 +143,26 @@ export function fnFILTER(args: RuntimeValue[]): RuntimeValue {
 
   if (isRowFilter) {
     const resultRows: ScalarValue[][] = [];
-    for (let r = 0; r < dataArr.height; r++) {
-      const truthy = cellIsTruthy(getCell(includeArr, r, 0));
+    // The rows past the include vector's stored cells share one include value, so they are
+    // kept or dropped together.
+    let failure: RuntimeValue | undefined;
+    forEachRun(columnVector(includeArr, 0), (cell, first, count) => {
+      const truthy = cellIsTruthy(cell);
       if (typeof truthy !== "boolean") {
-        return truthy;
+        failure = truthy;
+        return false;
       }
-      if (truthy) {
+      for (let r = first; truthy && r < first + count; r++) {
         const row: ScalarValue[] = [];
         for (let c = 0; c < dataArr.width; c++) {
           row.push(getCell(dataArr, r, c));
         }
         resultRows.push(row);
       }
+      return true;
+    });
+    if (failure) {
+      return failure;
     }
     if (resultRows.length === 0) {
       return ifEmpty !== null ? rvArray([[ifEmpty]]) : ERRORS.CALC;
@@ -155,41 +172,43 @@ export function fnFILTER(args: RuntimeValue[]): RuntimeValue {
 
   // Column filter — pick a subset of columns across every row.
   const keepCols: number[] = [];
-  for (let c = 0; c < dataArr.width; c++) {
-    const truthy = cellIsTruthy(getCell(includeArr, 0, c));
+  let failure: RuntimeValue | undefined;
+  forEachRun(rowVector(includeArr, 0), (cell, first, count) => {
+    const truthy = cellIsTruthy(cell);
     if (typeof truthy !== "boolean") {
-      return truthy;
+      failure = truthy;
+      return false;
     }
-    if (truthy) {
+    for (let c = first; truthy && c < first + count; c++) {
       keepCols.push(c);
     }
+    return true;
+  });
+  if (failure) {
+    return failure;
   }
   if (keepCols.length === 0) {
     return ifEmpty !== null ? rvArray([[ifEmpty]]) : ERRORS.CALC;
   }
+  // Every row of the data past its stored rows is its fill, and so is every row of the result.
   const resultRows: ScalarValue[][] = [];
-  for (let r = 0; r < dataArr.height; r++) {
+  const rowsToRead = dataArr.rows.length;
+  for (let r = 0; r < rowsToRead; r++) {
     const row: ScalarValue[] = new Array<ScalarValue>(keepCols.length);
     for (let i = 0; i < keepCols.length; i++) {
       row[i] = getCell(dataArr, r, keepCols[i]);
     }
     resultRows.push(row);
   }
-  return rvArray(resultRows);
+  return dataArr.fill === undefined
+    ? rvArray(resultRows)
+    : rvSparseArray(resultRows, dataArr.height, keepCols.length, dataArr.fill);
 }
 
 export function fnSORT(args: RuntimeValue[]): RuntimeValue {
   const dataArr = asArrayArg(args[0]);
   if (isError(dataArr)) {
     return dataArr;
-  }
-  const rows: ScalarValue[][] = [];
-  for (let r = 0; r < dataArr.height; r++) {
-    const row: ScalarValue[] = [];
-    for (let c = 0; c < dataArr.width; c++) {
-      row.push(getCell(dataArr, r, c));
-    }
-    rows.push(row);
   }
   const sortIndexV =
     args.length > 1 && args[1].kind !== RVKind.Blank ? toNumberRV(topLeft(args[1])) : rvNumber(1);
@@ -233,13 +252,54 @@ export function fnSORT(args: RuntimeValue[]): RuntimeValue {
       const vb = getCell(dataArr, rowIdx, b);
       return compareForSort(va, vb) * sortOrderV.value;
     });
-    return rvArray(rows.map(row => colIndices.map(c => row[c])));
+    // The rows past the stored ones are the fill, in any order of columns.
+    const rows: ScalarValue[][] = [];
+    for (let r = 0; r < dataArr.rows.length; r++) {
+      rows.push(colIndices.map(c => getCell(dataArr, r, c)));
+    }
+    return rvSparseArray(rows, dataArr.height, dataArr.width, dataArr.fill ?? BLANK);
   }
   if (sortIndex < 1 || sortIndex > dataArr.width) {
     return ERRORS.VALUE;
   }
   const col = sortIndex - 1;
-  rows.sort((a, b) => compareForSort(a[col], b[col]) * sortOrderV.value);
+  const stored = dataArr.rows.length;
+  const order = rowOrder(dataArr.height, stored);
+  order.sort(
+    (a, b) => compareForSort(getCell(dataArr, a, col), getCell(dataArr, b, col)) * sortOrderV.value
+  );
+  return rowsInOrder(dataArr, order, stored);
+}
+
+/**
+ * The row indices to sort: those of the first `stored` rows, and — when there are more rows —
+ * `stored` once, for all of them: they are alike, so they sort as one. `Array.prototype.sort` is
+ * stable, and their index is after every stored row's, so they keep their place among rows that
+ * sort equal to them, as each of them would.
+ */
+function rowOrder(height: number, stored: number): number[] {
+  return Array.from({ length: Math.min(height, stored + 1) }, (_, i) => i);
+}
+
+/**
+ * The rows of `arr` in `order` (from `rowOrder`): index `stored`, if present, is every row from
+ * `stored` on. Coming last, they stay out of the result's stored rows.
+ */
+function rowsInOrder(arr: ArrayValue, order: readonly number[], stored: number): ArrayValue {
+  const rows: ScalarValue[][] = [];
+  const readRow = (r: number) => Array.from({ length: arr.width }, (_, c) => getCell(arr, r, c));
+  for (let i = 0; i < order.length; i++) {
+    if (order[i] < stored) {
+      rows.push(readRow(order[i]));
+    } else if (i === order.length - 1) {
+      return rvSparseArray(rows, arr.height, arr.width, arr.fill ?? BLANK);
+    } else {
+      const fillRow = readRow(order[i]);
+      for (let r = stored; r < arr.height; r++) {
+        rows.push(fillRow);
+      }
+    }
+  }
   return rvArray(rows);
 }
 
@@ -282,23 +342,36 @@ export function fnUNIQUE(args: RuntimeValue[]): RuntimeValue {
     }
     return rvArray(result);
   }
+  // The rows past the stored ones are all the fill row: one entry, counted as often as it occurs.
   const dataRows: ScalarValue[][] = [];
-  for (let r = 0; r < dataArr.height; r++) {
+  const stored = dataArr.rows.length;
+  for (let r = 0; r < stored; r++) {
     const row: ScalarValue[] = [];
     for (let c = 0; c < dataArr.width; c++) {
       row.push(getCell(dataArr, r, c));
     }
     dataRows.push(row);
   }
-  const result = applyUnique(dataRows, exactlyOnceV.value);
+  const repeats = new Array<number>(dataRows.length).fill(1);
+  if (stored < dataArr.height) {
+    dataRows.push(new Array<ScalarValue>(dataArr.width).fill(dataArr.fill ?? BLANK));
+    repeats.push(dataArr.height - stored);
+  }
+  const result = applyUnique(dataRows, exactlyOnceV.value, repeats);
   return result.length > 0 ? rvArray(result) : ERRORS.VALUE;
 }
 
-function applyUnique(rows: ScalarValue[][], exactlyOnce: boolean): ScalarValue[][] {
+/** The distinct rows of `rows`, in order; `repeats[i]` is how many times row `i` occurs (1). */
+function applyUnique(
+  rows: ScalarValue[][],
+  exactlyOnce: boolean,
+  repeats?: readonly number[]
+): ScalarValue[][] {
   const keyCount = new Map<string, number>();
   const keyToRows = new Map<string, ScalarValue[]>();
   const order: string[] = [];
-  for (const row of rows) {
+  for (let i = 0; i < rows.length; i++) {
+    const row = rows[i];
     // Key the row by (kind, textual form) per cell so that UNIQUE preserves
     // Excel's type-aware equality: the number `1` and the string `"1"` are
     // distinct entries. Without the kind prefix they would collide because
@@ -308,7 +381,7 @@ function applyUnique(rows: ScalarValue[][], exactlyOnce: boolean): ScalarValue[]
       order.push(key);
       keyToRows.set(key, row);
     }
-    keyCount.set(key, (keyCount.get(key) ?? 0) + 1);
+    keyCount.set(key, (keyCount.get(key) ?? 0) + (repeats?.[i] ?? 1));
   }
   const result: ScalarValue[][] = [];
   for (const key of order) {
@@ -386,8 +459,13 @@ export function fnSORTBY(args: RuntimeValue[]): RuntimeValue {
     sortKeys.push({ arr: keyArr, order: orderV.value });
   }
   const columns = byColumns === true;
-  const count = columns ? dataArr.width : dataArr.height;
-  const order = Array.from({ length: count }, (_, i) => i);
+  // Sorting rows, the rows past every array's stored ones are alike and sort as one (`rowOrder`).
+  const stored = columns
+    ? dataArr.width
+    : Math.max(dataArr.rows.length, ...sortKeys.map(sk => sk.arr.rows.length));
+  const order = columns
+    ? Array.from({ length: dataArr.width }, (_, i) => i)
+    : rowOrder(dataArr.height, stored);
   // `Array.prototype.sort` is stable, so equal keys keep their order, as in Excel.
   order.sort((a, b) => {
     for (const sk of sortKeys) {
@@ -400,13 +478,12 @@ export function fnSORTBY(args: RuntimeValue[]): RuntimeValue {
     }
     return 0;
   });
+  if (!columns) {
+    return rowsInOrder(dataArr, order, stored);
+  }
   const rows: ScalarValue[][] = [];
   for (let r = 0; r < dataArr.height; r++) {
-    const row: ScalarValue[] = [];
-    for (let c = 0; c < dataArr.width; c++) {
-      row.push(columns ? getCell(dataArr, r, order[c]) : getCell(dataArr, order[r], c));
-    }
-    rows.push(row);
+    rows.push(order.map(c => getCell(dataArr, r, c)));
   }
   return rvArray(rows);
 }
@@ -667,6 +744,26 @@ export function fnRANDARRAY(args: RuntimeValue[]): RuntimeValue {
   return rvArray(result);
 }
 
+/** The cells TOCOL / TOROW leave out for `ignore`: 1 blanks, 2 errors, 3 both. */
+function ignoredCells(ignore: number): (v: ScalarValue) => boolean {
+  return v =>
+    ((ignore === 1 || ignore === 3) && isScalarBlankOrEmpty(v)) ||
+    ((ignore === 2 || ignore === 3) && isScalarError(v));
+}
+
+/**
+ * How much of `arr` a reader that passes over the cells `ignored` accepts must visit: the stored
+ * block when every cell outside it is such a cell, the whole array otherwise.
+ */
+function readBlock(
+  arr: ArrayValue,
+  ignored: (v: ScalarValue) => boolean
+): { height: number; width: number } {
+  return arr.fill !== undefined && ignored(arr.fill)
+    ? { height: arr.rows.length, width: storedWidth(arr) }
+    : arr;
+}
+
 export function fnTOCOL(args: RuntimeValue[]): RuntimeValue {
   if (!isArray(args[0])) {
     return rvArray([[topLeft(args[0])]]);
@@ -684,27 +781,23 @@ export function fnTOCOL(args: RuntimeValue[]): RuntimeValue {
     return scanV;
   }
   const result: ScalarValue[][] = [];
+  const ignored = ignoredCells(ignoreV.value);
   const addCell = (v: ScalarValue) => {
-    if (ignoreV.value === 1 && isScalarBlankOrEmpty(v)) {
-      return;
+    if (!ignored(v)) {
+      result.push([v]);
     }
-    if (ignoreV.value === 2 && isScalarError(v)) {
-      return;
-    }
-    if (ignoreV.value === 3 && (isScalarBlankOrEmpty(v) || isScalarError(v))) {
-      return;
-    }
-    result.push([v]);
   };
+  // When the cells outside the stored block are ignored, only the stored block is read.
+  const { height, width } = readBlock(arr, ignored);
   if (scanV.value) {
-    for (let c = 0; c < arr.width; c++) {
-      for (let r = 0; r < arr.height; r++) {
+    for (let c = 0; c < width; c++) {
+      for (let r = 0; r < height; r++) {
         addCell(getCell(arr, r, c));
       }
     }
   } else {
-    for (let r = 0; r < arr.height; r++) {
-      for (let c = 0; c < arr.width; c++) {
+    for (let r = 0; r < height; r++) {
+      for (let c = 0; c < width; c++) {
         addCell(getCell(arr, r, c));
       }
     }
@@ -729,27 +822,23 @@ export function fnTOROW(args: RuntimeValue[]): RuntimeValue {
     return scanV;
   }
   const result: ScalarValue[] = [];
+  const ignored = ignoredCells(ignoreV.value);
   const addCell = (v: ScalarValue) => {
-    if (ignoreV.value === 1 && isScalarBlankOrEmpty(v)) {
-      return;
+    if (!ignored(v)) {
+      result.push(v);
     }
-    if (ignoreV.value === 2 && isScalarError(v)) {
-      return;
-    }
-    if (ignoreV.value === 3 && (isScalarBlankOrEmpty(v) || isScalarError(v))) {
-      return;
-    }
-    result.push(v);
   };
+  // When the cells outside the stored block are ignored, only the stored block is read.
+  const { height, width } = readBlock(arr, ignored);
   if (scanV.value) {
-    for (let c = 0; c < arr.width; c++) {
-      for (let r = 0; r < arr.height; r++) {
+    for (let c = 0; c < width; c++) {
+      for (let r = 0; r < height; r++) {
         addCell(getCell(arr, r, c));
       }
     }
   } else {
-    for (let r = 0; r < arr.height; r++) {
-      for (let c = 0; c < arr.width; c++) {
+    for (let r = 0; r < height; r++) {
+      for (let c = 0; c < width; c++) {
         addCell(getCell(arr, r, c));
       }
     }
@@ -811,37 +900,48 @@ export function fnCHOOSECOLS(args: RuntimeValue[]): RuntimeValue {
     }
     ci.push(idx);
   }
+  // The rows past the stored ones are the fill, in any columns.
   const result: ScalarValue[][] = [];
-  for (let r = 0; r < d.height; r++) {
+  for (let r = 0; r < d.rows.length; r++) {
     result.push(ci.map(c => getCell(d, r, c)));
   }
-  return rvArray(result);
+  return rvSparseArray(result, d.height, ci.length, d.fill ?? BLANK);
 }
 
 export function fnVSTACK(args: RuntimeValue[]): RuntimeValue {
   const rows: ScalarValue[][] = [];
   let maxWidth = 0;
+  let height = 0;
   for (const a of args) {
+    const h = a.kind === RVKind.Array ? a.height : 1;
+    height += h;
+    if (h > 0) {
+      maxWidth = Math.max(maxWidth, a.kind === RVKind.Array ? a.width : 1);
+    }
+  }
+  if (height === 0) {
+    return ERRORS.VALUE;
+  }
+  // The last array's rows past its stored ones end the result and stay its fill — when it is as
+  // wide as the result, so that those rows need no padding. Every other array is read whole, as
+  // its rows come before others: `VSTACK(A:A, B1)` is a million rows stored.
+  const last = args[args.length - 1];
+  const tailFill = last.kind === RVKind.Array && last.width === maxWidth ? last.fill : undefined;
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
     if (a.kind === RVKind.Array) {
-      for (let r = 0; r < a.height; r++) {
+      // By position: the same array can be passed more than once (`VSTACK(x, x)`).
+      const readTo = tailFill !== undefined && i === args.length - 1 ? a.rows.length : a.height;
+      for (let r = 0; r < readTo; r++) {
         const row: ScalarValue[] = [];
         for (let c = 0; c < a.width; c++) {
-          row.push(a.rows[r][c]);
+          row.push(arrayCell(a, r, c));
         }
         rows.push(row);
-        if (a.width > maxWidth) {
-          maxWidth = a.width;
-        }
       }
     } else {
       rows.push([topLeft(a)]);
-      if (maxWidth < 1) {
-        maxWidth = 1;
-      }
     }
-  }
-  if (rows.length === 0) {
-    return ERRORS.VALUE;
   }
   // Pad with #N/A (not BLANK) to match Excel, and to stay symmetric with
   // HSTACK's existing behaviour. The previous code left short rows to be
@@ -852,7 +952,7 @@ export function fnVSTACK(args: RuntimeValue[]): RuntimeValue {
       row.push(ERRORS.NA);
     }
   }
-  return rvArray(rows);
+  return tailFill !== undefined ? rvSparseArray(rows, height, maxWidth, tailFill) : rvArray(rows);
 }
 
 export function fnHSTACK(args: RuntimeValue[]): RuntimeValue {
@@ -871,13 +971,27 @@ export function fnHSTACK(args: RuntimeValue[]): RuntimeValue {
       }
     }
   }
+  // When every array is as tall as the result and those that leave rows out fill them with the
+  // same value, the rows past all of their stored ones are that value throughout. Otherwise every
+  // row is read: `HSTACK(A:A, 1)` is a million rows stored.
+  const fill = arrays.find(arr => arr.fill !== undefined)?.fill;
+  const uniform =
+    fill !== undefined &&
+    arrays.every(
+      arr => arr.height === maxRows && (arr.fill === undefined || sameScalar(arr.fill, fill))
+    );
+  const readTo = uniform ? Math.max(...arrays.map(arr => arr.rows.length)) : maxRows;
   const result: ScalarValue[][] = [];
-  for (let r = 0; r < maxRows; r++) {
+  let width = 0;
+  for (const arr of arrays) {
+    width += arr.width;
+  }
+  for (let r = 0; r < readTo; r++) {
     const row: ScalarValue[] = [];
     for (const arr of arrays) {
       if (r < arr.height) {
         for (let c = 0; c < arr.width; c++) {
-          row.push(arr.rows[r][c]);
+          row.push(arrayCell(arr, r, c));
         }
       } else {
         for (let c = 0; c < arr.width; c++) {
@@ -887,7 +1001,7 @@ export function fnHSTACK(args: RuntimeValue[]): RuntimeValue {
     }
     result.push(row);
   }
-  return rvArray(result);
+  return uniform ? rvSparseArray(result, maxRows, width, fill) : rvArray(result);
 }
 
 export function fnTAKE(args: RuntimeValue[]): RuntimeValue {
@@ -921,15 +1035,7 @@ export function fnTAKE(args: RuntimeValue[]): RuntimeValue {
   const rE = rows >= 0 ? Math.min(rows, d.height) : d.height;
   const cS = cols >= 0 ? 0 : Math.max(0, d.width + cols);
   const cE = cols >= 0 ? Math.min(cols, d.width) : d.width;
-  const result: ScalarValue[][] = [];
-  for (let r = rS; r < rE; r++) {
-    const row: ScalarValue[] = [];
-    for (let c = cS; c < cE; c++) {
-      row.push(getCell(d, r, c));
-    }
-    result.push(row);
-  }
-  return result.length > 0 ? rvArray(result) : ERRORS.CALC;
+  return rE > rS && cE > cS ? subArray(d, rS, rE, cS, cE) : ERRORS.CALC;
 }
 
 export function fnDROP(args: RuntimeValue[]): RuntimeValue {
@@ -952,17 +1058,7 @@ export function fnDROP(args: RuntimeValue[]): RuntimeValue {
   const rE = rows >= 0 ? d.height : d.height + rows;
   const cS = cols >= 0 ? cols : 0;
   const cE = cols >= 0 ? d.width : d.width + cols;
-  const result: ScalarValue[][] = [];
-  for (let r = rS; r < rE; r++) {
-    const row: ScalarValue[] = [];
-    for (let c = cS; c < cE; c++) {
-      row.push(getCell(d, r, c));
-    }
-    if (row.length > 0) {
-      result.push(row);
-    }
-  }
-  return result.length > 0 ? rvArray(result) : ERRORS.CALC;
+  return rE > rS && cE > cS ? subArray(d, rS, rE, cS, cE) : ERRORS.CALC;
 }
 
 export function fnWRAPROWS(args: RuntimeValue[]): RuntimeValue {

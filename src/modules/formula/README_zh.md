@@ -196,6 +196,8 @@ Workbook.registerFunction(
 
 函数内抛出的异常会转成 `#VALUE!`。`Workbook.unregisterFunction(wb, name)` 可移除覆盖并恢复被遮蔽的内建函数。
 
+宿主函数收到的数组参数是完整的——`A:A` 的每一格，包括数据以下的行。引擎假定它在一次计算内对同样的参数给出同样的结果：LAMBDA 辅助函数对数组数据以下的所有位置只调用它一次（`MAP(A:A, LAMBDA(x, TAX(x, 0.2)))`），`REDUCE` / `SCAN` 在某一步不再改变累加值后就不再对那些位置调用它。`volatile: true` 让它每次计算都重算，并像 `RAND()` 一样对每个元素都调用；若 volatile 函数在一次计算内结果不变（例如读取外部表），再加 `repeatable: true`。
+
 ### 定义名称的语法分类
 
 excel 模块加载 XLSX 时,会用一个内置 syntax probe 对定义名称分类,该 probe 复用本引擎的 `tokenize` + `parse`。这是自动的 — 无需任何设置,而且从不加载 XLSX 的 `Workbook` 永远不会把 tokenizer/parser 拉进来。要按实例覆盖分类行为(例如自定义宿主),把你自己的 probe —— 一个 `(text: string) => boolean` —— 传给 `Workbook.create({ formulaSyntaxProbe })`。你可以用本模块的原语构造一个:

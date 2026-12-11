@@ -80,11 +80,26 @@ export interface ErrorValue {
  *
  * `rows[r][c]` is a `ScalarValue`. Arrays are always rectangular.
  * Origin metadata (for implicit intersection) is carried inline.
+ *
+ * An array read from a range that runs past the sheet's data — `A:A`, `$B$1:$C$1000000` — keeps
+ * the range's size, which is part of its value (`ROWS(A:A+0)` is 1048576, `A:A=""` is TRUE a
+ * million times), but stores only the block that holds data: `rows` is then a top-left block
+ * smaller than `height` × `width`, and every cell outside it is `fill`. Such an array never
+ * reaches a host function (`denseArray` expands it first), so the public shape is unchanged.
  */
 export interface ArrayValue {
   readonly kind: RVKind.Array;
-  /** Rows of scalar values. rows[0] is the first row. */
+  /**
+   * Rows of scalar values. rows[0] is the first row. With `fill`, only the stored top-left
+   * block: `rows.length` rows (at most `height`) of one length (at most `width`).
+   */
   readonly rows: readonly (readonly ScalarValue[])[];
+  /**
+   * The value of every cell outside `rows`, present only when `rows` is smaller than the array.
+   * Read a cell with `arrayCell`, count these cells with `fillCount`.
+   * @internal
+   */
+  readonly fill?: ScalarValue;
   /** Number of rows. */
   readonly height: number;
   /** Number of columns. */
@@ -102,6 +117,7 @@ export interface ArrayValue {
    * Same shape as `rows`: `subtotalMask[r][c]` is true when the cell
    * should be excluded from outer SUBTOTAL/AGGREGATE aggregation.
    * Omitted when no cell in the array is a SUBTOTAL/AGGREGATE output.
+   * A cell outside `rows` (see `fill`) is never one.
    */
   readonly subtotalMask?: readonly (readonly boolean[])[];
   /**
@@ -109,7 +125,8 @@ export interface ArrayValue {
    * Used by SUBTOTAL's 1xx-variant codes (101-111) and by AGGREGATE
    * options 5/7 to skip hidden rows. `hiddenRowMask[r]` is true when
    * row `r` of the array should be excluded under those semantics.
-   * Omitted when no row in the array is hidden.
+   * Omitted when no row in the array is hidden. It covers the rows of `rows`: the cells below
+   * them are `fill`, the same whether their row is hidden or not.
    */
   readonly hiddenRowMask?: readonly boolean[];
 }
@@ -307,7 +324,7 @@ export function rvArrayRect(
 }
 
 function buildArrayValue(
-  rows: ScalarValue[][],
+  rows: readonly (readonly ScalarValue[])[],
   height: number,
   width: number,
   originRow: number | undefined,
@@ -334,6 +351,231 @@ function buildArrayValue(
         ...(subtotalMask ? { subtotalMask } : {}),
         ...(hiddenRowMask ? { hiddenRowMask } : {})
       };
+}
+
+/**
+ * The most cells an array computed from others may have, or one may be expanded to — counting the
+ * cells its fill stands for: past it the operation is `#CALC!`. A reference is read at any size, as
+ * `A:XFD`; it is `A:XFD + 1`, or a reader holding every cell of `A:XFD`, that is refused.
+ */
+export const MAX_ARRAY_CELLS = 100_000_000;
+
+/** Whether expanding `arr` — every cell its fill stands for held one by one — passes `MAX_ARRAY_CELLS`. */
+export function tooLargeToExpand(arr: ArrayValue): boolean {
+  return arr.fill !== undefined && arr.height * arr.width > MAX_ARRAY_CELLS;
+}
+
+/**
+ * A `height` × `width` array that stores only its top-left block `rows` — every other cell is
+ * `fill` (see `ArrayValue.fill`). `rows` must be rectangular and no larger than the array; a
+ * block that covers the whole array makes an ordinary one.
+ */
+export function rvSparseArray(
+  rows: readonly (readonly ScalarValue[])[],
+  height: number,
+  width: number,
+  fill: ScalarValue,
+  originRow?: number,
+  originCol?: number,
+  subtotalMask?: readonly (readonly boolean[])[],
+  hiddenRowMask?: readonly boolean[]
+): ArrayValue {
+  if (height === 0 || width === 0) {
+    // No cell at all, so none is left out: an ordinary empty array.
+    const empty = Array.from({ length: height }, () => []);
+    return buildArrayValue(empty, height, width, originRow, originCol, undefined, undefined);
+  }
+  const stored = rows.length === 0 || rows[0].length === 0 ? [] : rows;
+  if (stored.length === height && stored[0].length === width) {
+    return buildArrayValue(
+      stored,
+      height,
+      width,
+      originRow,
+      originCol,
+      subtotalMask,
+      hiddenRowMask
+    );
+  }
+  const array = buildArrayValue(
+    stored,
+    height,
+    width,
+    originRow,
+    originCol,
+    stored.length > 0 ? subtotalMask : undefined,
+    stored.length > 0 ? hiddenRowMask : undefined
+  );
+  return { ...array, fill };
+}
+
+/** The cell at row `r`, column `c` (0-based, inside the array) of `arr`, stored or not. */
+export function arrayCell(arr: ArrayValue, r: number, c: number): ScalarValue {
+  const row = arr.rows[r];
+  return row !== undefined && c < row.length ? row[c] : (arr.fill ?? BLANK);
+}
+
+/** The width of the block `arr` stores — its `width`, unless it has a `fill`. */
+export function storedWidth(arr: ArrayValue): number {
+  return arr.rows.length === 0 ? 0 : arr.rows[0].length;
+}
+
+/** How many cells of `arr` lie outside its stored block and are `fill`. */
+export function fillCount(arr: ArrayValue): number {
+  return arr.fill === undefined ? 0 : arr.height * arr.width - arr.rows.length * storedWidth(arr);
+}
+
+/**
+ * `arr` with every cell in `rows`, for a reader that indexes them directly — a host function, or
+ * an operation whose cells do not keep their places. The rows below the stored block share one
+ * row, as their masks do: an array's rows are read-only.
+ */
+export function denseArray(arr: ArrayValue): ArrayValue {
+  const fill = arr.fill;
+  if (fill === undefined) {
+    return arr;
+  }
+  const { height, width } = arr;
+  const stored = arr.rows.length;
+  const rows = new Array<ScalarValue[]>(height);
+  for (let r = 0; r < stored; r++) {
+    const row = arr.rows[r].slice();
+    row.length = width;
+    rows[r] = row.fill(fill, arr.rows[r].length);
+  }
+  if (stored < height) {
+    const fillRow = new Array<ScalarValue>(width).fill(fill);
+    for (let r = stored; r < height; r++) {
+      rows[r] = fillRow;
+    }
+  }
+  let subtotalMask: boolean[][] | undefined;
+  if (arr.subtotalMask) {
+    const unmasked = new Array<boolean>(width).fill(false);
+    subtotalMask = new Array<boolean[]>(height);
+    for (let r = 0; r < height; r++) {
+      const row = arr.subtotalMask[r];
+      subtotalMask[r] =
+        row === undefined ? unmasked : [...row, ...unmasked.slice(row.length, width)];
+    }
+  }
+  let hiddenRowMask: boolean[] | undefined;
+  if (arr.hiddenRowMask) {
+    hiddenRowMask = new Array<boolean>(height).fill(false);
+    arr.hiddenRowMask.forEach((hidden, r) => (hiddenRowMask![r] = hidden));
+  }
+  return buildArrayValue(
+    rows,
+    height,
+    width,
+    arr.originRow,
+    arr.originCol,
+    subtotalMask,
+    hiddenRowMask
+  );
+}
+
+/**
+ * The rows to visit for a reader that goes through every cell of `arr` in reading order and does
+ * nothing with a cell `ignores` accepts: the stored rows alone when every cell outside them is
+ * such a cell, every row otherwise — `undefined` when that is too many (`tooLargeToExpand`).
+ */
+export function rowsToVisit(
+  arr: ArrayValue,
+  ignores: (cell: ScalarValue) => boolean
+): readonly (readonly ScalarValue[])[] | undefined {
+  if (arr.fill === undefined || ignores(arr.fill)) {
+    return arr.rows;
+  }
+  return tooLargeToExpand(arr) ? undefined : denseArray(arr).rows;
+}
+
+/**
+ * Visit the cells of arrays of one size together, in reading order, as runs: `visit(cells,
+ * count)` stands for `count` (at least one) positions in a row whose cells, one per array, are
+ * `cells` — an array `visit` reads before it returns, as it is reused. Inside
+ * the block the arrays store between them each position is a run of one; the rest of a row past
+ * that block, and the rows below it, are a run each, since every array holds its fill there. A
+ * `false` from `visit` stops the walk.
+ */
+export function forEachCellRun(
+  arrays: readonly ArrayValue[],
+  visit: (cells: readonly ScalarValue[], count: number) => boolean | void
+): void {
+  const { height, width } = arrays[0];
+  let blockRows = 0;
+  let blockCols = 0;
+  for (const arr of arrays) {
+    blockRows = Math.max(blockRows, arr.rows.length);
+    blockCols = Math.max(blockCols, storedWidth(arr));
+  }
+  if (blockRows === 0 || blockCols === 0) {
+    blockRows = 0;
+    blockCols = 0;
+  }
+  const fills = arrays.map(arr => arr.fill ?? BLANK);
+  // One buffer for every position inside the block: `visit` reads it before the next one.
+  const cells = new Array<ScalarValue>(arrays.length);
+  for (let r = 0; r < blockRows; r++) {
+    for (let c = 0; c < blockCols; c++) {
+      for (let i = 0; i < arrays.length; i++) {
+        cells[i] = arrayCell(arrays[i], r, c);
+      }
+      if (visit(cells, 1) === false) {
+        return;
+      }
+    }
+    if (blockCols < width && visit(fills, width - blockCols) === false) {
+      return;
+    }
+  }
+  if (blockRows < height && width > 0) {
+    visit(fills, (height - blockRows) * width);
+  }
+}
+
+/**
+ * Rows `top`…`bottom - 1` and columns `left`…`right - 1` of `arr` (0-based, inside it), keeping
+ * the cells it leaves out left out.
+ */
+export function subArray(
+  arr: ArrayValue,
+  top: number,
+  bottom: number,
+  left: number,
+  right: number
+): ArrayValue {
+  const rows: ScalarValue[][] = [];
+  const storedEnd = Math.min(bottom, arr.rows.length);
+  for (let r = top; r < storedEnd; r++) {
+    const row: ScalarValue[] = [];
+    for (let c = left; c < right; c++) {
+      row.push(arrayCell(arr, r, c));
+    }
+    rows.push(row);
+  }
+  return rvSparseArray(rows, bottom - top, right - left, arr.fill ?? BLANK);
+}
+
+/** Whether `cell` is empty — what most readers of a range pass over. */
+export function isBlankCell(cell: ScalarValue): boolean {
+  return cell.kind === RVKind.Blank;
+}
+
+/**
+ * `fn` applied to every cell of `arr`, as an array of the same size. The cells outside the stored
+ * block are alike, so `fn` runs once for all of them.
+ */
+export function mapArray(
+  arr: ArrayValue,
+  fn: (cell: ScalarValue) => ScalarValue,
+  originRow?: number,
+  originCol?: number
+): ArrayValue {
+  const rows = arr.rows.map(row => row.map(fn));
+  return arr.fill === undefined
+    ? buildArrayValue(rows, arr.height, arr.width, originRow, originCol, undefined, undefined)
+    : rvSparseArray(rows, arr.height, arr.width, fn(arr.fill), originRow, originCol);
 }
 
 export function rvRef(
@@ -556,6 +798,18 @@ export function compareScalarsSameKind(a: ScalarValue, b: ScalarValue): number {
   }
 }
 
+/** Whether `a` and `b` are the same value — the same kind and, as stored, the same contents. */
+export function sameScalar(a: ScalarValue, b: ScalarValue): boolean {
+  switch (a.kind) {
+    case RVKind.Blank:
+      return b.kind === RVKind.Blank;
+    case RVKind.Error:
+      return b.kind === RVKind.Error && a.code === b.code;
+    default:
+      return b.kind === a.kind && Object.is(a.value, (b as typeof a).value);
+  }
+}
+
 export function scalarEquals(a: ScalarValue, b: ScalarValue): boolean {
   if (a.kind !== b.kind) {
     return false;
@@ -586,15 +840,17 @@ export function toCellResult(v: RuntimeValue): RuntimeValue {
   if (v.kind === RVKind.Blank) {
     return ZERO;
   }
-  if (
-    v.kind !== RVKind.Array ||
-    !v.rows.some(row => row.some(cell => cell.kind === RVKind.Blank))
-  ) {
+  if (v.kind !== RVKind.Array) {
+    return v;
+  }
+  const fill = v.fill?.kind === RVKind.Blank ? ZERO : v.fill;
+  if (fill === v.fill && !v.rows.some(row => row.some(cell => cell.kind === RVKind.Blank))) {
     return v;
   }
   return {
     ...v,
-    rows: v.rows.map(row => row.map(cell => (cell.kind === RVKind.Blank ? ZERO : cell)))
+    rows: v.rows.map(row => row.map(cell => (cell.kind === RVKind.Blank ? ZERO : cell))),
+    ...(fill ? { fill } : {})
   };
 }
 
@@ -611,7 +867,7 @@ export function topLeft(v: RuntimeValue): ScalarValue {
     if (v.height === 0 || v.width === 0) {
       return BLANK;
     }
-    return v.rows[0][0];
+    return arrayCell(v, 0, 0);
   }
   // Reference, Lambda → need context to resolve
   return ERRORS.VALUE;

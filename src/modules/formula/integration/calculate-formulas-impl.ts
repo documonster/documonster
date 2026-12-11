@@ -31,11 +31,10 @@ import {
   detectDynamicArrayFunction,
   detectSubtotalOutput
 } from "@formula/compile/compiled-formula";
-import type { DependencyGraph } from "@formula/compile/dependency-analysis";
+import type { DependencyGraph, ProducerArea } from "@formula/compile/dependency-analysis";
 import {
   buildDependencyGraphFromDeps,
-  topologicalSort,
-  mergeDynamicDeps
+  topologicalSort
 } from "@formula/compile/dependency-analysis";
 import type { FormulaFunction } from "@formula/integration/calculate-formulas";
 import { PARSE_FAILED } from "@formula/integration/calculation-state";
@@ -46,12 +45,10 @@ import type { WorkbookSnapshot } from "@formula/integration/workbook-snapshot";
 import {
   formulaCellKey,
   resolveDefinedName,
-  snapshotCellKey,
-  spillCellKeyFromId
+  snapshotCellKey
 } from "@formula/integration/workbook-snapshot";
 import {
   buildWritebackPlan,
-  isGhostUnmodified,
   withStoredSpills,
   shouldPreserveCompileFailure
 } from "@formula/materialize/build-writeback-plan";
@@ -62,13 +59,15 @@ import type { FunctionDescriptor } from "@formula/runtime/function-registry";
 import type { RuntimeValue } from "@formula/runtime/values";
 import {
   RVKind,
+  forEachCellRun,
   rvNumber,
   BLANK,
   ERRORS,
   fromSnapshotValue,
   isScalar,
   scalarEquals,
-  topLeft
+  topLeft,
+  arrayCell
 } from "@formula/runtime/values";
 import type { AstNode } from "@formula/syntax/ast";
 import { parse } from "@formula/syntax/parser";
@@ -143,11 +142,9 @@ export function calculateFormulasImpl(
   }
 
   // ── Step 5: Dependency Analysis + Topological Sort ──
-  // Build a producer map so that formulas depending on cells that are:
-  //   (a) CSE target range slaves, or
-  //   (b) previous-cycle spill ghost cells
-  // correctly get ordered after their producing formula.
-  const producerMap = new Map<string, string>();
+  // The producers — a CSE array's target range, a dynamic array's previous spill — so that a
+  // formula reading their cells is ordered after them.
+  const producers: ProducerArea[] = [];
   // The previous calculation's spills, and the spill a file stored for a dynamic array not calculated since.
   const previousSpills = withStoredSpills(state.spillRegions, [...compiledMap.values()]);
 
@@ -157,14 +154,12 @@ export function calculateFormulasImpl(
     if (inst.kind === "cse" && inst.targetRef) {
       const rng = parseRefRange(inst.targetRef);
       if (rng) {
-        for (let r = rng.top; r <= rng.bottom; r++) {
-          for (let c = rng.left; c <= rng.right; c++) {
-            const slaveKey = formulaCellKey(inst.sheetName, r, c);
-            if (slaveKey !== masterKey) {
-              producerMap.set(slaveKey, masterKey);
-            }
-          }
-        }
+        producers.push({
+          sheet: inst.sheetName,
+          ...rng,
+          producer: masterKey,
+          precedence: CURRENT_PRODUCER
+        });
       }
     }
   }
@@ -188,52 +183,24 @@ export function calculateFormulasImpl(
     if (!isStillDynamic) {
       continue;
     }
-    for (let r = 0; r < region.rows; r++) {
-      for (let c = 0; c < region.cols; c++) {
-        if (r === 0 && c === 0) {
-          continue; // skip source
-        }
-        const ghostKey = formulaCellKey(ws.name, region.sourceRow + r, region.sourceCol + c);
-        if (!producerMap.has(ghostKey)) {
-          producerMap.set(ghostKey, masterKey);
-        }
-      }
-    }
+    producers.push({
+      sheet: ws.name,
+      top: region.sourceRow,
+      left: region.sourceCol,
+      bottom: region.sourceRow + region.rows - 1,
+      right: region.sourceCol + region.cols - 1,
+      producer: masterKey,
+      precedence: PREVIOUS_SPILL
+    });
   }
 
-  // Build the dependency graph with producer remapping.
-  let graph = buildDependencyGraphFromDeps(compiledMap, producerMap);
+  // Build the dependency graph, a read of a producer's cells depending on the producer.
+  let graph = buildDependencyGraphFromDeps(compiledMap, producers);
   let evalOrder = topologicalSort(graph);
 
   // ── Step 6: Evaluate ──
   const session = new EvalSession();
-  // Previous ghosts that still match the engine-owned value are logically
-  // absent during this pass. A new spill may overwrite them; if its footprint
-  // shrinks, downstream formulas must see blank rather than stale snapshot data.
-  for (const region of previousSpills.values()) {
-    const ws = snapshot.worksheetsById.get(region.worksheetId);
-    if (!ws) {
-      continue;
-    }
-    for (let r = 0; r < region.rows; r++) {
-      for (let c = 0; c < region.cols; c++) {
-        if (r === 0 && c === 0) {
-          continue;
-        }
-        const row = region.sourceRow + r;
-        const col = region.sourceCol + c;
-        const cell = ws.cells.get(snapshotCellKey(row, col));
-        const sourceKey = spillCellKeyFromId(
-          region.worksheetId,
-          region.sourceRow,
-          region.sourceCol
-        );
-        if (isGhostUnmodified(cell, sourceKey)) {
-          session.staleGhosts.add(formulaCellKey(ws.name, row, col));
-        }
-      }
-    }
-  }
+  session.previousSpills = previousSpills;
   // Compile failures are still formula producers. Seed the evaluator cache so
   // dependents observe exactly what this cell will end up holding: the
   // preserved cached result when the plan keeps it, otherwise the error.
@@ -268,6 +235,7 @@ export function calculateFormulasImpl(
         minArity: desc.minArity,
         maxArity: desc.maxArity,
         volatile: desc.volatile,
+        repeatable: desc.repeatable,
         invoke: desc.invoke
       });
     }
@@ -289,7 +257,7 @@ export function calculateFormulasImpl(
   ({ graph, evalOrder } = stabilizeDependencyGraph(
     graph,
     evalOrder,
-    producerMap,
+    producers,
     compiledMap,
     results,
     ctx,
@@ -305,7 +273,7 @@ export function calculateFormulasImpl(
       const stabilized = stabilizeDependencyGraph(
         graph,
         evalOrder,
-        producerMap,
+        producers,
         compiledMap,
         results,
         ctx,
@@ -332,23 +300,28 @@ export function calculateFormulasImpl(
   return plan;
 }
 
+/**
+ * How firmly a producer holds its cells: a CSE array's range and a spill of this calculation hold
+ * theirs over the footprint a dynamic array spilled last time — which is only a guess at where it
+ * spills now, until it is evaluated.
+ */
+const CURRENT_PRODUCER = 1;
+const PREVIOUS_SPILL = 0;
+
+/** `producers` with every dynamic array's footprint the one it spills now, and whether that changed them. */
 function syncProducerFootprints(
-  producerMap: Map<string, string>,
+  producers: readonly ProducerArea[],
   compiledMap: ReadonlyMap<string, CompiledFormula>,
   results: ReadonlyMap<string, RuntimeValue>
-): boolean {
-  const before = new Map(producerMap);
+): { producers: ProducerArea[]; changed: boolean } {
+  const before = producers.map(producedKey).sort();
   const dynamicMasters = new Set<string>();
   for (const [key, compiled] of compiledMap) {
     if (compiled.instance.isDynamicArray || compiled.isDynamicArrayFunction) {
       dynamicMasters.add(key);
     }
   }
-  for (const [key, producer] of producerMap) {
-    if (dynamicMasters.has(producer)) {
-      producerMap.delete(key);
-    }
-  }
+  const synced = producers.filter(area => !dynamicMasters.has(area.producer));
   for (const [masterKey, result] of results) {
     const compiled = compiledMap.get(masterKey);
     if (
@@ -359,40 +332,47 @@ function syncProducerFootprints(
       continue;
     }
     const inst = compiled.instance;
-    for (let r = 0; r < result.height; r++) {
-      for (let c = 0; c < result.width; c++) {
-        if (r === 0 && c === 0) {
-          continue;
-        }
-        const ghostKey = formulaCellKey(inst.sheetName, inst.row + r, inst.col + c);
-        if (producerMap.get(ghostKey) !== masterKey) {
-          producerMap.set(ghostKey, masterKey);
-        }
-      }
-    }
+    synced.push({
+      sheet: inst.sheetName,
+      top: inst.row,
+      left: inst.col,
+      bottom: inst.row + result.height - 1,
+      right: inst.col + result.width - 1,
+      producer: masterKey,
+      precedence: CURRENT_PRODUCER
+    });
   }
-  return !mapsEqual(before, producerMap);
+  const after = synced.map(producedKey).sort();
+  return {
+    producers: synced,
+    changed: before.length !== after.length || before.some((key, i) => key !== after[i])
+  };
+}
+
+function producedKey(area: ProducerArea): string {
+  return `${area.producer}\u0000${area.precedence}\u0000${area.sheet}!${area.top}:${area.left}:${area.bottom}:${area.right}`;
 }
 
 function stabilizeDependencyGraph(
   initialGraph: DependencyGraph,
   initialOrder: readonly string[],
-  producerMap: Map<string, string>,
+  initialProducers: readonly ProducerArea[],
   compiledMap: Map<string, CompiledFormula>,
   results: Map<string, RuntimeValue>,
   ctx: EvalContext,
   session: EvalSession
 ): { graph: DependencyGraph; evalOrder: string[]; changed: boolean } {
   let graph = initialGraph;
+  let producers = initialProducers;
   let evalOrder = [...initialOrder];
   let changedAny = false;
   const maxPasses = compiledMap.size + 1;
 
   for (let pass = 0; pass < maxPasses; pass++) {
-    const footprintChanged = syncProducerFootprints(producerMap, compiledMap, results);
-    const staticGraph = buildDependencyGraphFromDeps(compiledMap, producerMap);
-    const merged = mergeDynamicDeps(staticGraph, session.dynamicDeps, producerMap);
-    const nextGraph = merged.graph;
+    const synced = syncProducerFootprints(producers, compiledMap, results);
+    producers = synced.producers;
+    const footprintChanged = synced.changed;
+    const nextGraph = buildDependencyGraphFromDeps(compiledMap, producers, session.dynamicDeps);
     if (!footprintChanged && dependencyGraphsEqual(graph, nextGraph)) {
       break;
     }
@@ -475,18 +455,6 @@ function setsEqual(
   }
   for (const value of a) {
     if (!b.has(value)) {
-      return false;
-    }
-  }
-  return true;
-}
-
-function mapsEqual(a: ReadonlyMap<string, string>, b: ReadonlyMap<string, string>): boolean {
-  if (a.size !== b.size) {
-    return false;
-  }
-  for (const [key, value] of a) {
-    if (b.get(key) !== value) {
       return false;
     }
   }
@@ -777,8 +745,7 @@ function populateCSECache(inst: FormulaInstance, result: RuntimeValue, session: 
     for (let r = 0; r < numRows; r++) {
       for (let c = 0; c < numCols; c++) {
         const cellKey = formulaCellKey(inst.sheetName, top + r, left + c);
-        const val = result.rows[r]?.[c];
-        const sv = val ?? BLANK;
+        const sv = r < result.height && c < result.width ? arrayCell(result, r, c) : BLANK;
         session.resultCache.set(cellKey, { scalar: sv, raw: sv });
       }
     }
@@ -948,13 +915,12 @@ function compareIterationResults(
     }
     let stable = true;
     let maxChange = 0;
-    for (let r = 0; r < current.height; r++) {
-      for (let c = 0; c < current.width; c++) {
-        const change = compareIterationResults(previous.rows[r][c], current.rows[r][c]);
-        stable = stable && change.stable;
-        maxChange = Math.max(maxChange, change.maxChange);
-      }
-    }
+    // A run of positions alike in both changed as one of them did.
+    forEachCellRun([previous, current], ([before, after]) => {
+      const change = compareIterationResults(before, after);
+      stable = stable && change.stable;
+      maxChange = Math.max(maxChange, change.maxChange);
+    });
     return { stable, maxChange };
   }
   if (previous.kind === RVKind.Number && current.kind === RVKind.Number) {

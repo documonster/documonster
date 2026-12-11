@@ -962,9 +962,18 @@ export function findStyledBlankAt(
   return ws._styledBlanks?.at(row - 1, col - 1);
 }
 
-/** Whether row `r` (1-based) holds a collapsed styled blank. */
-export function hasStyledBlankInRow(ws: WorksheetData, r: number): boolean {
-  return (ws._styledBlanks?.runsAt(r - 1).length ?? 0) > 0;
+/** Whether row `r` (1-based) holds a collapsed styled blank — between columns `left` and `right`, if given. */
+export function hasStyledBlankInRow(
+  ws: WorksheetData,
+  r: number,
+  left = 1,
+  right = Number.MAX_SAFE_INTEGER
+): boolean {
+  return (
+    ws._styledBlanks
+      ?.runsAt(r - 1)
+      .some(run => run.firstColumn <= right - 1 && run.lastColumn >= left - 1) ?? false
+  );
 }
 
 /** The last column (1-based) of row `r` that holds a cell, a collapsed styled blank among them, or 0. */

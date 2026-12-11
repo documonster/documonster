@@ -221,6 +221,15 @@ Workbook.registerFunction(
 A thrown error surfaces as `#VALUE!`. `Workbook.unregisterFunction(wb, name)`
 removes the override and restores any shadowed built-in.
 
+A function receives an array argument whole — every cell of `A:A`, the rows past
+the data included. It is assumed to answer the same for the same arguments while
+one calculation lasts: a LAMBDA helper calls it once for all the positions past an
+array's data (`MAP(A:A, LAMBDA(x, TAX(x, 0.2)))`), and `REDUCE` / `SCAN` stop
+calling it there once a step leaves the accumulator as it was. `volatile: true`
+recalculates it on every calculation and, like `RAND()`, has it called for every
+element; add `repeatable: true` for a volatile function that answers the same
+within a calculation — one that reads an external table, say.
+
 ### Defined-name syntax classification
 
 When the excel module loads an XLSX, it classifies defined names using a

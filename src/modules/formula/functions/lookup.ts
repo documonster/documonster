@@ -2,11 +2,17 @@
  * Lookup / Reference Functions — Native RuntimeValue Implementation
  */
 
+import type { CellVector } from "@formula/functions/_shared";
 import {
   asArrayArg,
+  columnVector,
   excelWildcardToRegex,
+  findFirst,
+  findLast,
+  forEachRun,
   getCell,
   hasUnescapedWildcard,
+  rowVector,
   unescapeExcelWildcard
 } from "@formula/functions/_shared";
 import type { RuntimeValue, ScalarValue, ArrayValue, ErrorValue } from "@formula/runtime/values";
@@ -23,7 +29,11 @@ import {
   scalarEquals,
   compareScalarsSameKind,
   isError,
-  isArray
+  isArray,
+  arrayCell,
+  rvSparseArray,
+  storedWidth,
+  subArray
 } from "@formula/runtime/values";
 
 // ============================================================================
@@ -134,13 +144,9 @@ export function fnINDEX(args: RuntimeValue[]): RuntimeValue {
   }
   // One cell is its value: `INDEX(A1:A5, 2)` is A2, not a 1×1 array.
   if (sel.top === sel.bottom && sel.left === sel.right) {
-    return arr.rows[sel.top][sel.left];
+    return arrayCell(arr, sel.top, sel.left);
   }
-  const rows: ScalarValue[][] = [];
-  for (let r = sel.top; r <= sel.bottom; r++) {
-    rows.push(arr.rows[r].slice(sel.left, sel.right + 1));
-  }
-  return rvArray(rows);
+  return subArray(arr, sel.top, sel.bottom + 1, sel.left, sel.right + 1);
 }
 
 export function fnMATCH(args: RuntimeValue[]): RuntimeValue {
@@ -168,13 +174,7 @@ export function fnMATCH(args: RuntimeValue[]): RuntimeValue {
     return ERRORS.NA;
   }
 
-  // Flatten to 1D
-  const flat: ScalarValue[] = [];
-  for (let r = 0; r < lookupArr.height; r++) {
-    for (let c = 0; c < lookupArr.width; c++) {
-      flat.push(getCell(lookupArr, r, c));
-    }
-  }
+  const vector = lookupArr.height === 1 ? rowVector(lookupArr, 0) : columnVector(lookupArr, 0);
 
   if (matchType === 0) {
     // Exact match (with wildcard support for string lookups). The shared
@@ -198,72 +198,58 @@ export function fnMATCH(args: RuntimeValue[]): RuntimeValue {
     // is never consulted — `scalarIsString(fi)` short-circuits first.)
     const lookupLiteralLc =
       lookupStr !== null && !hasWildcard ? unescapeExcelWildcard(lookupStr).toLowerCase() : null;
-    for (let i = 0; i < flat.length; i++) {
-      if (scalarEquals(flat[i], lookupValue)) {
-        return rvNumber(i + 1);
+    const found = findFirst(vector, fi => {
+      if (scalarEquals(fi, lookupValue)) {
+        return true;
       }
-      const fi = flat[i];
       if (scalarIsString(fi) && scalarIsString(lookupValue)) {
         if (wildcardRe) {
-          if (wildcardRe.test(fi.value)) {
-            return rvNumber(i + 1);
-          }
-        } else if (lookupLiteralLc !== null) {
-          // No unescaped wildcard — but the pattern may still contain
-          // `~*` / `~?` / `~~` escape sequences that should reduce to
-          // their literal character before comparison. Calling
-          // `unescapeExcelWildcard` here matches the treatment that
-          // SEARCH and the criteria predicate use; without it,
-          // `MATCH("a~*b", ...)` would literally look for `"a~*b"`
-          // instead of `"a*b"`.
-          if (fi.value.toLowerCase() === lookupLiteralLc) {
-            return rvNumber(i + 1);
-          }
+          return wildcardRe.test(fi.value);
         }
+        // No unescaped wildcard — but the pattern may still contain
+        // `~*` / `~?` / `~~` escape sequences that should reduce to
+        // their literal character before comparison. Calling
+        // `unescapeExcelWildcard` here matches the treatment that
+        // SEARCH and the criteria predicate use; without it,
+        // `MATCH("a~*b", ...)` would literally look for `"a~*b"`
+        // instead of `"a*b"`.
+        return lookupLiteralLc !== null && fi.value.toLowerCase() === lookupLiteralLc;
       }
-    }
-    return ERRORS.NA;
+      return false;
+    });
+    return found >= 0 ? rvNumber(found + 1) : ERRORS.NA;
   }
 
-  if (matchType === 1 || matchType > 0) {
-    // Sorted ascending. Find largest value <= lookupValue.
-    let bestIdx = -1;
-    for (let i = 0; i < flat.length; i++) {
-      const v = flat[i];
-      if (v.kind !== lookupValue.kind) {
-        continue;
-      }
-      const cmp = compareScalarsSameKind(v, lookupValue);
-      if (!Number.isFinite(cmp)) {
-        continue;
-      }
-      if (cmp <= 0) {
-        bestIdx = i;
-      } else {
-        break;
-      }
-    }
-    return bestIdx >= 0 ? rvNumber(bestIdx + 1) : ERRORS.NA;
-  }
-
-  // matchType === -1: Sorted descending. Find smallest value >= lookupValue.
-  let bestIdx = -1;
-  for (let i = 0; i < flat.length; i++) {
-    const v = flat[i];
-    if (v.kind !== lookupValue.kind) {
-      continue;
-    }
-    const cmp = compareScalarsSameKind(v, lookupValue);
-    if (!Number.isFinite(cmp)) {
-      continue;
-    }
-    if (cmp >= 0) {
-      bestIdx = i;
-    } else {
-      break;
-    }
-  }
+  // Sorted ascending (match_type 1): the largest value <= lookupValue. Sorted descending (-1):
+  // the smallest value >= lookupValue. Either way the walk stops at the first value past it.
+  const ascending = matchType === 1 || matchType > 0;
+  const bestIdx = lastBeforeOvershoot(vector, lookupValue, ascending);
   return bestIdx >= 0 ? rvNumber(bestIdx + 1) : ERRORS.NA;
+}
+
+/**
+ * The last position of `vector`, walking from the start, whose value has `target`'s kind and is
+ * at most `target` (`ascending`) or at least it (otherwise), stopping at the first such value past
+ * it; -1 when there is none. Values of another kind are passed over. This is how MATCH and
+ * VLOOKUP read a sorted range approximately.
+ */
+function lastBeforeOvershoot(vector: CellVector, target: ScalarValue, ascending: boolean): number {
+  let bestIdx = -1;
+  forEachRun(vector, (v, first, count) => {
+    if (v.kind !== target.kind) {
+      return true;
+    }
+    const cmp = compareScalarsSameKind(v, target);
+    if (!Number.isFinite(cmp)) {
+      return true;
+    }
+    if (ascending ? cmp <= 0 : cmp >= 0) {
+      bestIdx = first + count - 1;
+      return true;
+    }
+    return false;
+  });
+  return bestIdx;
 }
 
 export function fnVLOOKUP(args: RuntimeValue[]): RuntimeValue {
@@ -321,45 +307,35 @@ export function fnVLOOKUP(args: RuntimeValue[]): RuntimeValue {
     } else if (lookupStr !== null && /~[*?~]/.test(lookupStr)) {
       literalLc = unescapeExcelWildcard(lookupStr).toLowerCase();
     }
-    for (let r = 0; r < table.height; r++) {
-      const cell = getCell(table, r, 0);
-      if (scalarEquals(cell, lookupValue)) {
-        return getCell(table, r, colIndex - 1);
-      }
-      if (wildcardRe && cell.kind === RVKind.String && wildcardRe.test(cell.value)) {
-        return getCell(table, r, colIndex - 1);
-      }
-      if (
-        literalLc !== null &&
-        cell.kind === RVKind.String &&
-        cell.value.toLowerCase() === literalLc
-      ) {
-        return getCell(table, r, colIndex - 1);
-      }
-    }
-    return ERRORS.NA;
+    const r = findFirst(columnVector(table, 0), cell =>
+      matchesExactly(cell, lookupValue, wildcardRe, literalLc)
+    );
+    return r >= 0 ? getCell(table, r, colIndex - 1) : ERRORS.NA;
   }
 
   // Approximate match: sorted ascending by first column. Binary-search
   // style isn't safe here (Excel allows mixed-type entries which break
   // monotonicity), so walk until we overshoot.
-  let bestRow = -1;
-  for (let r = 0; r < table.height; r++) {
-    const v = getCell(table, r, 0);
-    if (v.kind !== lookupValue.kind) {
-      continue;
-    }
-    const cmp = compareScalarsSameKind(v, lookupValue);
-    if (!Number.isFinite(cmp)) {
-      continue;
-    }
-    if (cmp <= 0) {
-      bestRow = r;
-    } else {
-      break;
-    }
-  }
+  const bestRow = lastBeforeOvershoot(columnVector(table, 0), lookupValue, true);
   return bestRow >= 0 ? getCell(table, bestRow, colIndex - 1) : ERRORS.NA;
+}
+
+/** VLOOKUP's and HLOOKUP's exact match of `cell` against `lookupValue`, wildcards included. */
+function matchesExactly(
+  cell: ScalarValue,
+  lookupValue: ScalarValue,
+  wildcardRe: RegExp | null,
+  literalLc: string | null
+): boolean {
+  if (scalarEquals(cell, lookupValue)) {
+    return true;
+  }
+  if (wildcardRe && cell.kind === RVKind.String && wildcardRe.test(cell.value)) {
+    return true;
+  }
+  return (
+    literalLc !== null && cell.kind === RVKind.String && cell.value.toLowerCase() === literalLc
+  );
 }
 
 export function fnHLOOKUP(args: RuntimeValue[]): RuntimeValue {
@@ -406,42 +382,16 @@ export function fnHLOOKUP(args: RuntimeValue[]): RuntimeValue {
     } else if (lookupStr !== null && /~[*?~]/.test(lookupStr)) {
       literalLc = unescapeExcelWildcard(lookupStr).toLowerCase();
     }
-    for (let c = 0; c < table.width; c++) {
-      const cell = getCell(table, 0, c);
-      if (scalarEquals(cell, lookupValue)) {
-        return getCell(table, rowIndex - 1, c);
-      }
-      if (wildcardRe && cell.kind === RVKind.String && wildcardRe.test(cell.value)) {
-        return getCell(table, rowIndex - 1, c);
-      }
-      if (
-        literalLc !== null &&
-        cell.kind === RVKind.String &&
-        cell.value.toLowerCase() === literalLc
-      ) {
-        return getCell(table, rowIndex - 1, c);
-      }
-    }
-    return ERRORS.NA;
+    const c = findFirst(rowVector(table, 0), cell =>
+      matchesExactly(cell, lookupValue, wildcardRe, literalLc)
+    );
+    return c >= 0 ? getCell(table, rowIndex - 1, c) : ERRORS.NA;
   }
 
-  let bestCol = -1;
-  for (let c = 0; c < table.width; c++) {
-    const hv = getCell(table, 0, c);
-    if (hv.kind !== lookupValue.kind) {
-      continue;
-    }
-    const cmp = compareScalarsSameKind(hv, lookupValue);
-    if (!Number.isFinite(cmp)) {
-      continue;
-    }
-    // Approximate match: pick the largest value <= lookupValue. We don't
-    // break early when we overshoot because HLOOKUP's legacy behaviour
-    // scans the whole row even for unsorted data.
-    if (cmp <= 0) {
-      bestCol = c;
-    }
-  }
+  // Approximate match: pick the largest value <= lookupValue. We don't
+  // break early when we overshoot because HLOOKUP's legacy behaviour
+  // scans the whole row even for unsorted data.
+  const bestCol = findLastLessEqual(rowVector(table, 0), lookupValue);
   return bestCol >= 0 ? getCell(table, rowIndex - 1, bestCol) : ERRORS.NA;
 }
 
@@ -497,18 +447,7 @@ export function fnXLOOKUP(args: RuntimeValue[]): RuntimeValue {
   }
   const isRow = !vertical;
 
-  // Flatten lookup array to 1D
-  const flat: ScalarValue[] = [];
-  if (isRow) {
-    for (let c = 0; c < lookupArr.width; c++) {
-      flat.push(getCell(lookupArr, 0, c));
-    }
-  } else {
-    for (let r = 0; r < lookupArr.height; r++) {
-      flat.push(getCell(lookupArr, r, 0));
-    }
-  }
-
+  const vector = isRow ? rowVector(lookupArr, 0) : columnVector(lookupArr, 0);
   let foundIdx = -1;
 
   const doCompare = (a: ScalarValue, b: ScalarValue): number => {
@@ -537,13 +476,13 @@ export function fnXLOOKUP(args: RuntimeValue[]): RuntimeValue {
   if (isBinary) {
     const ascending = searchMode === 2;
     let lo = 0;
-    let hi = flat.length - 1;
+    let hi = vector.length - 1;
     let exact = -1;
     let nextSmaller = -1; // largest index with value < lookupValue (ascending)
     let nextLarger = -1; // smallest index with value > lookupValue (ascending)
     while (lo <= hi) {
       const mid = (lo + hi) >>> 1;
-      const v = flat[mid];
+      const v = vector.at(mid);
       if (!sameType(v, lookupValue)) {
         // Heterogeneous array — binary search preconditions violated.
         exact = -1;
@@ -587,68 +526,44 @@ export function fnXLOOKUP(args: RuntimeValue[]): RuntimeValue {
     }
   } else if (matchMode === 0) {
     // Exact match
-    const start = searchMode === -1 ? flat.length - 1 : 0;
-    const end = searchMode === -1 ? -1 : flat.length;
-    const step = searchMode === -1 ? -1 : 1;
-    for (let i = start; i !== end; i += step) {
-      if (scalarEquals(flat[i], lookupValue)) {
-        foundIdx = i;
-        break;
-      }
-    }
-  } else if (matchMode === -1) {
-    // Exact match or next smaller
+    const find = searchMode === -1 ? findLast : findFirst;
+    foundIdx = find(vector, cell => scalarEquals(cell, lookupValue));
+  } else if (matchMode === -1 || matchMode === 1) {
+    // Exact match, or else the next smaller (-1) or next larger (1). Among equal candidates
+    // the first wins, so a run of equal cells is one candidate at its start.
     let best = -1;
-    for (let i = 0; i < flat.length; i++) {
-      if (sameType(flat[i], lookupValue)) {
-        const cmp = doCompare(flat[i], lookupValue);
-        if (cmp === 0) {
-          best = i;
-          break;
-        }
-        if (cmp < 0 && (best === -1 || doCompare(flat[i], flat[best]) > 0)) {
-          best = i;
-        }
+    forEachRun(vector, (cell, first) => {
+      if (!sameType(cell, lookupValue)) {
+        return true;
       }
-    }
-    foundIdx = best;
-  } else if (matchMode === 1) {
-    // Exact match or next larger
-    let best = -1;
-    for (let i = 0; i < flat.length; i++) {
-      if (sameType(flat[i], lookupValue)) {
-        const cmp = doCompare(flat[i], lookupValue);
-        if (cmp === 0) {
-          best = i;
-          break;
-        }
-        if (cmp > 0 && (best === -1 || doCompare(flat[i], flat[best]) < 0)) {
-          best = i;
-        }
+      const cmp = doCompare(cell, lookupValue);
+      if (cmp === 0) {
+        best = first;
+        return false;
       }
-    }
+      if (
+        cmp * matchMode > 0 &&
+        (best === -1 || doCompare(cell, vector.at(best)) * matchMode < 0)
+      ) {
+        best = first;
+      }
+      return true;
+    });
     foundIdx = best;
   } else if (matchMode === 2) {
     // Wildcard match — uses the shared Excel wildcard converter so SEARCH,
     // MATCH, XLOOKUP, and SUMIF/COUNTIF agree on `~*`, `~?`, `~~` escaping.
     const lookupStr = toStringRV(lookupValue);
     const pattern = excelWildcardToRegex(lookupStr);
+    let re: RegExp | null = null;
     try {
-      const re = new RegExp("^" + pattern + "$", "i");
-      for (let i = 0; i < flat.length; i++) {
-        if (re.test(toStringRV(flat[i]))) {
-          foundIdx = i;
-          break;
-        }
-      }
+      re = new RegExp("^" + pattern + "$", "i");
     } catch {
-      for (let i = 0; i < flat.length; i++) {
-        if (toStringRV(flat[i]).toLowerCase() === lookupStr.toLowerCase()) {
-          foundIdx = i;
-          break;
-        }
-      }
+      // An invalid pattern is compared as text (below).
     }
+    foundIdx = findFirst(vector, cell =>
+      re ? re.test(toStringRV(cell)) : toStringRV(cell).toLowerCase() === lookupStr.toLowerCase()
+    );
   }
 
   if (foundIdx === -1) {
@@ -715,100 +630,49 @@ export function fnXMATCH(args: RuntimeValue[]): RuntimeValue {
     return ERRORS.VALUE;
   }
 
-  const flat: ScalarValue[] = [];
-  if (lookupArr.height === 1) {
-    for (let c = 0; c < lookupArr.width; c++) {
-      flat.push(getCell(lookupArr, 0, c));
-    }
-  } else {
-    for (let r = 0; r < lookupArr.height; r++) {
-      flat.push(getCell(lookupArr, r, 0));
-    }
+  const vector = lookupArr.height === 1 ? rowVector(lookupArr, 0) : columnVector(lookupArr, 0);
+  const find = searchMode === -1 ? findLast : findFirst;
+  const position = (i: number): RuntimeValue => (i >= 0 ? rvNumber(i + 1) : ERRORS.NA);
+
+  // Wildcard matching — `*` and `?` (with `~` escape) — is only meaningful when the lookup value
+  // is a string; for any other lookup value Excel falls back to plain comparison.
+  if (matchMode === 0 || (matchMode === 2 && lookupValue.kind !== RVKind.String)) {
+    return position(find(vector, cell => scalarEquals(cell, lookupValue)));
   }
 
-  if (matchMode === 0) {
-    const start = searchMode === -1 ? flat.length - 1 : 0;
-    const end = searchMode === -1 ? -1 : flat.length;
-    const step = searchMode === -1 ? -1 : 1;
-    for (let i = start; i !== end; i += step) {
-      if (scalarEquals(flat[i], lookupValue)) {
-        return rvNumber(i + 1);
-      }
-    }
-    return ERRORS.NA;
-  }
-
-  if (matchMode === 2) {
-    // Wildcard matching — `*` and `?` (with `~` escape). Only meaningful
-    // when the lookup value is a string; for non-string lookup values
-    // Excel falls back to plain comparison.
-    if (lookupValue.kind !== RVKind.String) {
-      // Fall through to exact-match semantics for non-string lookups.
-      const start = searchMode === -1 ? flat.length - 1 : 0;
-      const end = searchMode === -1 ? -1 : flat.length;
-      const step = searchMode === -1 ? -1 : 1;
-      for (let i = start; i !== end; i += step) {
-        if (scalarEquals(flat[i], lookupValue)) {
-          return rvNumber(i + 1);
-        }
-      }
-      return ERRORS.NA;
-    }
+  if (matchMode === 2 && lookupValue.kind === RVKind.String) {
     const pattern = lookupValue.value;
     const matcher = hasUnescapedWildcard(pattern)
       ? new RegExp(`^${excelWildcardToRegex(pattern)}$`, "iu")
       : null;
     const literal = matcher ? null : unescapeExcelWildcard(pattern).toLowerCase();
-    const start = searchMode === -1 ? flat.length - 1 : 0;
-    const end = searchMode === -1 ? -1 : flat.length;
-    const step = searchMode === -1 ? -1 : 1;
-    for (let i = start; i !== end; i += step) {
-      const cell = flat[i];
-      if (cell.kind !== RVKind.String) {
-        continue;
-      }
-      if (matcher) {
-        if (matcher.test(cell.value)) {
-          return rvNumber(i + 1);
-        }
-      } else if (cell.value.toLowerCase() === literal) {
-        return rvNumber(i + 1);
-      }
-    }
-    return ERRORS.NA;
+    return position(
+      find(
+        vector,
+        cell =>
+          cell.kind === RVKind.String &&
+          (matcher ? matcher.test(cell.value) : cell.value.toLowerCase() === literal)
+      )
+    );
   }
 
-  if (matchMode === -1) {
-    // Next-smaller-or-equal: largest item <= lookupValue.
-    let best = -1;
-    for (let i = 0; i < flat.length; i++) {
-      const cmp = compareScalarsSameKind(flat[i], lookupValue);
-      if (Number.isNaN(cmp)) {
-        continue;
-      }
-      if (cmp <= 0 && (best === -1 || compareScalarsSameKind(flat[i], flat[best]) > 0)) {
-        best = i;
-      }
+  // Next-smaller-or-equal (-1): the largest item <= lookupValue; next-larger-or-equal (1): the
+  // smallest item >= lookupValue. The first of equal items wins, so a run of equal cells is one
+  // candidate at its start.
+  let best = -1;
+  forEachRun(vector, (cell, first) => {
+    const cmp = compareScalarsSameKind(cell, lookupValue);
+    if (Number.isNaN(cmp)) {
+      return;
     }
-    return best >= 0 ? rvNumber(best + 1) : ERRORS.NA;
-  }
-
-  if (matchMode === 1) {
-    // Next-larger-or-equal: smallest item >= lookupValue.
-    let best = -1;
-    for (let i = 0; i < flat.length; i++) {
-      const cmp = compareScalarsSameKind(flat[i], lookupValue);
-      if (Number.isNaN(cmp)) {
-        continue;
-      }
-      if (cmp >= 0 && (best === -1 || compareScalarsSameKind(flat[i], flat[best]) < 0)) {
-        best = i;
-      }
+    if (
+      cmp * matchMode >= 0 &&
+      (best === -1 || compareScalarsSameKind(cell, vector.at(best)) * matchMode < 0)
+    ) {
+      best = first;
     }
-    return best >= 0 ? rvNumber(best + 1) : ERRORS.NA;
-  }
-
-  return ERRORS.NA;
+  });
+  return position(best);
 }
 
 export function fnADDRESS(args: RuntimeValue[]): RuntimeValue {
@@ -915,18 +779,9 @@ export function fnLOOKUP(args: RuntimeValue[]): RuntimeValue {
     return resultArr;
   }
   if (resultArr) {
-    const flat: ScalarValue[] = [];
     const isRow = lookupArr.height === 1;
-    if (isRow) {
-      for (let c = 0; c < lookupArr.width; c++) {
-        flat.push(getCell(lookupArr, 0, c));
-      }
-    } else {
-      for (let r = 0; r < lookupArr.height; r++) {
-        flat.push(getCell(lookupArr, r, 0));
-      }
-    }
-    const bestIdx = findLastLessEqual(flat, lookupValue);
+    const vector = isRow ? rowVector(lookupArr, 0) : columnVector(lookupArr, 0);
+    const bestIdx = findLastLessEqual(vector, lookupValue);
     if (bestIdx === -1) {
       return ERRORS.NA;
     }
@@ -952,20 +807,12 @@ export function fnLOOKUP(args: RuntimeValue[]): RuntimeValue {
   if (cols >= rows) {
     // Array-form LOOKUP, horizontal orientation: lookup runs along first
     // row; result is pulled from the last row of the same column.
-    const firstRow: ScalarValue[] = [];
-    for (let c = 0; c < cols; c++) {
-      firstRow.push(getCell(lookupArr, 0, c));
-    }
-    const bestIdx = findLastLessEqual(firstRow, lookupValue);
+    const bestIdx = findLastLessEqual(rowVector(lookupArr, 0), lookupValue);
     return bestIdx >= 0 ? getCell(lookupArr, rows - 1, bestIdx) : ERRORS.NA;
   }
   // Array-form LOOKUP, vertical orientation: lookup runs down first column;
   // result is pulled from the last column of the same row.
-  const firstCol: ScalarValue[] = [];
-  for (let r = 0; r < rows; r++) {
-    firstCol.push(getCell(lookupArr, r, 0));
-  }
-  const bestIdx = findLastLessEqual(firstCol, lookupValue);
+  const bestIdx = findLastLessEqual(columnVector(lookupArr, 0), lookupValue);
   return bestIdx >= 0 ? getCell(lookupArr, bestIdx, cols - 1) : ERRORS.NA;
 }
 
@@ -976,22 +823,14 @@ export function fnLOOKUP(args: RuntimeValue[]): RuntimeValue {
  * value, strings case-insensitively — the same ordering Excel uses
  * for legacy LOOKUP / VLOOKUP / HLOOKUP approximate matches.
  */
-function findLastLessEqual(flat: readonly ScalarValue[], target: ScalarValue): number {
-  let bestIdx = -1;
-  for (let i = 0; i < flat.length; i++) {
-    const v = flat[i];
+function findLastLessEqual(vector: CellVector, target: ScalarValue): number {
+  return findLast(vector, v => {
     if (v.kind !== target.kind) {
-      continue;
+      return false;
     }
     const cmp = compareScalarsSameKind(v, target);
-    if (!Number.isFinite(cmp)) {
-      continue;
-    }
-    if (cmp <= 0) {
-      bestIdx = i;
-    }
-  }
-  return bestIdx;
+    return Number.isFinite(cmp) && cmp <= 0;
+  });
 }
 
 export function fnTRANSPOSE(args: RuntimeValue[]): RuntimeValue {
@@ -1006,17 +845,20 @@ export function fnTRANSPOSE(args: RuntimeValue[]): RuntimeValue {
     return rvArray([[sv]]);
   }
   const arr = args[0] as ArrayValue;
-  const rows = arr.height;
-  const cols = arr.width;
+  // The stored block turns over with the array; the cells outside it stay its fill.
+  const rows = arr.rows.length;
+  const cols = storedWidth(arr);
   const result: ScalarValue[][] = [];
   for (let c = 0; c < cols; c++) {
     const row: ScalarValue[] = [];
     for (let r = 0; r < rows; r++) {
-      row.push(getCell(arr, r, c));
+      row.push(arr.rows[r][c]);
     }
     result.push(row);
   }
-  return rvArray(result);
+  return arr.fill === undefined
+    ? rvArray(result)
+    : rvSparseArray(result, arr.width, arr.height, arr.fill);
 }
 
 export function fnAREAS(args: RuntimeValue[]): RuntimeValue {

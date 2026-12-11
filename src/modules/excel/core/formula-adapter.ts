@@ -46,6 +46,7 @@ function toEngineFunctions(
       minArity: fn.minArity,
       maxArity: fn.maxArity,
       ...(fn.volatile === undefined ? {} : { volatile: fn.volatile }),
+      ...(fn.repeatable === undefined ? {} : { repeatable: fn.repeatable }),
       ...(fn.returnsArray === undefined ? {} : { returnsArray: fn.returnsArray }),
       invoke: args => normalizeFunctionResult(fn.invoke(args as never[]))
     });
