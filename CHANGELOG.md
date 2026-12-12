@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.34.0](https://github.com/documonster/documonster/compare/v0.33.0...v0.34.0) (2026-12-12)
+
+
+### ⚠ BREAKING CHANGES
+
+* **excel:** a data bar that states none of Excel 2010's settings is written as an Excel 2007 bar — classic element only, no axis — as Excel saves one; set e.g. `axisPosition: "auto"` for the 2010 half. A bar with that half and no negative-bar setting gets Excel's red negative fill, and reading a half without `negativeBarColorSameAsPositive` gives `false`, as Excel reads it.
+
+### Bug Fixes
+
+* **excel:** Keep cross-sheet conditional formats and validations, exponent bounds, overlapping columns and split validations, and write ZIP entries every reader can walk — closes [#294](https://github.com/documonster/documonster/issues/294), closes [#295](https://github.com/documonster/documonster/issues/295), closes [#296](https://github.com/documonster/documonster/issues/296), closes [#297](https://github.com/documonster/documonster/issues/297), closes [#298](https://github.com/documonster/documonster/issues/298), closes [#299](https://github.com/documonster/documonster/issues/299) ([1c30727](https://github.com/documonster/documonster/commit/1c30727feff237c2a52cbe2556dbb616394a15e5))
+
 ## [0.33.0](https://github.com/documonster/documonster/compare/v0.32.0...v0.33.0) (2026-12-11)
 
 
