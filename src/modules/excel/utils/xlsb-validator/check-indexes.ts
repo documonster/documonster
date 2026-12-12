@@ -108,7 +108,9 @@ export function readCollectionCounts(
         continue;
       }
 
-      if (name === "BrtBeginDXFs") {
+      // The workbook's table is the styles part's. A sheet carries the collection too, inside each `BrtBeginCFRule14`,
+      // holding that rule's own format after an `FRTBlank` — a different collection, which a `dxfId` does not index.
+      if (name === "BrtBeginDXFs" && /(^|\/)styles\.bin$/i.test(framed.part)) {
         // Read straight off the payload: the record table carries no field list for this one, so
         // `numberField(decodeRecord(…), "count")` returns `undefined` and the check would silently never run.
         const declared =

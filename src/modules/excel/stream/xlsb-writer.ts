@@ -1,5 +1,6 @@
 import { viewsOfHiddenUnselected } from "@excel/core/active-sheet";
 import type { WorksheetView } from "@excel/types";
+import type { CfPriorities } from "@excel/utils/cf-priorities";
 import type { PackageSink, PartWriter } from "@excel/utils/package-sink";
 import { checkSheetSettings } from "@excel/utils/sheet-settings-checks";
 import type { ColorResolver } from "@excel/utils/workbook-colors";
@@ -122,7 +123,7 @@ export interface StreamedXlsbTables {
    */
   readonly dxfs: DxfTable;
   /** Workbook-unique rule priorities, claimed as each sheet's conditional formats are written. */
-  readonly cfPriorities: (stated: number | undefined) => number;
+  readonly cfPriorities: CfPriorities;
 }
 
 /** What the package writer needs to list the streamed names where the streamed rows expect them. */

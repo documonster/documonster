@@ -1,5 +1,6 @@
 /**
- * Data validation: `BrtDVal` inside a `BrtBeginDVals` scope.
+ * Data validation: `BrtDVal` inside a `BrtBeginDVals` scope — and, for a rule whose formula names another sheet,
+ * `BrtDVal14` inside `BrtBeginDVals14` among the sheet's future records (see {@link encodeValidationRecord}).
  *
  * The record is four parts, three of them variable-length, and the specification (MS-XLSB 2.4.356) is
  * complete about all of them:
@@ -20,7 +21,8 @@
  *   with its error message, which no round trip through this library would notice.
  * - **`crfx` is signed.** `-1` means the range array is null and `0` means it is empty, which is why
  *   this reads it as an `i32` and treats a negative count as "no ranges" rather than as 4,294,967,295
- *   of them. `BrtDVal` additionally requires at least one range and fewer than 8,192.
+ *   of them. `BrtDVal` additionally requires at least one range and fewer than 8,192 — which the writer keeps to by
+ *   splitting a rule over several records, and the reader does not insist on: Excel opens a record with more.
  *
  * No corpus workbook contains a `BrtDVal`, so none of this is read off Excel's own bytes. The flag
  * layout, the string order and the two enumerations are the specification's; what is *not* verified is
@@ -30,6 +32,8 @@
  */
 import type { DataValidationOperator, DataValidationRule } from "@excel/types";
 import { encodeRange as encodeReference } from "@excel/utils/address";
+import { namesAnotherSheet } from "@excel/utils/sheet-references";
+import { splitValidation } from "@excel/utils/validation-anchor";
 import {
   boundingTopLeft,
   encodeNullableWideString,
@@ -43,9 +47,12 @@ import {
 import {
   encodeFormula,
   encodeParsedFormula,
+  formulaTablesCheckpoint,
   formulaText,
+  type EncodedFormula,
   type PtgContext
 } from "@excel/xlsb/formula/ptg";
+import { encodeFrtHeader, readFrtHeader } from "@excel/xlsb/frt-header";
 import type { BinaryReader } from "@utils/binary";
 import { BinaryWriter, concatUint8Arrays } from "@utils/binary";
 import { dateToExcel, excelToDate } from "@utils/utils";
@@ -290,6 +297,137 @@ export function encodeValidation(
   ]);
 }
 
+/** A validation as the record that holds it. */
+export interface EncodedValidation {
+  readonly name: "BrtDVal" | "BrtDVal14";
+  readonly payload: Uint8Array;
+}
+
+/**
+ * A validation as the records Excel stores it in, or `undefined` when the rule cannot be expressed.
+ *
+ * `BrtDVal`'s `DVParsedFormula` cannot hold a reference to another sheet, so a rule whose formula has one — a
+ * drop-down whose list is on another sheet, a bound read from another sheet — is a `BrtDVal14`, as Excel writes it,
+ * and every other rule a `BrtDVal`, also as Excel writes it.
+ */
+export function encodeValidationRecord(
+  validation: SheetValidation,
+  context: PtgContext,
+  where: string,
+  date1904 = false
+): readonly EncodedValidation[] | undefined {
+  // Written whole or not at all, and a validation that is not leaves no table entry behind for its formulas.
+  const rollback = formulaTablesCheckpoint(context);
+  const records = encodeValidationRecords(validation, context, where, date1904);
+  if (records === undefined) {
+    rollback();
+  }
+  return records;
+}
+
+function encodeValidationRecords(
+  validation: SheetValidation,
+  context: PtgContext,
+  where: string,
+  date1904: boolean
+): readonly EncodedValidation[] | undefined {
+  if (ruleNamesAnotherSheet(validation.rule)) {
+    // `BrtDVal14` exists partly to lift `BrtDVal`'s range limit, so one record holds any number.
+    const payload = encodeValidation14(validation, context, where, date1904);
+    return payload === undefined ? undefined : [{ name: "BrtDVal14", payload }];
+  }
+  // `crfx` MUST be under 8,192, so a rule over more ranges is several records, each stating it from its own corner.
+  const parts = splitValidation(validation, MAX_VALIDATION_RANGES);
+  if (parts === undefined) {
+    return undefined;
+  }
+  const records: EncodedValidation[] = [];
+  for (const part of parts) {
+    const payload = encodeValidation(part, context, where, date1904);
+    if (payload === undefined) {
+      return undefined;
+    }
+    records.push({ name: "BrtDVal", payload });
+  }
+  return records;
+}
+
+/** The most ranges one `BrtDVal` may hold: `sqrfx.crfx` MUST be less than 8,192 (MS-XLSB 2.4.356). */
+export const MAX_VALIDATION_RANGES = 8191;
+
+/** Whether a formula of the rule names a sheet — see `namesAnotherSheet`. */
+function ruleNamesAnotherSheet(rule: DataValidationRule): boolean {
+  const formulae = (rule as { formulae?: readonly unknown[] }).formulae ?? [];
+  return formulae.some(formula => typeof formula === "string" && namesAnotherSheet(formula));
+}
+
+/**
+ * Serialise a `BrtDVal14` (MS-XLSB 2.4.357), or return `undefined` when the rule cannot be expressed — the inverse of
+ * {@link readValidation14}.
+ *
+ * The flag word and `DValStrings` are `BrtDVal`'s; the ranges and the formulas move into the `FRTHeader`, and the
+ * flags say which formulas there are (`fDVMinFmla`, bit 24; `fDVMaxFmla`, bit 25). The formulas are templates over
+ * the ranges as `BrtDVal`'s are, anchored at the same corner, and may in addition name another sheet — a relative
+ * axis of the 3D token an offset from that corner, as Excel writes it (`sheetReferenceCorners` in `formula/ptg.ts`).
+ */
+export function encodeValidation14(
+  validation: SheetValidation,
+  context: PtgContext,
+  where: string,
+  date1904 = false
+): Uint8Array | undefined {
+  const rule = validation.rule;
+  const flagged = validationFlags(rule);
+  if (flagged === undefined) {
+    return undefined;
+  }
+  const ranges = validation.ranges
+    .map(reference => tryDecodeRange(reference))
+    .filter((range): range is BiffRange => range !== undefined);
+  if (ranges.length === 0) {
+    // `sqrfx.crfx` MUST be at least 1.
+    return undefined;
+  }
+  const formulae = (rule as { formulae?: readonly (string | number | Date)[] }).formulae ?? [];
+  const formulaContext: PtgContext = {
+    ...context,
+    origin: boundingTopLeft(ranges),
+    relativeToOrigin: true,
+    sheetReferences: true,
+    role: rule.type === "list" ? "list" : "validation"
+  };
+  const encode = (index: number): EncodedFormula | undefined => {
+    const formula = formulae[index];
+    return formula === undefined
+      ? undefined
+      : formulaTokens(formula, rule.type, formulaContext, `${where} formula${index + 1}`, date1904);
+  };
+  // `any` has no formula — `fDVMinFmla` MUST be 0 for it — and every other type has a first one. The second exists
+  // exactly when the operator takes two bounds. A formula the rule needs and lacks, or that cannot be encoded, loses
+  // the rule: a bound left out would turn the constraint off.
+  const formulas: EncodedFormula[] = [];
+  if (rule.type !== "any") {
+    const first = encode(0);
+    const second = flagged.takesTwo ? encode(1) : undefined;
+    if (first === undefined || (flagged.takesTwo && second === undefined)) {
+      return undefined;
+    }
+    formulas.push(first, ...(second === undefined ? [] : [second]));
+  }
+  const flags =
+    (flagged.flags | (formulas.length > 0 ? 1 << 24 : 0) | (formulas.length > 1 ? 1 << 25 : 0)) >>>
+    0;
+
+  return concatUint8Arrays([
+    // `fFormula` MUST be 0 when there is no formula.
+    encodeFrtHeader({ sqrefs: [ranges], ...(formulas.length > 0 ? { formulas } : {}) }),
+    new BinaryWriter().writeUint32(flags).toUint8Array(),
+    ...[rule.errorTitle, rule.error, rule.promptTitle, rule.prompt].map(value =>
+      encodeNullableWideString(value === "" ? undefined : value)
+    )
+  ]);
+}
+
 /**
  * Read a `BrtDVal`, or `undefined` when the payload does not decode.
  *
@@ -322,10 +460,13 @@ export function readValidation(
       return undefined;
     }
     const count = reader.readInt32();
-    if (count < 1 || count >= 8192) {
+    if (count < 1) {
       // `-1` is the specification's "null array" and `0` its "empty"; `BrtDVal` permits neither.
       return undefined;
     }
+    // More than the 8,191 ranges the specification allows is read rather than dropped: Excel opens such a record and
+    // applies the rule to all of them, and this library wrote them until its writer learnt to split. A count the payload
+    // cannot hold fails the read below, so it costs nothing to accept.
     const ranges: string[] = [];
     for (let index = 0; index < count; index++) {
       ranges.push(rangeReference(readSheetRange(reader, "BrtDVal")));
@@ -356,6 +497,77 @@ export function readValidation(
       flags,
       { errorTitle, error, promptTitle, prompt },
       formulas,
+      date1904
+    );
+    return rule === undefined ? undefined : { ranges, rule };
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Read a `BrtDVal14` (MS-XLSB 2.4.357), or `undefined` when the payload does not decode.
+ *
+ * Where Excel keeps a validation whose formula refers to another sheet, between `BrtBeginDVals14` and
+ * `BrtEndDVals14`: `DVParsedFormula` cannot hold a reference to another sheet, so such a rule has no `BrtDVal`. It is
+ * the same rule — the same flag word and `DValStrings` — but a *future record*, so its ranges and formulas sit in the
+ * `FRTHeader` in front of the flags:
+ *
+ * ```text
+ * FRTHeader    flags (fRef, fSqref, fFormula, fRelID), then the blocks they claim:
+ *                FRTSqrefs    csqref = 1, then one FRTSqref: flags, UncheckedSqRfX
+ *                FRTFormulas  cformula = fDVMinFmla + fDVMaxFmla, then each FRTFormula: flags, cce, cb, rgce, rgcb
+ * flags        BrtDVal's, plus fDVMinFmla (bit 24) and fDVMaxFmla (bit 25)
+ * DValStrings  errorTitle, error, promptTitle, prompt
+ * ```
+ *
+ * Only `BrtDVal` was read, so every such rule in an XLSB was dropped without a word; and only `BrtDVal` was
+ * written, so a workbook holding one could not be saved as XLSB at all.
+ */
+export function readValidation14(
+  payload: Uint8Array,
+  part: string,
+  context: PtgContext = {},
+  date1904 = false
+): SheetValidation | undefined {
+  try {
+    const reader = new XlsbReader(payload, 0, part);
+    // The rule's ranges are its one `FRTSqref`; its formulas the `FRTFormulas`, decoded below, once the type and the
+    // ranges say which role and which anchor they decode against.
+    const header = readFrtHeader(reader, "BrtDVal14");
+    const parsed = header.sqrefs[0] ?? [];
+    const ranges = parsed.map(range => rangeReference(range));
+    const flags = reader.readUint32();
+    const type = validationTypeOf(flags);
+    if (type === undefined || ranges.length === 0) {
+      return undefined;
+    }
+    const errorTitle = readNullableWideString(reader, part);
+    const error = readNullableWideString(reader, part);
+    const promptTitle = readNullableWideString(reader, part);
+    const prompt = readNullableWideString(reader, part);
+
+    // Anchored as `BrtDVal`'s are: at the top-left of the bounding box of all the rule's ranges.
+    const formulaContext: PtgContext = {
+      ...context,
+      origin: boundingTopLeft(parsed),
+      role: type === "list" ? "list" : "validation"
+    };
+    const texts: string[] = [];
+    for (const { rgce, extra } of header.formulas) {
+      if (rgce.length === 0) {
+        continue;
+      }
+      const decoded = formulaText(rgce, formulaContext, `${part} data validation formula`, extra);
+      // `FRTDVParsedFormula14` may not contain `PtgExp`; such a bound is unreadable, as in `readFormulaField`.
+      if (typeof decoded === "string") {
+        texts.push(decoded);
+      }
+    }
+    const rule = validationRuleFromFlags(
+      flags,
+      { errorTitle, error, promptTitle, prompt },
+      texts,
       date1904
     );
     return rule === undefined ? undefined : { ranges, rule };
@@ -410,13 +622,24 @@ function encodeFormulaField(
   if (formula === undefined) {
     return encodeParsedFormula(new Uint8Array(0));
   }
+  const encoded = formulaTokens(formula, type, context, where, date1904);
+  return encoded === undefined ? undefined : encodeParsedFormula(encoded.rgce, encoded.extra);
+}
+
+/** One model formula as tokens, or `undefined` when it is empty or cannot be encoded — see {@link encodeFormulaField}. */
+function formulaTokens(
+  formula: string | number | Date,
+  type: DataValidationRule["type"],
+  context: PtgContext,
+  where: string,
+  date1904: boolean
+): EncodedFormula | undefined {
   const text = validationFormulaText(formula, type, date1904);
   if (text === undefined) {
     return undefined;
   }
   try {
-    const encoded = encodeFormula(text, context, where);
-    return encodeParsedFormula(encoded.rgce, encoded.extra);
+    return encodeFormula(text, context, where);
   } catch {
     // A formula this library cannot tokenise. Reported by the caller as a lost validation.
     return undefined;

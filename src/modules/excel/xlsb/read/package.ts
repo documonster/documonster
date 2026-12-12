@@ -79,6 +79,7 @@ import { setWidth as setColumnWidth } from "@excel/surface/column";
 import { setHeight as setRowHeight } from "@excel/surface/row";
 import type { Style } from "@excel/types";
 import { decodeCell, encodeCol } from "@excel/utils/address";
+import { resolveColumnRanges } from "@excel/utils/column-ranges";
 import { containerReadError, containerReadLimits } from "@excel/utils/container-errors";
 import type { ContainerReadOptions } from "@excel/utils/container-errors";
 import { mediaFromDrawingAnchors } from "@excel/utils/drawing-utils";
@@ -105,6 +106,7 @@ import {
 } from "@excel/xlsb/cell-styles";
 import { readCommentsPart } from "@excel/xlsb/comments";
 import { XLSB_WORKBOOK_PART as WORKBOOK_PART } from "@excel/xlsb/detect";
+import { readDxf } from "@excel/xlsb/dxf";
 import { readExternalLinkPart } from "@excel/xlsb/external-links";
 import { formulaText } from "@excel/xlsb/formula/ptg";
 import { readDynamicArrayCellMetadata } from "@excel/xlsb/metadata";
@@ -1053,7 +1055,10 @@ async function readInto(
     // Applied per column rather than through `setColumns`, which takes a *positional* array:
     // handing it `{ min: 4, max: 4 }` sets the fourth entry's width on the second column. A
     // `BrtColInfo` describes an inclusive range, so each column in it is set on its own.
-    for (const column of read.columns) {
+    //
+    // Where two records cover a column, the later one describes it, as Excel applies them (see `resolveColumnRanges`)
+    // — applied in turn, an earlier record's `hidden` survived a later one that left it clear.
+    for (const column of resolveColumnRanges(read.columns)) {
       for (let index = column.min; index <= column.max; index++) {
         setColumnWidth(worksheet, index, column.widthCharacters);
         const style = styleWithNumberFormatId(styles, column.styleIndex);
@@ -1226,9 +1231,20 @@ async function readInto(
           // `dxfId` resolved to the style it names, and dropped afterwards: the model's rule holds a `style`,
           // and leaving the index behind would be a field nothing reads pointing into a table that is rebuilt
           // from scratch on the next write.
+          //
+          // A rule from the `x14` extension holds its format itself (`inlineDxf`), which wins over the styles part's
+          // copy of it.
           rules: block.rules.map(rule => {
-            const { dxfId, ...rest } = rule as { dxfId?: number };
-            const style = dxfId === undefined ? undefined : styles?.dxfs[dxfId];
+            const { dxfId, inlineDxf, ...rest } = rule as {
+              dxfId?: number;
+              inlineDxf?: Uint8Array;
+            };
+            const style =
+              inlineDxf !== undefined && styles?.formatById !== undefined
+                ? readDxf(inlineDxf, styles.formatById).style
+                : dxfId === undefined
+                  ? undefined
+                  : styles?.dxfs[dxfId];
             return style === undefined ? rest : { ...rest, style };
           })
         }));

@@ -474,6 +474,65 @@ class BufferedCodec extends EventEmitter {
 }
 
 // =============================================================================
+// Stored-block Codec - DEFLATE at level 0, incrementally
+// =============================================================================
+
+/**
+ * DEFLATE at level 0 — stored blocks — written as the input arrives. A `CompressionStream` takes no level, so given
+ * level 0 it compressed what the caller asked to store, as `compress` and `compressSync` do not: the three disagreed.
+ * Storing needs no compressor, so this one is `SyncDeflater`'s, and holds nothing back but its block framing.
+ */
+class StoredBlockCodec extends EventEmitter {
+  private readonly deflater = new PureJsSyncDeflater(0);
+  private ended = false;
+
+  write(chunk: Uint8Array, callback?: StreamCallback): boolean {
+    if (this.ended) {
+      handleError(this, new Error(WRITE_AFTER_END_ERROR), callback);
+      return false;
+    }
+    try {
+      const out = this.deflater.write(chunk);
+      if (out.length > 0) {
+        this.emit("data", out);
+      }
+      if (callback) {
+        queueMicrotask(callback);
+      }
+      return true;
+    } catch (err) {
+      handleError(this, err, callback);
+      return false;
+    }
+  }
+
+  end(callback?: StreamCallback): void {
+    if (this.ended) {
+      callback?.();
+      return;
+    }
+    this.ended = true;
+    try {
+      const tail = this.deflater.finish();
+      if (tail.length > 0) {
+        this.emit("data", tail);
+      }
+      this.emit("end");
+      callback?.();
+    } catch (err) {
+      handleError(this, err, callback);
+    }
+  }
+
+  destroy(err?: Error): void {
+    this.ended = true;
+    if (err) {
+      this.emit("error", err);
+    }
+  }
+}
+
+// =============================================================================
 // Factory - select best codec based on environment and options
 // =============================================================================
 
@@ -490,6 +549,11 @@ function createStreamCodec(
       level,
       options.allowTransfer
     );
+  }
+
+  // Level 0 stores: nothing for a compressor to do, and a `CompressionStream` cannot be told not to compress.
+  if (type === "deflate" && level === 0) {
+    return new StoredBlockCodec();
   }
 
   // Use native CompressionStream/DecompressionStream when the required

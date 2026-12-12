@@ -1307,7 +1307,11 @@ class StylesXform extends BaseXform {
     return this.dxfIds?.get(style) ?? this.appendDxf(style);
   }
 
-  private appendDxf(style: DxfStyle): number {
+  /**
+   * A differential format as it is written where it stands rather than through `<dxfs>` — an `x14:cfRule`'s
+   * `x14:dxf` — with its number format registered in `<numFmts>`, as one in the table's would be.
+   */
+  addInlineDxfStyle(style: DxfStyle): DxfStyle {
     refuseDifferentialNumFmtId(style);
     // **The written entry is a copy; the caller's style is never touched.** `formatId` is an allocation of
     // *this* write — it depends on which other formats the workbook registered first — so it belongs to the
@@ -1315,12 +1319,16 @@ class StylesXform extends BaseXform {
     // is routinely shared: two workbooks written concurrently with one constant `{ numFmt: "0.0%" }` each
     // overwrote the other's id between preparing and rendering, and one of them shipped a `<dxf>` naming a
     // `numFmtId` its own `<numFmts>` never declared.
-    const entry: DxfStyle = style.numFmt
+    return style.numFmt
       ? {
           ...style,
           formatId: this._addNumFmtStr(numFmtCode(style.numFmt))
         }
       : style;
+  }
+
+  private appendDxf(style: DxfStyle): number {
+    const entry = this.addInlineDxfStyle(style);
 
     const dxfId = this.model.dxfs!.push(entry) - 1;
     this.dxfIds ??= new Map();

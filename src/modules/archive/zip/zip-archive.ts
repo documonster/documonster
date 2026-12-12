@@ -39,13 +39,7 @@ import type { ZipTimestampMode } from "@archive/zip-spec/timestamps";
 import type { ZipPathOptions } from "@archive/zip-spec/zip-path";
 import { normalizeZipPath } from "@archive/zip-spec/zip-path";
 import type { Zip64Mode } from "@archive/zip-spec/zip-records";
-import {
-  buildDataDescriptor,
-  FLAG_DATA_DESCRIPTOR,
-  UINT16_MAX,
-  UINT32_MAX,
-  writeLocalFileHeaderInto
-} from "@archive/zip-spec/zip-records";
+import { UINT16_MAX, UINT32_MAX, writeLocalFileHeaderInto } from "@archive/zip-spec/zip-records";
 import type { ZipOperation, ZipProgress, ZipStreamOptions } from "@archive/zip/progress";
 import { ZipDeflateFile } from "@archive/zip/stream";
 import type { ZipCentralDirectoryEntryInput } from "@archive/zip/writer-core";
@@ -468,7 +462,10 @@ export class ZipArchive {
         ctime: input.options?.ctime,
         birthTime: input.options?.birthTime,
         timestamps: this._options.timestamps,
-        useDataDescriptor: true,
+        // The output is held in memory, so the header is written once the data is (below), with its CRC and sizes,
+        // rather than ahead of it with zeros and a data descriptor after: a STORED entry laid out that way is one
+        // SheetJS and Java's `ZipInputStream` cannot read.
+        useDataDescriptor: false,
         deflate,
         codec: input.options?.encoding ?? this._options.encoding
       });
@@ -478,20 +475,8 @@ export class ZipArchive {
         throw new Error("ZIP64 required for offsets");
       }
 
-      const localHeader = new Uint8Array(30 + meta.nameBytes.length + meta.extraField.length);
-      const view = new DataView(localHeader.buffer, localHeader.byteOffset, localHeader.byteLength);
-      writeLocalFileHeaderInto(localHeader, view, 0, {
-        fileName: meta.nameBytes,
-        extraField: meta.extraField,
-        flags: meta.flags,
-        compressionMethod: meta.compressionMethod,
-        dosTime: meta.dosTime,
-        dosDate: meta.dosDate,
-        crc32: 0,
-        compressedSize: 0,
-        uncompressedSize: 0
-      });
-      out.append(localHeader);
+      // The entry's bytes, held until its header can be written with their CRC and sizes.
+      const data: Uint8Array[] = [];
 
       let crcState = 0xffffffff;
       let uncompressedSize = 0;
@@ -505,7 +490,7 @@ export class ZipArchive {
           crcState = crc32Update(crcState, chunk);
           uncompressedSize += chunk.length;
           compressedSize += chunk.length;
-          out.append(chunk);
+          data.push(chunk);
         }
       } else {
         const cs = new CompressionStream("deflate-raw");
@@ -519,7 +504,7 @@ export class ZipArchive {
               return;
             }
             compressedSize += value.length;
-            out.append(value);
+            data.push(value);
           }
         })();
 
@@ -550,17 +535,37 @@ export class ZipArchive {
 
       const crc32 = crc32Finalize(crcState);
 
+      const localHeader = new Uint8Array(30 + meta.nameBytes.length + meta.extraField.length);
+      writeLocalFileHeaderInto(
+        localHeader,
+        new DataView(localHeader.buffer, localHeader.byteOffset, localHeader.byteLength),
+        0,
+        {
+          fileName: meta.nameBytes,
+          extraField: meta.extraField,
+          flags: meta.flags,
+          compressionMethod: meta.compressionMethod,
+          dosTime: meta.dosTime,
+          dosDate: meta.dosDate,
+          crc32,
+          compressedSize,
+          uncompressedSize
+        }
+      );
+      out.append(localHeader);
+      for (const chunk of data) {
+        out.append(chunk);
+      }
+
       if (uncompressedSize > UINT32_MAX || compressedSize > UINT32_MAX || out.length > UINT32_MAX) {
         throw new Error("ZIP64 required for sizes");
       }
-
-      out.append(buildDataDescriptor(crc32, compressedSize, uncompressedSize));
 
       cdEntries.push({
         fileName: meta.nameBytes,
         extraField: meta.extraField,
         comment: meta.commentBytes,
-        flags: (meta.flags | FLAG_DATA_DESCRIPTOR) >>> 0,
+        flags: meta.flags,
         crc32,
         compressedSize,
         uncompressedSize,

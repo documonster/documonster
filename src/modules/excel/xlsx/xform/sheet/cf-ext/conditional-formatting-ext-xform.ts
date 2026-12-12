@@ -1,6 +1,12 @@
+import { missingRuleFormula } from "@excel/core/conditional-formula";
+import { addKeptAttributes, keepAttributes, withKeptAttributes } from "@excel/core/kept-attributes";
 import { CompositeXform } from "@excel/xlsx/xform/composite-xform";
+import { KEPT_ATTRIBUTE_DEFAULTS } from "@excel/xlsx/xform/kept-attribute-defaults";
 import { CfRuleExtXform } from "@excel/xlsx/xform/sheet/cf-ext/cf-rule-ext-xform";
 import { SqrefExtXform } from "@excel/xlsx/xform/sheet/cf-ext/sqref-ext-xform";
+import type { ParseOpenTag } from "@xml/types";
+
+const NONE: ReadonlySet<string> = new Set();
 
 class ConditionalFormattingExtXform extends CompositeXform {
   sqRef: SqrefExtXform;
@@ -19,22 +25,33 @@ class ConditionalFormattingExtXform extends CompositeXform {
     return "x14:conditionalFormatting";
   }
 
-  prepare(model) {
-    model.rules.forEach(rule => {
-      this.cfRule.prepare(rule);
-    });
+  /**
+   * The rules written here. One that states its condition only through formulas and has none is left out, as the
+   * classic writer leaves it out, and the package writer reports it (see `missingRuleFormula`).
+   */
+  static writtenRules(model) {
+    return model.rules.filter(
+      rule => CfRuleExtXform.isExt(rule) && missingRuleFormula(rule) === undefined
+    );
   }
 
   render(xmlStream, model) {
-    if (!model.rules.some(CfRuleExtXform.isExt)) {
+    const rules = ConditionalFormattingExtXform.writtenRules(model);
+    if (rules.length === 0) {
       return;
     }
 
+    // `pivot` is the block's, as on `<conditionalFormatting>` — kept from either element under the same name.
     xmlStream.openNode(this.tag, {
+      ...addKeptAttributes({}, model, "conditionalFormatting"),
       "xmlns:xm": "http://schemas.microsoft.com/office/excel/2006/main"
     });
 
-    model.rules.filter(CfRuleExtXform.isExt).forEach(rule => this.cfRule.render(xmlStream, rule));
+    rules.forEach(rule => {
+      // A derived formula is written relative to the range's top-left cell, as the classic writer writes it.
+      rule.ref = model.ref;
+      this.cfRule.render(xmlStream, rule);
+    });
 
     // for some odd reason, Excel needs the <xm:sqref> node to be after the rules
     this.sqRef.render(xmlStream, model.ref);
@@ -42,10 +59,14 @@ class ConditionalFormattingExtXform extends CompositeXform {
     xmlStream.closeNode();
   }
 
-  createNewModel() {
-    return {
-      rules: []
-    };
+  createNewModel({ attributes }: ParseOpenTag) {
+    // `pivot` — the block applies to a pivot table — kept as the classic element keeps it. Not read, so an `x14`
+    // block scoped to a pivot table came back as one scoped to its cells.
+    return withKeptAttributes(
+      { rules: [] },
+      "conditionalFormatting",
+      keepAttributes(attributes, NONE, KEPT_ATTRIBUTE_DEFAULTS.conditionalFormatting)
+    );
   }
 
   onParserClose(name, parser) {

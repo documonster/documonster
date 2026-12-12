@@ -128,6 +128,11 @@ export interface StyleTable {
    * displayed nothing — harder to notice than a missing rule, because Excel still lists it.
    */
   readonly dxfs: readonly (Partial<Style> | undefined)[];
+  /**
+   * A number-format id as its format code: the part's own `BrtFmt`, else the built-in code — for a differential format
+   * read outside this part, as a `BrtBeginCFRule14` holds its own.
+   */
+  readonly formatById?: (id: number) => string | undefined;
   /** Font for each cell-format index, or `undefined` where the entry is the default font. */
   readonly fonts: readonly (Partial<Font> | undefined)[];
   /** Fill for each cell-format index, or `undefined` where the entry is the default (no) fill. */
@@ -462,6 +467,7 @@ export function createStylesReader(part: string): {
       normalFormat: styleXfFormats[0],
       ...namedStyleLinks(namedStyles, styleXfFormats, cellParents),
       dxfs,
+      formatById,
       fonts,
       fills,
       borders,

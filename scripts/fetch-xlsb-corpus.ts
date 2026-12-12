@@ -19,7 +19,7 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import process from "node:process";
 
-import { XLSB_CORPUS } from "../src/modules/excel/xlsb/corpus/manifest.ts";
+import { XLSB_CORPUS, XLSB_CORPUS_TWINS } from "../src/modules/excel/xlsb/corpus/manifest.ts";
 import { XLSB_CORPUS_CACHE } from "../src/modules/excel/xlsb/corpus/paths.ts";
 
 function digest(bytes: Uint8Array): string {
@@ -42,7 +42,9 @@ let fetched = 0;
 let skipped = 0;
 const problems: string[] = [];
 
-for (const entry of XLSB_CORPUS) {
+const ENTRIES = [...XLSB_CORPUS, ...XLSB_CORPUS_TWINS];
+
+for (const entry of ENTRIES) {
   const path = join(XLSB_CORPUS_CACHE, entry.name);
   if (await cached(path, entry.sha256)) {
     skipped++;
@@ -79,9 +81,9 @@ if (problems.length > 0) {
   process.exit(1);
 }
 
-const bytes = XLSB_CORPUS.reduce((total, entry) => total + entry.bytes, 0);
+const bytes = ENTRIES.reduce((total, entry) => total + entry.bytes, 0);
 console.log(
-  `✓ corpus:xlsb — ${XLSB_CORPUS.length} fixture(s) in ${XLSB_CORPUS_CACHE} ` +
+  `✓ corpus:xlsb — ${ENTRIES.length} fixture(s) in ${XLSB_CORPUS_CACHE} ` +
     `(${fetched} fetched, ${skipped} already cached, ${(bytes / 1024).toFixed(0)} KiB), ` +
     `every digest verified.`
 );

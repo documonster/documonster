@@ -80,6 +80,9 @@ export interface ZipExtraFields {
   compressedSize?: number;
   offsetToLocalFileHeader?: number;
 
+  /** Whether the field holds a ZIP64 extended-information record (0x0001), whatever it states. */
+  zip64?: true;
+
   /** ZIP64 exact values (when present in extra field). */
   uncompressedSize64?: bigint;
   compressedSize64?: bigint;
@@ -199,6 +202,7 @@ export function parseZipExtraFields(extraField: Uint8Array, vars: ZipVars): ZipE
 
     if (signature === 0x0001) {
       // ZIP64 extended information.
+      extra.zip64 = true;
       // Field presence and order depends on which values are 0xFFFFFFFF in the header.
       let cursor = dataStart;
 

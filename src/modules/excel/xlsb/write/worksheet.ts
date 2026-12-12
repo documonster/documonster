@@ -9,8 +9,11 @@
  */
 import type { HeaderFooter, IgnoredError, Margins } from "@excel/types";
 import { encodeCol } from "@excel/utils/address";
+import type { CfPriorities } from "@excel/utils/cf-priorities";
 import { slideFormula } from "@excel/utils/shared-formula";
+import { namesAnotherSheet } from "@excel/utils/sheet-references";
 import type { ColorResolver } from "@excel/utils/workbook-colors";
+import { planX14 } from "@excel/utils/x14-conditional-formats";
 import {
   COLUMN_WIDTH_UNITS,
   encodeBiffRecords,
@@ -25,9 +28,10 @@ import {
   conditionalFormattingRecords,
   type SheetConditionalFormatting
 } from "@excel/xlsb/conditional-format";
+import { conditionalFormatting14Records } from "@excel/xlsb/conditional-format-14";
 import {
   dataValidationHeader,
-  encodeValidation,
+  encodeValidationRecord,
   type SheetValidation
 } from "@excel/xlsb/data-validation";
 import {
@@ -44,6 +48,7 @@ import { encodeDrawing } from "@excel/xlsb/drawing";
 import { encodeAutoFilter, encodeIgnoredError } from "@excel/xlsb/filter";
 import { filterCriteriaRecords } from "@excel/xlsb/filter-criteria";
 import type { PtgContext } from "@excel/xlsb/formula/ptg";
+import { encodeFrtHeader, frtProductVersion } from "@excel/xlsb/frt-header";
 import { encodeHeaderFooter, hasHeaderFooter } from "@excel/xlsb/header-footer";
 import { encodeBreak, type SheetBreak } from "@excel/xlsb/page-breaks";
 import {
@@ -292,7 +297,7 @@ export interface WriteWorksheetPartOptions {
     readonly fromSource?: (sourceId: number) => number | undefined;
   };
   /** Hands out the next workbook-unique `iPri`. */
-  readonly nextCfPriority?: (stated: number | undefined) => number;
+  readonly nextCfPriority?: CfPriorities;
   /** Sparkline groups, each with the cells its sparklines occupy and the ranges they plot. */
   readonly sparklineGroups?: readonly SheetSparklineGroup[];
   /** The sheet's own name, which a sparkline's data formula has to be qualified with. */
@@ -607,16 +612,38 @@ export function worksheetEpilogueRecords(
 
   // Conditional formatting, **before** the data validations. The XLSX worksheet xform carries that
   // constraint as a comment on its own render call — it is a schema ordering, not a preference.
+  // A rule the classic records cannot hold — and the Excel 2010 half of a data bar — goes in the `x14` extension,
+  // among the future records at the end of the sheet (`x14Formatting`, below). Where each rule goes, its GUID and its
+  // priority are decided once, in the sheet's order, for both; the extension is encoded first, so a classic bar names
+  // its half only when that half was written. The converse cannot arise: a bar has a half only when nothing in it names
+  // a sheet (`decideX14Placement`), and then whatever stops its classic record stops its half too.
+  let x14Formatting: readonly Emitted[] = [];
   if (dxfIndex !== undefined && nextCfPriority !== undefined) {
+    const plan = planX14(conditionalFormattings, namesAnotherSheet);
+    const priorities = nextCfPriority(
+      conditionalFormattings.flatMap(block => (block.rules ?? []) as readonly object[])
+    );
+    const priorityOf = (rule: object) => priorities.get(rule)!;
+    const extension = conditionalFormatting14Records(
+      conditionalFormattings,
+      dxfIndex,
+      formulaContext,
+      priorityOf,
+      resolveColor,
+      plan
+    );
     const formatting = conditionalFormattingRecords(
       conditionalFormattings,
       dxfIndex,
       formulaContext,
-      nextCfPriority,
-      resolveColor
+      priorityOf,
+      resolveColor,
+      plan,
+      extension.halves
     );
     records.push(...formatting.records);
-    unsupported.push(...formatting.lost);
+    unsupported.push(...formatting.lost, ...extension.lost);
+    x14Formatting = extension.records;
   }
 
   // Before the hyperlinks, which is where XLSX puts `<dataValidations>` too — after the conditional
@@ -627,13 +654,19 @@ export function worksheetEpilogueRecords(
   // follow and a reader walks off the end of the collection.
   // One that cannot is reported: `encodeValidation` returns rather than throws so that the sheet survives, and
   // dropping it here without a word was a loss `unsupported: "error"` never refused.
+  //
+  // A rule whose formula names another sheet goes in `BrtDVal14` instead, which `DVALS14` collects among the future
+  // records at the end of the sheet — see `encodeValidationRecord`.
   const encodedValidations: Uint8Array[] = [];
+  const encodedValidations14: Uint8Array[] = [];
   for (const validation of validations) {
-    const bytes = encodeValidation(validation, formulaContext, "data validation", date1904);
-    if (bytes === undefined) {
+    const encoded = encodeValidationRecord(validation, formulaContext, "data validation", date1904);
+    if (encoded === undefined) {
       unsupported.push(`${validation.ranges.join(" ")}: data validation`);
     } else {
-      encodedValidations.push(bytes);
+      for (const { name, payload } of encoded) {
+        (name === "BrtDVal" ? encodedValidations : encodedValidations14).push(payload);
+      }
     }
   }
   if (encodedValidations.length > 0) {
@@ -778,6 +811,22 @@ export function worksheetEpilogueRecords(
   // grammar (MS-XLSB §2.1.7.62) collects every future-record collection in `FRTWORKSHEET`, which follows
   // `[LISTPARTS]` and precedes only `BrtEndSheet`. They used to sit ahead of `BrtDrawing`, placed by inference
   // from a reference workbook that had no drawing to be ahead of.
+  //
+  // `CONDITIONALFORMATTINGS`, `DVALS14`, then `SPARKLINEGROUPS`: `FRTWORKSHEET` lists its collections in that order.
+  records.push(...x14Formatting);
+  if (encodedValidations14.length > 0) {
+    records.push(
+      record("BrtFRTBegin", frtProductVersion()),
+      // An `FRTBlank`, then the same `DVals` as `BrtBeginDVals` (MS-XLSB 2.4.56).
+      record(
+        "BrtBeginDVals14",
+        concatUint8Arrays([encodeFrtHeader(), dataValidationHeader(encodedValidations14.length)])
+      ),
+      ...encodedValidations14.map(bytes => record("BrtDVal14", bytes)),
+      record("BrtEndDVals14"),
+      record("BrtFRTEnd")
+    );
+  }
   records.push(...sparklineRecords(sparklineGroups, formulaContext, sheetName, resolveColor));
   records.push(record("BrtEndSheet"));
   return records;

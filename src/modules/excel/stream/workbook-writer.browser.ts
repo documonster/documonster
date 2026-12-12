@@ -940,7 +940,11 @@ export abstract class WorkbookWriterBase<TWorksheetWriter extends WorksheetWrite
       batch: !this._trueStreaming
     });
 
-    const zipFile = new ZipDeflate(path, { level: this.compressionLevel });
+    // An OOXML package: no STORED entry with its sizes after the data — see `storedDataDescriptor`.
+    const zipFile = new ZipDeflate(path, {
+      level: this.compressionLevel,
+      storedDataDescriptor: false
+    });
     this.zip.add(zipFile);
 
     let resolveZipCompletion!: () => void;
@@ -977,7 +981,10 @@ export abstract class WorkbookWriterBase<TWorksheetWriter extends WorksheetWrite
 
   /** @deprecated Internal; not part of the public API. Removed in 1.0. */
   protected _addFile(data: string | Uint8Array, name: string, base64?: boolean): void {
-    const zipFile = new ZipDeflate(name, { level: this.compressionLevel });
+    const zipFile = new ZipDeflate(name, {
+      level: this.compressionLevel,
+      storedDataDescriptor: false
+    });
     this.zip.add(zipFile);
 
     let buffer: Uint8Array;

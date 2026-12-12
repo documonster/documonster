@@ -58,6 +58,11 @@ const RULES = [
   }
 ];
 const SECOND = [{ type: "expression", formulae: ["C1<0"], style: { font: { bold: true } } }];
+// The `x14` extension: a rule naming another sheet, and a data bar with an Excel 2010 half.
+const X14 = [
+  { type: "expression", formulae: ["Other!$A$1>0"], style: { font: { bold: true } } },
+  { type: "dataBar", cfvo: [{ type: "autoMin" }, { type: "max" }], axisPosition: "middle" }
+];
 
 const OPTIONS = { autoFilter: "A1:C5" } as const;
 const PROTECTION = { selectLockedCells: true, formatCells: true } as const;
@@ -66,11 +71,13 @@ const IGNORED = { ref: "A1:A3", numberStoredAsText: true };
 async function buffered(): Promise<Uint8Array> {
   const workbook = Workbook.create();
   const sheet = Workbook.addWorksheet(workbook, "S", OPTIONS as never);
+  Workbook.addWorksheet(workbook, "Other");
   Cell.setValue(sheet, "A1", { text: "link", hyperlink: "https://example.com/" } as never);
   Cell.setValue(sheet, "A2", { text: "in", hyperlink: "#S!B2" } as never);
   Cell.setValue(sheet, "B1", 5);
   ConditionalFormatting.add(sheet, { ref: "B1:B5 C1:C5", rules: RULES } as never);
   ConditionalFormatting.add(sheet, { ref: "D1:D3", rules: SECOND } as never);
+  ConditionalFormatting.add(sheet, { ref: "E1:E3", rules: X14 } as never);
   await Worksheet.protect(sheet, PROTECTION as never);
   (sheet as unknown as { ignoredErrors: unknown[] }).ignoredErrors.push(IGNORED);
   return Workbook.toBuffer(workbook, { format: "xlsb" });
@@ -80,6 +87,7 @@ async function streamed(): Promise<{ bytes: Uint8Array; unsupported: readonly st
   const file = join(dir, "streamed.xlsb");
   const writer = new Stream.WorkbookWriter({ filename: file, format: "xlsb" });
   const sheet = writer.addWorksheet("S", OPTIONS as never);
+  writer.addWorksheet("Other");
   Stream.setCellValue(sheet.getCell("A1"), {
     text: "link",
     hyperlink: "https://example.com/"
@@ -88,6 +96,7 @@ async function streamed(): Promise<{ bytes: Uint8Array; unsupported: readonly st
   Stream.setCellValue(sheet.getCell("B1"), 5);
   sheet.addConditionalFormatting({ ref: "B1:B5 C1:C5", rules: RULES } as never);
   sheet.addConditionalFormatting({ ref: "D1:D3", rules: SECOND } as never);
+  sheet.addConditionalFormatting({ ref: "E1:E3", rules: X14 } as never);
   await sheet.protect(PROTECTION as never);
   sheet.ignoredErrors.push(IGNORED as never);
   sheet.commit();
@@ -142,13 +151,14 @@ describe("streamed XLSB sheet features", () => {
     const { bytes, unsupported } = await streamed();
     expect(unsupported).toEqual([]);
     const expected = await epilogue(reference);
-    expect(expected.some(record => record.startsWith("BrtBeginCFRule"))).toBe(true);
+    expect(expected.some(record => record.startsWith("BrtBeginCFRule "))).toBe(true);
+    expect(expected.some(record => record.startsWith("BrtBeginCFRule14 "))).toBe(true);
     expect(await epilogue(bytes)).toEqual(expected);
   });
 
   it("reads back what the buffered writer's output reads back as", async () => {
     const reference = await features(await buffered());
-    expect(reference.conditionalFormattings).toHaveLength(2);
+    expect(reference.conditionalFormattings).toHaveLength(3);
     expect(reference.hyperlinks).toHaveLength(2);
     expect(reference.autoFilter).toBeDefined();
     expect(await features((await streamed()).bytes)).toEqual(reference);

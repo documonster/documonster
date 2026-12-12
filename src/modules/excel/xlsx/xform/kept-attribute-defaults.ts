@@ -182,7 +182,7 @@ export const KEPT_ATTRIBUTE_DEFAULTS: Readonly<Record<string, Readonly<Record<st
     gte: "true"
   },
   iconSet: {
-    iconSet: "3TrafficLights",
+    iconSet: "3TrafficLights1",
     showValue: "true",
     percent: "true",
     reverse: "false"

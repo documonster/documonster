@@ -27,7 +27,11 @@ import { dateToZipDos } from "@archive/zip-spec/timestamps";
 import type { ZipEntryRecord } from "@archive/zip-spec/zip-entry-info";
 import type { ZipPathOptions } from "@archive/zip-spec/zip-path";
 import type { Zip64Mode } from "@archive/zip-spec/zip-records";
-import { FLAG_DATA_DESCRIPTOR, FLAG_ENCRYPTED } from "@archive/zip-spec/zip-records";
+import {
+  FLAG_DATA_DESCRIPTOR,
+  FLAG_ENCRYPTED,
+  withoutZip64ExtraField
+} from "@archive/zip-spec/zip-records";
 import type { ZipOperation, ZipProgress, ZipStreamOptions } from "@archive/zip/progress";
 import { ZipDeflateFile, ZipRawFile } from "@archive/zip/stream";
 import type { ZipRawEntry, ZipEntry } from "@archive/zip/zip-bytes";
@@ -209,7 +213,7 @@ function buildPreservedRawEntry(
     ...preservedDos(info),
     comment: info.comment,
     encoding,
-    extraField: info.extraField,
+    extraField: info.extraField && withoutZip64ExtraField(info.extraField),
     flags: flags || undefined,
     externalAttributes: info.externalAttributes,
     versionMadeBy: info.versionMadeBy
@@ -563,7 +567,7 @@ export class ZipEditor {
       compressionMethod: info.compressionMethod,
       flags: getPreservedBaseFlags(info),
       comment: encodeZipStringWithCodec(info.comment, this._stringCodec),
-      extraField: info.extraField,
+      extraField: info.extraField && withoutZip64ExtraField(info.extraField),
       dosTime,
       dosDate,
       zip64,

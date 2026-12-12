@@ -29,6 +29,11 @@ function reasonOf(
 /**
  * `formattings` without the rules whose formulas cannot be written, each reported as `<prefix>range: …` — the prefix
  * being `Sheet!`, or nothing where the caller adds the sheet itself.
+ *
+ * **Every block and rule is a copy**, kept or not. The serialiser stamps its working fields onto the rules it writes —
+ * `priority`, `dxfId`, `x14Id`, `ref` — and these are the workbook's own rules, which `ConditionalFormatting.list`
+ * hands out: writing a workbook used to leave all four on them, so a write changed what the next read of the model
+ * returned. A shallow copy is enough, because the serialiser assigns fields of a rule and never edits a nested one.
  */
 export function writableConditionalFormattings<
   T extends {
@@ -44,10 +49,10 @@ export function writableConditionalFormattings<
       }
       return reason === undefined;
     });
-    if (rules.length === (block.rules ?? []).length) {
-      return [block];
+    if (rules.length === 0 && (block.rules ?? []).length > 0) {
+      return [];
     }
-    return rules.length === 0 ? [] : [{ ...block, rules }];
+    return [{ ...block, rules: rules.map(rule => ({ ...(rule as object) })) }];
   });
 }
 

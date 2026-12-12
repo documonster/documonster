@@ -372,6 +372,13 @@ const UNCHANGED_EITHER_WAY: readonly {
       "the rule is a `cellIs`, which none of these attributes of the average and top-N rules applies to"
   },
   {
+    label:
+      /^worksheet\/extLst\/ext\/conditionalFormattings\/conditionalFormatting\/cfRule@(?:aboveAverage|bottom|equalAverage|percent|activePresent)=/,
+    file: "relative-3d-references.excel.xlsx",
+    reason:
+      "the rules are expressions, which none of the average and top-N attributes applies to, and `activePresent` MUST be true only for a graphical rule with a formula (MS-XLSX 2.6.27), which these are not"
+  },
+  {
     label: /^styleSheet\/cellXfs\/xf\/alignment@(?:wrapText|shrinkToFit)=/,
     file: "inline-string-cells.xlsx",
     reason: "the probe reaches a format no cell, row or column of the workbook uses"

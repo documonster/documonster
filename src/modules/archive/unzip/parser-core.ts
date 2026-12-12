@@ -20,6 +20,7 @@ import {
   ZIP64_END_OF_CENTRAL_DIR_LOCATOR_SIG,
   ZIP64_END_OF_CENTRAL_DIR_SIG
 } from "@archive/zip-spec/zip-records";
+import { concatUint8Arrays } from "@utils/binary";
 
 // Shared parseBuffer() formats
 export const CRX_HEADER_FORMAT: [string, number][] = [
@@ -39,13 +40,6 @@ export const LOCAL_FILE_HEADER_FORMAT: [string, number][] = [
   ["uncompressedSize", 4],
   ["fileNameLength", 2],
   ["extraFieldLength", 2]
-];
-
-export const DATA_DESCRIPTOR_FORMAT: [string, number][] = [
-  ["dataDescriptorSignature", 4],
-  ["crc32", 4],
-  ["compressedSize", 4],
-  ["uncompressedSize", 4]
 ];
 
 export const CENTRAL_DIRECTORY_FILE_HEADER_FORMAT: [string, number][] = [
@@ -76,8 +70,6 @@ export const END_OF_CENTRAL_DIRECTORY_FORMAT: [string, number][] = [
   ["offsetToStartOfCentralDirectory", 4],
   ["commentLength", 2]
 ];
-
-export const DATA_DESCRIPTOR_SIGNATURE_BYTES = writeUint32LE(DATA_DESCRIPTOR_SIG);
 
 // Shared entry metadata helpers
 export interface ZipEntryVarsMeta {
@@ -241,11 +233,43 @@ export async function readLocalFileHeader(pull: PullFn): Promise<{
   return { vars, fileNameBuffer, extraFieldData };
 }
 
-export async function readDataDescriptor(pull: PullFn): Promise<DataDescriptorVars> {
-  const data = await pull(16);
-  return data.length >= 16
-    ? parseDataDescriptorVarsFast(data)
-    : parseBuffer<DataDescriptorVars>(data, DATA_DESCRIPTOR_FORMAT);
+/**
+ * Read a data descriptor (APPNOTE 4.3.9), of `format.layout` when the scan for it has found it, and otherwise with the
+ * sizes the local header says (`format.zip64`) and a signature if its first four bytes are one — "ZIP files may be
+ * encountered with or without this signature marking data descriptors". A descriptor without one was read as if it
+ * had, from four bytes too early, and the next record was then sought four bytes into the descriptor.
+ */
+export async function readDataDescriptor(
+  pull: PullFn,
+  format: { readonly zip64: boolean; readonly layout?: { signed: boolean; zip64: boolean } } = {
+    zip64: false
+  }
+): Promise<DataDescriptorVars> {
+  const head = await pull(4);
+  const signed =
+    format.layout?.signed ?? (head.length >= 4 && readUint32LE(head, 0) === DATA_DESCRIPTOR_SIG);
+  const zip64 = format.layout?.zip64 ?? format.zip64;
+  const rest = await pull((zip64 ? 20 : 12) - (signed ? 0 : 4));
+  const data = concatUint8Arrays([head, rest]);
+  const at = signed ? 4 : 0;
+  if (data.length < at + (zip64 ? 20 : 12)) {
+    return {
+      dataDescriptorSignature: null,
+      crc32: null,
+      compressedSize: null,
+      uncompressedSize: null
+    };
+  }
+  const size = (offset: number) =>
+    zip64
+      ? readUint32LE(data, offset) + readUint32LE(data, offset + 4) * 0x1_0000_0000
+      : readUint32LE(data, offset);
+  return {
+    dataDescriptorSignature: signed ? DATA_DESCRIPTOR_SIG : null,
+    crc32: readUint32LE(data, at),
+    compressedSize: size(at + 4),
+    uncompressedSize: size(at + (zip64 ? 12 : 8))
+  };
 }
 
 export async function consumeCentralDirectoryFileHeader(pull: PullFn): Promise<void> {
@@ -306,15 +330,6 @@ function parseLocalFileHeaderVarsFast(data: Uint8Array): EntryVars {
     uncompressedSize: readUint32LE(data, 18),
     fileNameLength: readUint16LEFromBytes(data, 22),
     extraFieldLength: readUint16LEFromBytes(data, 24)
-  };
-}
-
-function parseDataDescriptorVarsFast(data: Uint8Array): DataDescriptorVars {
-  return {
-    dataDescriptorSignature: readUint32LE(data, 0),
-    crc32: readUint32LE(data, 4),
-    compressedSize: readUint32LE(data, 8),
-    uncompressedSize: readUint32LE(data, 12)
   };
 }
 

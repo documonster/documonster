@@ -1,14 +1,21 @@
+import type { KeptAttributes } from "@excel/core/kept-attributes";
 import { renderSparklineGroups, parseSparklineGroups } from "@excel/core/sparkline";
 import type { SparklineGroup } from "@excel/core/sparkline";
 import type { BaseXform } from "@excel/xlsx/xform/base-xform";
 import { CompositeXform } from "@excel/xlsx/xform/composite-xform";
 import { PreservedSubtreeXform } from "@excel/xlsx/xform/preserved-xml-xform";
 import { ConditionalFormattingsExtXform } from "@excel/xlsx/xform/sheet/cf-ext/conditional-formattings-ext-xform";
+import { DataValidationsXform } from "@excel/xlsx/xform/sheet/data-validations-xform";
 import type { XmlSink } from "@xml/types";
 
-/** The worksheet `<extLst>` model: conditional-formatting and sparkline extensions. */
+/** The worksheet `<extLst>` model: conditional-formatting, data-validation and sparkline extensions. */
 interface ExtLstModel {
   conditionalFormattings?: unknown;
+  /**
+   * `x14:dataValidations`, read into the model `<dataValidations>` is read into — the sheet merges the two. Read only:
+   * the classic element holds every rule this one does.
+   */
+  x14DataValidations?: { model: DataValidationsXform["model"]; containerKept?: KeptAttributes };
   sparklineGroups?: SparklineGroup[];
   /** The worksheet's name, which qualifies a sparkline data range given without a sheet. */
   name?: string;
@@ -19,12 +26,16 @@ class ExtXform extends CompositeXform {
   declare public model: ExtLstModel;
   declare private conditionalFormattings: ConditionalFormattingsExtXform;
   declare private sparklineGroups: PreservedSubtreeXform;
+  declare private dataValidations: DataValidationsXform;
 
   constructor() {
     super();
     this.map = {
       "x14:conditionalFormattings": (this.conditionalFormattings =
         new ConditionalFormattingsExtXform()),
+      // Where Excel keeps a validation whose formula refers to another sheet. Not mapped, it reached no xform and the
+      // rule was dropped without a word — on read, and so from every file written afterwards.
+      "x14:dataValidations": (this.dataValidations = new DataValidationsXform("x14")),
       // **The reader half of the sparkline extension.** Only `x14:conditionalFormattings` was registered here,
       // so a `<x14:sparklineGroups>` child of an `<ext>` reached no xform and was discarded — every sparkline
       // in an XLSX was written correctly and lost on read. `SparklineExtXform.parse` existed and was covered by
@@ -45,10 +56,6 @@ class ExtXform extends CompositeXform {
     return this.conditionalFormattings.hasContent(model.conditionalFormattings);
   }
 
-  prepare(model: ExtLstModel): void {
-    this.conditionalFormattings.prepare(model.conditionalFormattings);
-  }
-
   render(xmlStream: XmlSink, model: ExtLstModel): void {
     xmlStream.openNode("ext", {
       uri: "{78C0D931-6437-407d-A8EE-F0AAD7539E65}",
@@ -65,6 +72,15 @@ class ExtXform extends CompositeXform {
   }
 
   onParserClose(name: string, parser: BaseXform): void {
+    if (name === "x14:dataValidations") {
+      this.model.x14DataValidations = {
+        model: this.dataValidations.model,
+        ...(this.dataValidations.containerKept === undefined
+          ? {}
+          : { containerKept: this.dataValidations.containerKept })
+      };
+      return;
+    }
     if (name === "x14:sparklineGroups") {
       // The raw subtree, turned into groups by the parser the model already had. An unparseable block leaves
       // the field absent rather than setting an empty array, so "no sparklines" and "sparklines this reader
@@ -139,10 +155,6 @@ class ExtLstXform extends CompositeXform {
 
   get tag(): string {
     return "extLst";
-  }
-
-  prepare(model: ExtLstModel, _options?: unknown): void {
-    this.ext.prepare(model);
   }
 
   hasContent(model: ExtLstModel): boolean {

@@ -890,7 +890,9 @@ export class DocumentWriter {
     const level = this._options.compressionLevel ?? 6;
     this._documentZipFile = new ZipDeflate(PartPath.Document, {
       level,
-      modTime: this._entryModTime()
+      modTime: this._entryModTime(),
+      // An OOXML package: no STORED entry with its sizes after the data — see `storedDataDescriptor`.
+      storedDataDescriptor: false
     });
     this._zip.add(this._documentZipFile);
 
@@ -1540,7 +1542,11 @@ export class DocumentWriter {
     const writtenParts: string[] = [];
     const addFile = (path: string, data: Uint8Array, compressionLevel = level): void => {
       writtenParts.push(path);
-      const file = new ZipDeflate(path, { level: compressionLevel, modTime });
+      const file = new ZipDeflate(path, {
+        level: compressionLevel,
+        modTime,
+        storedDataDescriptor: false
+      });
       this._zip.add(file);
       this._trackCompression(file.push(data, true));
     };

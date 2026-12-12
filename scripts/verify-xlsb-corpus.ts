@@ -273,11 +273,21 @@ const EXPECTED_REBUILD_DIFFERENCES: Readonly<
  * - `poi-Simple`: its three `BrtBundleSh` records are malformed (`iTabID` 0, four integers where the record has two),
  *   so the sheets keep their positions under placeholder names.
  *
+ * - `fml-x14_G1_pivot_scope`: a pivot table, kept as the XLSB parts it was read from, which an XLSX package has no
+ *   place for; and three shared strings' phonetic readings, as for `poi-51519`. It is pinned for the data bars scoped
+ *   to that pivot table, which do cross.
+ *
  * Listed rather than ignored so that a *new* refusal is a failure. `unsupported` defaults to `"error"`, and a gate that
  * blanket-passed `"ignore"` would stop noticing the day a second thing became unwritable.
  */
 const EXPECTED_XLSX_LOSSES: Readonly<Record<string, readonly string[]>> = {
   "cal-any_sheets": ["xl/chartsheets/sheet1.bin: preserved part from the other container"],
+  "fml-x14_G1_pivot_scope": [
+    "xl/pivotCache/pivotCacheDefinition1.bin: preserved part from the other container",
+    "xl/pivotCache/pivotCacheRecords1.bin: preserved part from the other container",
+    "xl/pivotTables/pivotTable1.bin: preserved part from the other container",
+    "xl/sharedStrings.bin: phonetic readings of 3 string(s) (dropped when read)"
+  ],
   "poi-51519": ["xl/sharedStrings.bin: phonetic readings of 49 string(s) (dropped when read)"],
   "poi-Simple": [
     "sheet 1: the workbook's record for it could not be decoded (dropped when read)",

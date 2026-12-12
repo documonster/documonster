@@ -18,7 +18,6 @@ import {
 } from "@excel/core/kept-attributes";
 import { rangeCreate, rangeExpand } from "@excel/core/range";
 import { StyledBlankRuns, takeStyledBlanks } from "@excel/core/styled-blanks";
-import type { ConditionalFormattingRule } from "@excel/types";
 import { decodeCol, encodeCol } from "@excel/utils/address";
 import { colCache } from "@excel/utils/col-cache";
 import {
@@ -65,6 +64,7 @@ import {
 import { tableNameAt } from "@excel/utils/table-at";
 import { allocateVmlShapeIds, createVmlShapeIdSpace } from "@excel/utils/vml-shape-ids";
 import type { VmlShapeIdSpace } from "@excel/utils/vml-shape-ids";
+import { mergeConditionalFormattings } from "@excel/utils/x14-conditional-formats";
 import { RelType } from "@excel/xlsx/rel-type";
 import { BaseXform } from "@excel/xlsx/xform/base-xform";
 import { type VmlNoteShape, withVmlNote } from "@excel/xlsx/xform/comment/vml-note";
@@ -229,84 +229,27 @@ function bridgedShapeId(
   return undefined;
 }
 
-function mergeRule<T extends object>(rule: T, extRule: T): void {
-  (Object.keys(extRule) as (keyof T)[]).forEach(key => {
-    const value = rule[key];
-    const extValue = extRule[key];
-    if (value === undefined && extValue !== undefined) {
-      rule[key] = extValue;
-    }
-  });
-}
-
-/** A CF rule carrying the transient x14Id used to pair classic and ext rules. */
-type MergeableCfRule = ConditionalFormattingRule & { x14Id?: string };
-type MergeableCf = { ref: string; rules: MergeableCfRule[] };
-
-function mergeConditionalFormattings(
-  model: MergeableCf[] | undefined,
-  extModel: MergeableCf[] | undefined
-): MergeableCf[] | undefined {
-  // conditional formattings are rendered in worksheet.conditionalFormatting and also in
-  // worksheet.extLst.ext.x14:conditionalFormattings
-  // some (e.g. dataBar) are even spread across both!
-  if (!extModel || !extModel.length) {
+/**
+ * A sheet's validations from `<dataValidations>` and from the `x14` extension, as one model.
+ *
+ * Excel puts a rule in `x14` when the classic element could not hold it in Excel 2007 — a formula referring to another
+ * sheet — and the two never cover the same cells, so the `x14` rules are added beside the classic ones. A key both
+ * state keeps the classic rule, which is the one every reader of the file sees.
+ */
+function mergeDataValidations<T extends object>(
+  model: Record<string, T | undefined> | undefined,
+  extModel: Record<string, T | undefined> | undefined
+): Record<string, T | undefined> | undefined {
+  if (extModel === undefined || Object.keys(extModel).length === 0) {
     return model;
   }
-  if (!model || !model.length) {
-    return extModel;
+  const merged = { ...model };
+  for (const [key, rule] of Object.entries(extModel)) {
+    if (merged[key] === undefined) {
+      merged[key] = rule;
+    }
   }
-
-  // index model rules by x14Id
-  const cfMap: Record<string, MergeableCf> = {};
-  const ruleMap: Record<string, MergeableCfRule> = {};
-  model.forEach(cf => {
-    cfMap[cf.ref] = cf;
-    cf.rules.forEach(rule => {
-      const { x14Id } = rule;
-      if (x14Id) {
-        ruleMap[x14Id] = rule;
-      }
-    });
-  });
-
-  extModel.forEach(extCf => {
-    extCf.rules.forEach(extRule => {
-      const rule = extRule.x14Id ? ruleMap[extRule.x14Id] : undefined;
-      if (rule) {
-        // merge with matching rule
-        if (
-          rule.type === "dataBar" &&
-          (rule.minLength !== undefined || rule.maxLength !== undefined)
-        ) {
-          // The classic element stated lengths of its own, and Excel then ignores the `x14` ones.
-          const {
-            minLength: _min,
-            maxLength: _max,
-            ...rest
-          } = extRule as typeof extRule & {
-            minLength?: number;
-            maxLength?: number;
-          };
-          mergeRule(rule, rest as MergeableCfRule);
-        } else {
-          mergeRule(rule, extRule);
-        }
-      } else if (cfMap[extCf.ref]) {
-        // reuse existing cf ref
-        cfMap[extCf.ref].rules.push(extRule);
-      } else {
-        // create new cf
-        model.push({
-          ref: extCf.ref,
-          rules: [extRule]
-        });
-      }
-    });
-  });
-
-  // need to cope with rules in extModel that don't exist in model
-  return model;
+  return merged;
 }
 
 interface ReconcileCellModel {
@@ -1531,9 +1474,6 @@ class WorkSheetXform extends BaseXform {
       }
       model.drawing = undefined;
     }
-
-    // prepare ext items
-    this.map.extLst.prepare(model, options);
   }
 
   render(xmlStream, model) {
@@ -1868,7 +1808,10 @@ class WorkSheetXform extends BaseXform {
             : { styledBlankRanges: this.styledBlanks.ranges() }),
           mergeCells: this.map.mergeCells.model,
           hyperlinks: this.map.hyperlinks.model,
-          dataValidations: this.map.dataValidations.model,
+          dataValidations: mergeDataValidations(
+            this.map.dataValidations.model,
+            this.map.extLst.model?.x14DataValidations?.model
+          ),
           properties,
           views: this.map.sheetViews.model,
           pageSetup,
@@ -1891,7 +1834,14 @@ class WorkSheetXform extends BaseXform {
         if (this.map.controls.model?.length) {
           this.model.controlEntries = this.map.controls.model;
         }
-        const containerKept = (this.map.dataValidations as DataValidationsXform).containerKept;
+        // The `x14` container's settings (`disablePrompts`, …) are the sheet's too: kept with the classic container's,
+        // which states the same settings and wins where both state one.
+        const classicKept = (this.map.dataValidations as DataValidationsXform).containerKept;
+        const x14Kept = this.map.extLst.model?.x14DataValidations?.containerKept;
+        const containerKept =
+          classicKept === undefined && x14Kept === undefined
+            ? undefined
+            : { ...x14Kept, ...classicKept };
         if (containerKept !== undefined || this.sheetCalcPr !== undefined) {
           this.model.keptAttributes = {
             ...(containerKept === undefined ? {} : { dataValidations: containerKept }),

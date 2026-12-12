@@ -111,6 +111,7 @@ import type {
   WorksheetView
 } from "@excel/types";
 import { colCache } from "@excel/utils/col-cache";
+import { resolveColumnRanges } from "@excel/utils/column-ranges";
 import { copyStyle } from "@excel/utils/copy-style";
 import { listOffset } from "@excel/utils/numbered-values";
 import { excelNameKey, sheetNameKey } from "@utils/name-key";
@@ -1449,7 +1450,9 @@ export function columnFromModel(worksheet: WorksheetData, cols: ColumnModel[]): 
   const columns: ColumnData[] = [];
   let count = 1;
   let index = 0;
-  cols = (cols ?? []).sort((pre, next) => pre.min - next.min);
+  // **The last range to cover a column describes it**, as Excel applies them. Sorting by `min` and skipping each
+  // column already filled let the first one win instead, so `A:D` followed by a hidden `B:C` read B and C as visible.
+  cols = resolveColumnRanges(cols ?? []);
   while (index < cols.length) {
     const col = cols[index++];
     while (count < col.min) {

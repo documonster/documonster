@@ -28,6 +28,7 @@ import {
   encodeFormula,
   encodeParsedFormula,
   encodeSharedFormulaReference,
+  formulaTablesCheckpoint,
   type EncodedFormula,
   type PtgContext
 } from "@excel/xlsb/formula/ptg";
@@ -153,7 +154,7 @@ export function isRefused(
  * `ExcelUnsupportedFeatureError` messages read "XLSB: A1 uses an array constant, which this writer cannot
  * express" — the address and the framing are already in the report, so only the middle is kept.
  */
-function formulaReason(message: string): string {
+export function formulaReason(message: string): string {
   const match = /uses (.+?), which/.exec(message) ?? /: (.+)$/.exec(message);
   return `formula (${(match?.[1] ?? message).trim()})`;
 }
@@ -205,6 +206,8 @@ function encodeFormulaRecords(
   const shared = sharedRange(cell);
   let tokens: EncodedFormula;
   let template: EncodedFormula | undefined;
+  // The formula and its shared template are one cell's: a refused cell leaves no table entry behind for either.
+  const rollback = formulaTablesCheckpoint(context);
   try {
     // An array formula is evaluated over its range, which decides the class an unconverted value takes.
     tokens = encodeFormula(
@@ -214,6 +217,7 @@ function encodeFormulaRecords(
     );
     template = shared?.kind === "shared" ? sharedTemplateTokens(cell, context) : undefined;
   } catch (cause) {
+    rollback();
     // **The reason travels with the refusal.** This used to swallow the error and the caller reported a
     // bare `A1: formula`, which tells a caller that something about the formula could not be written and
     // not *what* — so `SUM(Missing[Qty])` and `{1,2;3,4}` produced the same message. The encoder already

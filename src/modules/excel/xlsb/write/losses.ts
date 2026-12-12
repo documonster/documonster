@@ -165,7 +165,12 @@ export function worksheetLosses(worksheet: unknown): readonly string[] {
     }
   }
   addKeptSheetSettingLosses(losses, worksheet as object);
-  addKeptAttributeLosses(losses, worksheet as object, { pictures: false });
+  addKeptAttributeLosses(losses, worksheet as object, {
+    pictures: false,
+    // `fPivot`, in both `BrtBeginConditionalFormatting` and `BrtBeginConditionalFormatting14`; `fGTE`, in both
+    // `BrtCFVO` and `BrtCFVO14`.
+    held: { conditionalFormatting: new Set(["pivot"]), cfvo: new Set(["gte"]) }
+  });
   return losses;
 }
 

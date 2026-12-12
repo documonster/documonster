@@ -1292,13 +1292,32 @@ export interface ColorScaleRuleType extends ConditionalFormattingBaseRule {
   color?: Partial<Color>[];
 }
 
+/**
+ * One icon of a custom icon set: an icon of another set, by that set and its position there (0-based: `3Arrows` 0 is
+ * the red down arrow). `NoIcons` draws none.
+ */
+export interface CfIcon {
+  iconSet: IconSetTypes;
+  /** The icon's position in `iconSet`. Absent, the icon of the slot it stands in: the first icon for the first slot. */
+  iconId?: number;
+}
+
 export interface IconSetRuleType extends ConditionalFormattingBaseRule {
   type: "iconSet";
   showValue?: boolean;
   reverse?: boolean;
+  /**
+   * Whether the set is a custom one. The icons are `icons`, which make the set custom; `custom: true` without them
+   * keeps the set's own icons and writes the rule in Excel 2010's extension, as a custom set is written.
+   */
   custom?: boolean;
   iconSet?: IconSetTypes;
   cfvo?: Cfvo[];
+  /**
+   * The icons of a custom set, one per threshold in `cfvo`'s order, each picked from any set (Excel 2010). Readers
+   * return them for such a set; written, they make the rule a custom set.
+   */
+  icons?: CfIcon[];
 }
 
 /**
@@ -1327,6 +1346,21 @@ export interface TimePeriodRuleType extends ConditionalFormattingBaseRule {
   formulae?: (string | number)[];
 }
 
+/**
+ * A data bar.
+ *
+ * A bar that states none of the Excel 2010 settings — `border`, `borderColor`, `gradient: false`, the negative-bar
+ * settings and colours, `axisPosition`, `axisColor`, `direction`, a 0%–100% length, an `autoMin` / `autoMax`
+ * threshold — is an Excel 2007 bar, and is written as one: a gradient bar over 10%–90% of the cell, with no axis, a
+ * negative value drawn like any other. Excel saves such a bar the same way. Stating any of them gives the bar Excel
+ * 2010's half, as Excel creates a bar: `axisPosition: "auto"` is the smallest way to ask for it. Unstated there,
+ * negative bars are red and the axis black, as in a bar Excel creates; a reader gives them back stated.
+ *
+ * A colour is drawn only where its setting calls for it. `borderColor` asks for a border and `negativeBorderColor`
+ * for a negative border of its own when `border` / `negativeBarBorderColorSameAsPositive` are unstated; a setting the
+ * rule does state wins, so `border: false` with a `borderColor`, `negativeBarColorSameAsPositive: true` with a
+ * `negativeFillColor`, or `axisPosition: "none"` with an `axisColor` writes no such colour.
+ */
 export interface DataBarRuleType extends ConditionalFormattingBaseRule {
   type: "dataBar";
   gradient?: boolean;

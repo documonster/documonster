@@ -7,3 +7,5 @@
  * with them (`verify:treeshake`, `browser /word: Package`).
  */
 export { needsArrayEvaluation, unwritableFormulaReason } from "@excel/utils/array-evaluation";
+// Where a conditional format is written turns on whether its formulas name a sheet (`planX14`).
+export { namesAnotherSheet } from "@excel/utils/sheet-references";

@@ -219,7 +219,7 @@ describe("a non-reference in a reference-only parameter", () => {
               "Bad: defined name formula (OFFSET argument 1 must be a reference)"
             ]
           : [
-              'S!conditional formatting formula "RANK(A1,{1,2,3})=1"',
+              'S!conditional formatting formula "RANK(A1,{1,2,3})=1": formula (RANK argument 2 must be a reference)',
               "S!B1: data validation",
               "Bad: defined name definition"
             ]

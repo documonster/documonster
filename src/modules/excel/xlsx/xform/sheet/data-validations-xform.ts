@@ -5,11 +5,9 @@ import {
   type KeptAttributes
 } from "@excel/core/kept-attributes";
 import type { DataValidationRule, DataValidationWithFormulae } from "@excel/types";
-import { colCache } from "@excel/utils/col-cache";
 import { fromFileFormula, toFileFormula } from "@excel/utils/future-functions";
 import {
-  isSameValidation,
-  mergeValidations,
+  groupValidations,
   slideValidation,
   validationAnchor
 } from "@excel/utils/validation-anchor";
@@ -30,7 +28,7 @@ type StoredValidation = DataValidationRule;
  * The data-validations model: a map of cell address (or `range:` key) → validation.
  *
  * **The value is optional, because the map is sparse.** Removing a validation leaves the key with an
- * `undefined` value rather than deleting it, and `optimiseDataValidations` has always filtered those holes a
+ * `undefined` value rather than deleting it, and `groupValidations` has always filtered those holes a
  * few lines below. The type said otherwise, which is why a later pass over the same map read `.type` off a
  * hole and threw while writing a workbook that had merely once had a validation.
  */
@@ -78,140 +76,6 @@ function assignBool(
   }
 }
 
-function optimiseDataValidations(model: DataValidationModel | undefined): RenderedValidation[] {
-  // Squeeze alike data validations together into rectangular ranges
-  // to reduce file size and speed up Excel load time
-  if (!model) {
-    return [];
-  }
-
-  // First, handle range: prefixed keys directly (large ranges stored during parsing)
-  const rangeValidations: RenderedValidation[] = [];
-  const regularModel: DataValidationModel = {};
-
-  for (const [key, value] of Object.entries(model)) {
-    // Skip undefined/null values (removed validations)
-    if (value === undefined || value === null) {
-      continue;
-    }
-    if (key.startsWith("range:")) {
-      // Large range stored during parsing - output directly
-      const rangeStr = key.slice(6); // Remove "range:" prefix
-      const { sqref: _sqref, ...rest } = value as DataValidationRule & { sqref?: string };
-      rangeValidations.push({
-        ...rest,
-        sqref: rangeStr
-      } as RenderedValidation);
-    } else {
-      regularModel[key] = value;
-    }
-  }
-
-  // If no regular entries, just return range validations
-  if (Object.keys(regularModel).length === 0) {
-    return mergeRendered(rangeValidations);
-  }
-
-  const dvList = Object.entries(regularModel)
-    .map(([address, dataValidation]) => ({
-      address,
-      dataValidation,
-      marked: false
-    }))
-    .sort((a, b) => colCache.compareAddress(a.address, b.address));
-  const dvMap = Object.fromEntries(dvList.map(dv => [dv.address, dv]));
-  const matchCol = (
-    addr: { row: number; col: number; address: string },
-    height: number,
-    col: number
-  ): boolean => {
-    for (let i = 0; i < height; i++) {
-      const otherAddress = colCache.encodeAddress(addr.row + i, col);
-      const other = regularModel[otherAddress];
-      if (
-        other === undefined ||
-        !isSameValidation(regularModel[addr.address]!, addr.address, other, otherAddress)
-      ) {
-        return false;
-      }
-    }
-    return true;
-  };
-  const optimized = dvList
-    .map(dv => {
-      if (!dv.marked) {
-        const addr = colCache.decodeEx(dv.address) as {
-          row: number;
-          col: number;
-          address: string;
-          dimensions?: string;
-        };
-        if (addr.dimensions) {
-          dvMap[addr.dimensions].marked = true;
-          return {
-            ...dv.dataValidation,
-            sqref: dv.address
-          } as RenderedValidation;
-        }
-
-        // iterate downwards - finding matching cells
-        let height = 1;
-        let otherAddress = colCache.encodeAddress(addr.row + height, addr.col);
-        let below = regularModel[otherAddress];
-        while (
-          below !== undefined &&
-          isSameValidation(dv.dataValidation!, dv.address, below, otherAddress)
-        ) {
-          height++;
-          otherAddress = colCache.encodeAddress(addr.row + height, addr.col);
-          below = regularModel[otherAddress];
-        }
-
-        // iterate rightwards...
-
-        let width = 1;
-        while (matchCol(addr, height, addr.col + width)) {
-          width++;
-        }
-
-        // mark all included addresses
-        for (let i = 0; i < height; i++) {
-          for (let j = 0; j < width; j++) {
-            otherAddress = colCache.encodeAddress(addr.row + i, addr.col + j);
-            dvMap[otherAddress].marked = true;
-          }
-        }
-
-        if (height > 1 || width > 1) {
-          const bottom = addr.row + (height - 1);
-          const right = addr.col + (width - 1);
-          return {
-            ...dv.dataValidation,
-            sqref: `${dv.address}:${colCache.encodeAddress(bottom, right)}`
-          } as RenderedValidation;
-        }
-        return {
-          ...dv.dataValidation,
-          sqref: dv.address
-        } as RenderedValidation;
-      }
-      return null;
-    })
-    .filter((v): v is RenderedValidation => v !== null);
-
-  return mergeRendered([...rangeValidations, ...optimized]);
-}
-
-/**
- * One `<dataValidation>` per distinct rule, over every range it covers — which is how a multi-range `sqref` comes back
- * out as the single rule it was read from. Each formula is restated from the merged sqref's top-left.
- */
-function mergeRendered(validations: RenderedValidation[]): RenderedValidation[] {
-  return mergeValidations(
-    validations.map(({ sqref, ...rule }) => ({ ranges: [sqref], rule: rule as DataValidationRule }))
-  ).map(({ ranges, rule }) => ({ ...rule, sqref: ranges.join(" ") }) as RenderedValidation);
-}
-
 /**
  * Every `type: "date"` rule in a model, as the shape that carries formulae.
  *
@@ -221,7 +85,7 @@ function mergeRendered(validations: RenderedValidation[]): RenderedValidation[] 
 function* dateRules(model: DataValidationModel | undefined): Generator<DataValidationWithFormulae> {
   for (const entry of Object.values(model ?? {})) {
     // The model is sparse: removing a validation leaves the key with an `undefined` value rather than deleting
-    // it, so `Object.values` yields holes. `optimiseDataValidations` filters them a few lines below for the
+    // it, so `Object.values` yields holes. `groupValidations` filters them for the
     // same reason.
     if (entry === null || entry === undefined) {
       continue;
@@ -242,20 +106,23 @@ const NUMBER_LITERAL = /^[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?$/;
  * **A bound is a formula, and a literal is only one kind of formula.** `whole`, `decimal`, `textLength` and `date`
  * bounds were read with `parseInt`/`parseFloat` whatever they held, so a bound Excel writes as `A1`, `$B$1+1` or a
  * defined name came back as `NaN` — `null` once serialised, and `NaN` once written back — and a `date` one as an
- * Invalid Date. A numeric bound is still read by the same function as before; anything else is now kept as the
- * formula text, which the writer writes verbatim. Every other type's bounds are text, as they always were.
+ * Invalid Date. A numeric bound is read as a number; anything else is kept as the formula text, which the writer
+ * writes verbatim. Every other type's bounds are text, as they always were.
  */
 function readFormula(text: string, type: DataValidationRule["type"]): string | number {
   switch (type) {
     case "whole":
     case "textLength":
-      return NUMBER_LITERAL.test(text.trim()) ? parseInt(text, 10) : text;
     case "decimal":
     // A date bound is left as the raw serial. The epoch is not known while the sheet is being tokenised — it lives
     // in the workbook part — so the conversion happens in `reconcile`, which is where `CellXform` does the same
     // thing for the same reason.
     case "date":
-      return NUMBER_LITERAL.test(text.trim()) ? parseFloat(text) : text;
+      // **The whole literal, exponent included.** `whole` and `textLength` bounds were read with `parseInt`, which
+      // stops at the `E`: Excel's `-1E+307` came back as -1 and `9.99999999999999E+307` as 9, so a rule accepting any
+      // whole number was saved as "between -1 and 9" (issue #295). `NUMBER_LITERAL` has checked the text is a number;
+      // `Number` reads all of it, as the XLSB and XLS readers do, which take the bound as stored.
+      return NUMBER_LITERAL.test(text.trim()) ? Number(text.trim()) : text;
     default:
       return text;
   }
@@ -327,6 +194,40 @@ const MODELLED = new Set([
 /** The container's `count` is written anew; the rest — `disablePrompts`, `xWindow`, `yWindow` — is kept as read. */
 const CONTAINER_MODELLED = new Set(["count"]);
 
+/**
+ * The element names of the two spellings of a sheet's validations.
+ *
+ * Excel keeps a rule whose formula refers to another sheet in the worksheet's `x14` extension rather than in
+ * `<dataValidations>`: the same attributes, but each formula is an `xm:f` inside `x14:formula1` / `x14:formula2`, and
+ * the range is an `xm:sqref` child after them rather than a `sqref` attribute.
+ */
+interface ValidationNames {
+  readonly container: string;
+  readonly rule: string;
+  readonly formula1: string;
+  readonly formula2: string;
+  /** The element inside a formula that holds its text; absent where the formula element holds it itself. */
+  readonly formulaText?: string;
+  /** The child naming the range; absent where it is the rule's `sqref` attribute. */
+  readonly sqref?: string;
+}
+
+const CLASSIC_NAMES: ValidationNames = {
+  container: "dataValidations",
+  rule: "dataValidation",
+  formula1: "formula1",
+  formula2: "formula2"
+};
+
+const X14_NAMES: ValidationNames = {
+  container: "x14:dataValidations",
+  rule: "x14:dataValidation",
+  formula1: "x14:formula1",
+  formula2: "x14:formula2",
+  formulaText: "xm:f",
+  sqref: "xm:sqref"
+};
+
 class DataValidationsXform extends BaseXform<DataValidationModel> {
   /** What the `<dataValidations>` element itself had that the model does not hold, for the sheet to keep. */
   declare public containerKept: KeptAttributes | undefined;
@@ -334,9 +235,22 @@ class DataValidationsXform extends BaseXform<DataValidationModel> {
   // Undefined outside a readable `<dataValidation>`: a damaged one (a mangled open tag, no `sqref`) is skipped.
   declare private _dataValidation: DataValidationRule | undefined;
   declare private _formula: string[] | undefined;
+  /** Inside the element that holds the text being collected — a formula's `xm:f`, or an `xm:sqref`. */
+  declare private _collecting: "formula" | "sqref" | undefined;
+  declare private _sqref: string[] | undefined;
+  declare private readonly names: ValidationNames;
+
+  /**
+   * @param spelling - `"x14"` reads the worksheet extension's `x14:dataValidations` into the same model; it is the
+   *   reader only, since the classic element can hold every rule it holds and is what this library writes.
+   */
+  constructor(spelling: "classic" | "x14" = "classic") {
+    super();
+    this.names = spelling === "x14" ? X14_NAMES : CLASSIC_NAMES;
+  }
 
   get tag(): string {
-    return "dataValidations";
+    return this.names.container;
   }
 
   /**
@@ -374,7 +288,9 @@ class DataValidationsXform extends BaseXform<DataValidationModel> {
     date1904 = false,
     containerKept?: KeptAttributes
   ): void {
-    const optimizedModel = optimiseDataValidations(model);
+    const optimizedModel = groupValidations(model).map(
+      ({ ranges, rule }) => ({ ...rule, sqref: ranges.join(" ") }) as RenderedValidation
+    );
     if (optimizedModel.length) {
       xmlStream.openNode("dataValidations", { count: optimizedModel.length, ...containerKept });
 
@@ -444,8 +360,9 @@ class DataValidationsXform extends BaseXform<DataValidationModel> {
   }
 
   parseOpen(node: ParseOpenTag): boolean {
+    const names = this.names;
     switch (node.name) {
-      case "dataValidations":
+      case names.container:
         this.model = {};
         this.containerKept = keepAttributes(
           node.attributes,
@@ -454,9 +371,11 @@ class DataValidationsXform extends BaseXform<DataValidationModel> {
         );
         return true;
 
-      case "dataValidation": {
+      case names.rule: {
         this._address = node.attributes.sqref;
-        if (this._address === undefined) {
+        this._sqref = undefined;
+        // In `x14` the range is a child, read when it closes.
+        if (this._address === undefined && names.sqref === undefined) {
           this._dataValidation = undefined;
           return true;
         }
@@ -496,9 +415,21 @@ class DataValidationsXform extends BaseXform<DataValidationModel> {
         return true;
       }
 
-      case "formula1":
-      case "formula2":
+      case names.formula1:
+      case names.formula2:
         this._formula = [];
+        this._collecting = names.formulaText === undefined ? "formula" : undefined;
+        return true;
+
+      case names.formulaText:
+        if (this._formula !== undefined) {
+          this._collecting = "formula";
+        }
+        return true;
+
+      case names.sqref:
+        this._sqref = [];
+        this._collecting = "sqref";
         return true;
 
       default:
@@ -507,16 +438,29 @@ class DataValidationsXform extends BaseXform<DataValidationModel> {
   }
 
   parseText(text: string): void {
-    if (this._formula) {
-      this._formula.push(text);
+    if (this._collecting === "formula") {
+      this._formula?.push(text);
+    } else if (this._collecting === "sqref") {
+      this._sqref?.push(text);
     }
   }
 
   parseClose(name: string): boolean {
+    const names = this.names;
     switch (name) {
-      case "dataValidations":
+      case names.container:
         return false;
-      case "dataValidation": {
+      case names.sqref:
+        if (this._sqref !== undefined && this._dataValidation !== undefined) {
+          this._address = this._sqref.join("").trim() || undefined;
+        }
+        this._sqref = undefined;
+        this._collecting = undefined;
+        return true;
+      case names.formulaText:
+        this._collecting = undefined;
+        return true;
+      case names.rule: {
         const parsed = this._dataValidation;
         const address = this._address;
         this._dataValidation = undefined;
@@ -553,8 +497,8 @@ class DataValidationsXform extends BaseXform<DataValidationModel> {
         });
         return true;
       }
-      case "formula1":
-      case "formula2": {
+      case names.formula1:
+      case names.formula2: {
         const dv = this._dataValidation as DataValidationWithFormulae | undefined;
         if (dv !== undefined && this._formula !== undefined) {
           dv.formulae.push(
@@ -562,6 +506,7 @@ class DataValidationsXform extends BaseXform<DataValidationModel> {
           );
         }
         this._formula = undefined;
+        this._collecting = undefined;
         return true;
       }
       default:

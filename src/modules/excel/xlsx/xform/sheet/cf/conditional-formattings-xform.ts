@@ -4,13 +4,26 @@ import type {
   ConditionalFormattingRule,
   Style
 } from "@excel/types";
+import { resolveCfPriorities } from "@excel/utils/cf-priorities";
+import {
+  planX14,
+  type SheetNamePredicate,
+  type X14Placement
+} from "@excel/utils/x14-conditional-formats";
 import { BaseXform } from "@excel/xlsx/xform/base-xform";
 import { ConditionalFormattingXform } from "@excel/xlsx/xform/sheet/cf/conditional-formatting-xform";
 import type { ParseOpenTag, XmlSink } from "@xml/types";
 
-/** A CF rule as carried through (de)serialisation: it gains a transient dxfId. */
+/**
+ * A CF rule as the writer works on it — a copy of the model's (`writableConditionalFormattings`): it gains its
+ * placement and GUID (`planX14`), and a `dxfId`, or — written in `x14` alone, where the format is a child of the
+ * rule — the format as written there.
+ */
 type SerializedCfRule = ConditionalFormattingRule & {
   dxfId?: number;
+  x14Dxf?: Partial<Style>;
+  x14Placement?: X14Placement;
+  x14Id?: string;
   cfvo?: { type: string }[];
   color?: Partial<Color>;
 };
@@ -18,9 +31,15 @@ type SerializedCfRule = ConditionalFormattingRule & {
 /** The style-manager surface the CF xform needs from the shared writer options. */
 interface CfStyleManager {
   addDxfStyle(style: Partial<Style>): number;
+  addInlineDxfStyle(style: Partial<Style>): Partial<Style>;
   getDxfStyle(id: number): Partial<Style> | undefined;
 }
 interface CfPrepareOptions {
+  /**
+   * Whether a formula names a sheet, which puts its rule in `x14` (`planX14`) — loaded by the writer with its other
+   * formula checks; absent when the workbook holds no formula that could.
+   */
+  namesAnotherSheet?: SheetNamePredicate;
   styles: object;
 }
 
@@ -44,19 +63,26 @@ class ConditionalFormattingsXform extends BaseXform<ConditionalFormattingOptions
 
   prepare(model: ConditionalFormattingOptions[], options: CfPrepareOptions): void {
     const styles = options.styles as CfStyleManager;
-    // ensure each rule has a priority value
-    let nextPriority = model.reduce(
-      (p: number, cf) => Math.max(p, ...cf.rules.map(rule => rule.priority ?? 0)),
-      1
-    );
+    // One priority per rule, as the XLSB writer numbers them (`resolveCfPriorities`).
+    const priorities = resolveCfPriorities(model.flatMap(cf => cf.rules));
+    // Where each rule goes, and the GUID of each with an `x14` part, decided once for both elements' writers.
+    const plan = planX14(model, options.namesAnotherSheet ?? (() => false));
     model.forEach(cf => {
       cf.rules.forEach(ruleModel => {
         const rule = ruleModel as SerializedCfRule;
-        if (!rule.priority) {
-          rule.priority = nextPriority++;
+        rule.priority = priorities.get(ruleModel)!;
+        const { placement, x14Id } = plan.get(ruleModel)!;
+        rule.x14Placement = placement;
+        if (x14Id === undefined) {
+          delete rule.x14Id;
+        } else {
+          rule.x14Id = x14Id;
         }
 
-        if (rule.style) {
+        // A rule in `x14` alone carries its format inline; any other names one in `<dxfs>`.
+        if (rule.style && placement === "x14") {
+          rule.x14Dxf = styles.addInlineDxfStyle(rule.style);
+        } else if (rule.style) {
           rule.dxfId = styles.addDxfStyle(rule.style);
         }
 

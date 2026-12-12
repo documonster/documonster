@@ -20,6 +20,14 @@ interface DatabarModel {
   showValue?: boolean;
 }
 
+function classicThreshold(cfvo: Cfvo): Cfvo {
+  return cfvo.type === "autoMin"
+    ? { ...cfvo, type: "min" }
+    : cfvo.type === "autoMax"
+      ? { ...cfvo, type: "max" }
+      : cfvo;
+}
+
 class DatabarXform extends CompositeXform<DatabarModel> {
   cfvoXform: CfvoXform;
   colorXform: ColorXform;
@@ -47,8 +55,10 @@ class DatabarXform extends CompositeXform<DatabarModel> {
       showValue: BaseXform.toBoolAttribute(model.showValue, true)
     });
 
+    // `autoMin` and `autoMax` are the `x14` half's: the classic `ST_CfvoType` has neither, and Excel writes `min` and
+    // `max` here for them — a bar naming either has that half (`statesX14DataBarSettings`).
     model.cfvo.forEach(cfvo => {
-      this.cfvoXform.render(xmlStream, cfvo);
+      this.cfvoXform.render(xmlStream, classicThreshold(cfvo));
     });
     this.colorXform.render(xmlStream, model.color);
 

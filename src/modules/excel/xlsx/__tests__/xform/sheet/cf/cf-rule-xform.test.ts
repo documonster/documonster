@@ -282,10 +282,11 @@ describe("data bar lengths and showValue through a workbook", () => {
     [
       { minLength: 5, maxLength: 80, showValue: false },
       '<dataBar minLength="5" maxLength="80" showValue="0">',
-      '<x14:dataBar minLength="5" maxLength="80">',
+      // Nothing only the `x14` half can say: no half.
+      undefined,
       [5, 80, false]
     ],
-    [{}, "<dataBar>", "<x14:dataBar>", [undefined, undefined, undefined]],
+    [{}, "<dataBar>", undefined, [undefined, undefined, undefined]],
     [
       { minLength: 0, maxLength: 100 },
       "<dataBar>",

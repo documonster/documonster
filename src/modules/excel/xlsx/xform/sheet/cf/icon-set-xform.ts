@@ -35,7 +35,8 @@ class IconSetXform extends CompositeXform<IconSetModel> {
       this.tag,
       addKeptAttributes(
         {
-          iconSet: BaseXform.toStringAttribute(model.iconSet, "3TrafficLights"),
+          // `CT_IconSet`'s default is `3TrafficLights1`; `3TrafficLights` names no icon set.
+          iconSet: BaseXform.toStringAttribute(model.iconSet, "3TrafficLights1"),
           reverse: BaseXform.toBoolAttribute(model.reverse, false),
           showValue: BaseXform.toBoolAttribute(model.showValue, true)
         },
@@ -54,7 +55,7 @@ class IconSetXform extends CompositeXform<IconSetModel> {
   createNewModel({ attributes }: ParseOpenTag): IconSetModel {
     return withKeptAttributes(
       {
-        iconSet: BaseXform.toStringValue(attributes.iconSet, "3TrafficLights") as IconSetTypes,
+        iconSet: BaseXform.toStringValue(attributes.iconSet, "3TrafficLights1") as IconSetTypes,
         reverse: BaseXform.toBoolValue(attributes.reverse),
         showValue: BaseXform.toBoolValue(attributes.showValue),
         cfvo: []

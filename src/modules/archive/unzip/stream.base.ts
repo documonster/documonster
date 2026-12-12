@@ -467,11 +467,9 @@ export class PullStream<TRead = unknown> extends Duplex {
         reject(e);
       };
 
-      if (this.finished) {
-        reject(fileEndedError());
-        return;
-      }
-
+      // A finished input may still hold the pattern: it is looked for in what is buffered first (`onChunk` below), and
+      // only what is not there fails. Refusing on `finished` alone lost the end of an archive whose last records were
+      // already read in — a ZIP64 end of central directory before the classic one.
       const cleanup = (): void => {
         this.removeListener("chunk", onChunk);
         this.removeListener("finish", onFinish);
@@ -619,11 +617,42 @@ export interface StreamUntilValidatedDataDescriptorSource {
 
 export interface StreamUntilValidatedDataDescriptorOptions {
   source: StreamUntilValidatedDataDescriptorSource;
-  dataDescriptorSignature: Uint8Array;
-  /** Keep enough bytes to validate: descriptor(16) + next record sig(4) = 20. */
+  /** Keep enough bytes to validate: a ZIP64 descriptor (24) + the next record's signature (4) = 28. */
   keepTailBytes?: number;
   errorMessage?: string;
+  /** Called with the layout of the descriptor found, before the stream ends. */
+  onDescriptor?: (layout: DataDescriptorLayout) => void;
 }
+
+/**
+ * A data descriptor's layout (APPNOTE 4.3.9): with or without the `0x08074b50` signature Info-ZIP introduced — "ZIP
+ * files may be encountered with or without this signature" — and with four- or eight-byte sizes (ZIP64).
+ */
+export interface DataDescriptorLayout {
+  readonly signed: boolean;
+  readonly zip64: boolean;
+}
+
+/** A descriptor's length in bytes. */
+export function dataDescriptorLength(layout: DataDescriptorLayout): number {
+  return (layout.signed ? 4 : 0) + (layout.zip64 ? 20 : 12);
+}
+
+/**
+ * The layouts a descriptor can have, in the order one is looked for where a record starts: each ends there and starts
+ * where its own length says, so for one record at most one fits the compressed size. Two can still both be read from
+ * the same bytes at the same start — a classic descriptor is the first sixteen bytes of a ZIP64 one, and the ZIP64 one's
+ * uncompressed size can have a signature's value — which `descriptorBefore` settles by what follows the longer one.
+ */
+const DATA_DESCRIPTOR_LAYOUTS: readonly DataDescriptorLayout[] = [
+  { signed: true, zip64: true },
+  { signed: true, zip64: false },
+  { signed: false, zip64: true },
+  { signed: false, zip64: false }
+];
+
+/** What every record signature starts with: the scan looks for the record after a descriptor. */
+const RECORD_SIGNATURE_PREFIX = Uint8Array.of(0x50, 0x4b);
 
 /**
  * Stream compressed file data until we reach a validated DATA_DESCRIPTOR boundary.
@@ -633,8 +662,8 @@ export interface StreamUntilValidatedDataDescriptorOptions {
 export function streamUntilValidatedDataDescriptor(
   options: StreamUntilValidatedDataDescriptorOptions
 ): PassThrough {
-  const { source, dataDescriptorSignature } = options;
-  const keepTailBytes = options.keepTailBytes ?? 20;
+  const { source } = options;
+  const keepTailBytes = options.keepTailBytes ?? 28;
   const errorMessage = options.errorMessage ?? "FILE_ENDED: Data descriptor not found";
 
   const output = new PassThrough({ highWaterMark: DEFAULT_UNZIP_STREAM_HIGH_WATER_MARK });
@@ -644,7 +673,85 @@ export function streamUntilValidatedDataDescriptor(
 
   // Total number of compressed bytes already emitted for this entry.
   let bytesEmitted = 0;
-  const scanner = new PatternScanner(dataDescriptorSignature);
+  const scanner = new PatternScanner(RECORD_SIGNATURE_PREFIX);
+
+  /** Whether a descriptor of `layout` starts at `start`: its compressed size is the bytes before it. */
+  const descriptorAt = (start: number, layout: DataDescriptorLayout): boolean => {
+    if (start < 0) {
+      return false;
+    }
+    const expected = bytesEmitted + start;
+    const sizes = start + (layout.signed ? 8 : 4);
+    return (
+      (!layout.signed || source.peekUint32LE(start) === DATA_DESCRIPTOR_SIG) &&
+      source.peekUint32LE(sizes) === expected >>> 0 &&
+      (!layout.zip64 || source.peekUint32LE(sizes + 4) === Math.floor(expected / 0x1_0000_0000))
+    );
+  };
+
+  /**
+   * The descriptor that ends where a record signature starts at `idx` — where the entry's data ends, and its layout —
+   * `"more"` when the signature's bytes have not all arrived, or `undefined` when none ends there.
+   *
+   * **The scan looks for the record after the descriptor, not for the descriptor's own signature**, because a
+   * descriptor need not have one (APPNOTE 4.3.9.3), and one without could not be found at all. A descriptor is the one
+   * whose compressed size is the number of bytes before it, of any layout (`DATA_DESCRIPTOR_LAYOUTS`) — whatever the
+   * local header says, since a ZIP64 one is what a writer appends to an entry that outgrew 32 bits after its header
+   * went out, which could not say so, and a header announcing one followed by a classic one is still read.
+   */
+  const descriptorBefore = (
+    idx: number,
+    available: number
+  ): { readonly end: number; readonly layout: DataDescriptorLayout } | "more" | undefined => {
+    if (idx + 4 > available) {
+      return source.isFinished() ? undefined : "more";
+    }
+    const signature = source.peekUint32LE(idx);
+    if (signature === null || !isValidZipRecordSignature(signature)) {
+      return undefined;
+    }
+    for (const layout of DATA_DESCRIPTOR_LAYOUTS) {
+      const start = idx - dataDescriptorLength(layout);
+      if (!descriptorAt(start, layout)) {
+        continue;
+      }
+      if (layout.zip64) {
+        return { end: start, layout };
+      }
+      // A classic descriptor is also the first bytes of a ZIP64 one at the same place, whose uncompressed size has a
+      // signature's value — the signature found here. Taken when a record follows it there; waited for while its
+      // bytes have not arrived.
+      const longer = { signed: layout.signed, zip64: true };
+      const after = start + dataDescriptorLength(longer);
+      if (descriptorAt(start, longer)) {
+        if (after + 4 > available) {
+          if (!source.isFinished()) {
+            return "more";
+          }
+        } else {
+          const next = source.peekUint32LE(after);
+          if (next !== null && isValidZipRecordSignature(next)) {
+            return { end: start, layout: longer };
+          }
+        }
+      }
+      return { end: start, layout };
+    }
+    return undefined;
+  };
+
+  /** Once the input has ended no record follows the last descriptor: the one ending exactly there is taken. */
+  const descriptorAtEnd = (
+    available: number
+  ): { readonly end: number; readonly layout: DataDescriptorLayout } | undefined => {
+    for (const layout of DATA_DESCRIPTOR_LAYOUTS) {
+      const start = available - dataDescriptorLength(layout);
+      if (descriptorAt(start, layout)) {
+        return { end: start, layout };
+      }
+    }
+    return undefined;
+  };
 
   let unsubscribe: (() => void) | undefined;
 
@@ -684,60 +791,19 @@ export function streamUntilValidatedDataDescriptor(
           break;
         }
 
-        // Need 16 bytes for descriptor + 4 bytes for next record signature.
-        const nextSigOffset = idx + 16;
-        if (nextSigOffset + 4 <= available) {
-          const nextSig = source.peekUint32LE(nextSigOffset);
-          const descriptorCompressedSize = source.peekUint32LE(idx + 8);
-          const expectedCompressedSize = (bytesEmitted + idx) >>> 0;
-
-          if (
-            nextSig !== null &&
-            descriptorCompressedSize !== null &&
-            isValidZipRecordSignature(nextSig) &&
-            descriptorCompressedSize === expectedCompressedSize
-          ) {
-            if (idx > 0) {
-              if (source.peekChunks && source.discard) {
-                const parts = source.peekChunks(idx);
-                let written = 0;
-                for (const part of parts) {
-                  const ok = output.write(part);
-                  written += part.length;
-                  if (!ok) {
-                    waitingDrain = true;
-                    output.once("drain", onDrain);
-                    break;
-                  }
-                }
-                if (written > 0) {
-                  source.discard(written);
-                  bytesEmitted += written;
-                  scanner.onConsume(written);
-                }
-                if (waitingDrain) {
-                  return;
-                }
-              } else {
-                const ok = output.write(source.read(idx));
-                bytesEmitted += idx;
-                scanner.onConsume(idx);
-
-                if (!ok) {
-                  waitingDrain = true;
-                  output.once("drain", onDrain);
-                  return;
-                }
-              }
-            }
-
-            done = true;
-            source.maybeReleaseWriteCallback?.();
-            cleanup();
-            output.end();
+        const found = descriptorBefore(idx, available);
+        if (found !== undefined && found !== "more") {
+          if (emitData(found.end)) {
             return;
           }
-
+          options.onDescriptor?.(found.layout);
+          done = true;
+          source.maybeReleaseWriteCallback?.();
+          cleanup();
+          output.end();
+          return;
+        }
+        if (found === undefined) {
           scanner.searchFrom = idx + 1;
           continue;
         }
@@ -747,50 +813,6 @@ export function streamUntilValidatedDataDescriptor(
         // advance searchFrom past it via onNoMatch().
         scanner.searchFrom = idx;
         pendingCandidate = true;
-
-        // If the source is finished (no more bytes will arrive), attempt a
-        // relaxed validation: accept the descriptor without checking the
-        // next-record signature. This handles the case where the descriptor
-        // is at the very end of the available data (e.g. the last entry in
-        // the ZIP, or the next-record header hasn't been fully buffered yet
-        // due to extreme input fragmentation).
-        if (source.isFinished() && idx + 16 <= available) {
-          const descriptorCompressedSize = source.peekUint32LE(idx + 8);
-          const expectedCompressedSize = (bytesEmitted + idx) >>> 0;
-
-          if (
-            descriptorCompressedSize !== null &&
-            descriptorCompressedSize === expectedCompressedSize
-          ) {
-            // Descriptor compressed size matches — accept it.
-            if (idx > 0) {
-              if (source.peekChunks && source.discard) {
-                const parts = source.peekChunks(idx);
-                let written = 0;
-                for (const part of parts) {
-                  output.write(part);
-                  written += part.length;
-                }
-                if (written > 0) {
-                  source.discard(written);
-                  bytesEmitted += written;
-                  scanner.onConsume(written);
-                }
-              } else {
-                output.write(source.read(idx));
-                bytesEmitted += idx;
-                scanner.onConsume(idx);
-              }
-            }
-
-            done = true;
-            source.maybeReleaseWriteCallback?.();
-            cleanup();
-            output.end();
-            return;
-          }
-        }
-
         break;
       }
 
@@ -867,10 +889,59 @@ export function streamUntilValidatedDataDescriptor(
     }
 
     if (!done && source.isFinished()) {
+      const found = descriptorAtEnd(source.getLength());
+      if (found !== undefined) {
+        if (emitData(found.end)) {
+          return;
+        }
+        options.onDescriptor?.(found.layout);
+        done = true;
+        cleanup();
+        output.end();
+        return;
+      }
       done = true;
       cleanup();
       output.destroy(new ZipParseError(errorMessage));
     }
+  };
+
+  /**
+   * Hand on the entry's last `length` bytes, the descriptor left in the source behind them. `true` when the output is
+   * full and the rest waits for it to drain — `pull` then runs again and finds the descriptor at the front.
+   */
+  const emitData = (length: number): boolean => {
+    if (length <= 0) {
+      return false;
+    }
+    if (source.peekChunks && source.discard) {
+      const parts = source.peekChunks(length);
+      let written = 0;
+      for (const part of parts) {
+        const ok = output.write(part);
+        written += part.length;
+        if (!ok) {
+          waitingDrain = true;
+          output.once("drain", onDrain);
+          break;
+        }
+      }
+      if (written > 0) {
+        source.discard(written);
+        bytesEmitted += written;
+        scanner.onConsume(written);
+      }
+      return waitingDrain;
+    }
+    const ok = output.write(source.read(length));
+    bytesEmitted += length;
+    scanner.onConsume(length);
+    if (!ok) {
+      waitingDrain = true;
+      output.once("drain", onDrain);
+      return true;
+    }
+    return false;
   };
 
   unsubscribe = source.onDataAvailable(pull);
@@ -907,7 +978,8 @@ export interface ParseIO {
   pull(length: number): Promise<Uint8Array>;
   pullUntil(pattern: Uint8Array, includeEof?: boolean): Promise<Uint8Array>;
   stream(length: number): PassThrough;
-  streamUntilDataDescriptor(): PassThrough;
+  /** See `StreamUntilValidatedDataDescriptorOptions.onDescriptor`. */
+  streamUntilDataDescriptor(onDescriptor: (layout: DataDescriptorLayout) => void): PassThrough;
   setDone(): void;
 }
 
@@ -1156,6 +1228,9 @@ async function readFileRecord(
     uncompressedSize: vars.uncompressedSize ?? 0,
     compressedSize: vars.compressedSize ?? 0
   };
+  // The header's sizes as written: 0xFFFFFFFF is what points at the ZIP64 record.
+  const sizesInZip64Record =
+    zipVars.uncompressedSize === 0xffffffff || zipVars.compressedSize === 0xffffffff;
   const extra = parseExtraField(extraFieldData, zipVars);
 
   // Write back ZIP64-corrected sizes so downstream code uses the real values
@@ -1177,6 +1252,12 @@ async function readFileRecord(
   let crc = 0xffffffff;
   // Set once the entry's own flush has read the data descriptor that follows the data
   let descriptor: DataDescriptorVars | undefined;
+  // A ZIP64 descriptor's sizes are eight bytes each: so when the local header's sizes point at a ZIP64 record
+  // (APPNOTE 4.3.9.2, 4.5.3 — the record appears only behind 0xFFFFFFFF; Java's `ZipInputStream` asks the same), and
+  // when the scan for a descriptor finds one (`streamUntilValidatedDataDescriptor`).
+  const descriptorFormat: EntryDataOptions["descriptorFormat"] = {
+    zip64: extra.zip64 === true && sizesInZip64Record
+  };
 
   // The entry checks its CRC-32 before it ends, so a mismatch reaches whoever reads it as
   // an `error` instead of an `end` — every consumer of the parser, not only `UnzipEntry`.
@@ -1207,10 +1288,9 @@ async function readFileRecord(
   async function checkEntryCrc32(): Promise<void> {
     let expected: number | null | undefined = vars.crc32;
     if (hasDataDescriptorFlag(vars.flags)) {
-      descriptor = await readDataDescriptor(pull);
-      // Without its signature the descriptor's layout is uncertain; do not guess
-      expected =
-        descriptor.dataDescriptorSignature === DATA_DESCRIPTOR_SIG ? descriptor.crc32 : undefined;
+      // Its layout found by the scan for it, or told by its signature — a descriptor without one is checked too.
+      descriptor = await readDataDescriptor(pull, descriptorFormat);
+      expected = descriptor.crc32;
     }
     const actual = crc32Finalize(crc);
     if (expected !== null && expected !== undefined && expected >>> 0 !== actual) {
@@ -1293,7 +1373,8 @@ async function readFileRecord(
       thresholdBytes,
       fileSizeKnown,
       inflateRawSync,
-      readDescriptor: async () => descriptor ?? (await readDataDescriptor(pull))
+      readDescriptor: async () => descriptor ?? (await readDataDescriptor(pull, descriptorFormat)),
+      descriptorFormat
     });
   } catch (error) {
     // The data stopped short — truncated, undecodable, or the archive was torn down. An entry left open would make
@@ -1315,6 +1396,11 @@ interface EntryDataOptions {
   fileSizeKnown: boolean;
   inflateRawSync?: InflateRawSync;
   readDescriptor: () => Promise<DataDescriptorVars>;
+  /**
+   * The entry's data descriptor: whether its sizes are ZIP64, as the local header says, and — once the scan for it
+   * has found it, when the sizes were not known — its layout.
+   */
+  descriptorFormat: { readonly zip64: boolean; layout?: DataDescriptorLayout };
 }
 
 async function pumpEntryData(
@@ -1324,7 +1410,13 @@ async function pumpEntryData(
   inflateFactory: InflateFactory,
   isEncrypted: boolean,
   autodraining: boolean,
-  { thresholdBytes, fileSizeKnown, inflateRawSync, readDescriptor }: EntryDataOptions
+  {
+    thresholdBytes,
+    fileSizeKnown,
+    inflateRawSync,
+    readDescriptor,
+    descriptorFormat
+  }: EntryDataOptions
 ): Promise<void> {
   // Whether the entry payload requires inflate (deflate decompression).
   // False for STORE (method 0), encrypted entries, and autodraining.
@@ -1391,7 +1483,11 @@ async function pumpEntryData(
   // writable side is force-destroyed and the entire parse operation is
   // being torn down (abort/error).
   try {
-    await pipeline(io.streamUntilDataDescriptor(), inflater, entry);
+    await pipeline(
+      io.streamUntilDataDescriptor(layout => (descriptorFormat.layout = layout)),
+      inflater,
+      entry
+    );
   } catch (pipelineErr) {
     if (isEntryOwnFailure(entry, pipelineErr)) {
       // All the data and its descriptor were read before the check failed: carry on

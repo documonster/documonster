@@ -169,13 +169,23 @@ describe("unzip stream: an archive that ends inside an entry", () => {
     it(`fails an entry whose size is in a data descriptor (level ${level})`, async () => {
       const z = zip({ level, modTime: new Date(0) });
       z.add("a.txt", encoder.encode("first"));
-      z.add("big.bin", noise(200_000));
+      // Arriving in pieces, so a STORED entry's sizes are not known before its header and go in a descriptor; one
+      // whole buffer would carry them in the header.
+      const big = noise(200_000);
+      z.add(
+        "big.bin",
+        (async function* () {
+          yield big.subarray(0, 100_000);
+          yield big.subarray(100_000);
+        })()
+      );
       const chunks: Uint8Array[] = [];
       for await (const chunk of z.stream()) {
         chunks.push(chunk);
       }
       const bytes = Buffer.concat(chunks);
-      expect(bytes[6]! & 0x08).toBe(0x08);
+      // `big.bin`'s local header, 30 bytes before its name: bit 3, the data descriptor.
+      expect(bytes[bytes.indexOf("big.bin") - 30 + 6]! & 0x08).toBe(0x08);
 
       for (const fraction of [0.3, 0.6, 0.9]) {
         const parse = createParse({ forceStream: true });

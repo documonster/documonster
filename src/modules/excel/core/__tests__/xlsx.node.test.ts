@@ -717,26 +717,15 @@ describe("XLSX", () => {
       // particular colour is what the test was for.
       expect(xml).toMatch(/<color (?:auto="1"|rgb="[0-9A-Fa-f]{8}")\s*\/>/);
 
-      // Primary section must have <x14:id> referencing ext section
-      const primaryIdMatch = xml.match(/<x14:id>([^<]+)<\/x14:id>/);
-      expect(primaryIdMatch).not.toBeNull();
-      const x14Id = primaryIdMatch![1];
-      expect(x14Id).toMatch(/^\{[0-9A-F-]+\}$/);
-
-      // Ext section must have matching <x14:cfRule id="...">
-      expect(xml).toContain(`<x14:cfRule type="dataBar" id="${x14Id}"`);
-      expect(xml).toMatch(/<x14:dataBar/);
+      // Nothing only the `x14` half can say, so there is no half — an Excel 2007 bar, as Excel saves one.
+      expect(xml).not.toContain("x14:");
     });
 
     it("should produce valid data bar with explicit gradient=true", async () => {
-      const buf = await addDataBarWorkbook({ gradient: true });
-      const xml = await getSheetXml(buf);
-
-      // Must still have ext section even when gradient is true
-      const primaryIdMatch = xml.match(/<x14:id>([^<]+)<\/x14:id>/);
-      expect(primaryIdMatch).not.toBeNull();
-      const x14Id = primaryIdMatch![1];
-      expect(xml).toContain(`<x14:cfRule type="dataBar" id="${x14Id}"`);
+      // A gradient is what the classic bar draws: still no `x14` half.
+      const xml = await getSheetXml(await addDataBarWorkbook({ gradient: true }));
+      expect(xml).toMatch(/<dataBar>/);
+      expect(xml).not.toContain("x14:");
     });
 
     it("should produce valid data bar with gradient=false", async () => {
@@ -753,7 +742,7 @@ describe("XLSX", () => {
     });
 
     it("should round-trip data bar without corruption", async () => {
-      const buf1 = await addDataBarWorkbook();
+      const buf1 = await addDataBarWorkbook({ gradient: false });
 
       // Read it back
       const wb2 = Workbook.create();

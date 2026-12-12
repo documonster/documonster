@@ -121,3 +121,143 @@ export function mergeValidations<T extends DataValidationRule>(
   }
   return groups.map(({ ranges, rule }) => ({ ranges, rule }));
 }
+
+/** A worksheet's validations as the model keys them: a cell address, or `range:` and an `sqref`, to its rule. */
+export type ValidationModel = Readonly<Record<string, DataValidationRule | undefined>>;
+
+/**
+ * A worksheet's validations as a file states them: one entry per distinct rule, over every range it covers, its
+ * formulae relative to the top-left of those ranges.
+ *
+ * The model keys a rule by each cell it was added to, so a rule added row by row is a thousand entries. Neighbouring
+ * cells that are one rule are joined into rectangles first — down, then across — and the rectangles, with the ranges
+ * the model already holds, are then merged by rule. Every writer states its validations from this: the XLSX writer
+ * alone used to join the cells, and the XLSB and XLS writers wrote a thousand single-cell ranges into one record,
+ * which an `.xls` record cannot hold.
+ */
+export function groupValidations(
+  model: ValidationModel | undefined
+): { ranges: string[]; rule: DataValidationRule }[] {
+  if (!model) {
+    return [];
+  }
+  const entries: { ranges: string[]; rule: DataValidationRule }[] = [];
+  const cells: Record<string, DataValidationRule> = {};
+  for (const [key, value] of Object.entries(model)) {
+    // The model is sparse: a removed validation leaves its key with no rule.
+    if (value === undefined || value === null || typeof value !== "object") {
+      continue;
+    }
+    if (key.startsWith("range:")) {
+      // A key may name several ranges, space-separated as an `sqref` does (`range:B2:B4 D6:D8`), each one a range of
+      // the same rule.
+      const { sqref: _sqref, ...rule } = value as DataValidationRule & { sqref?: string };
+      entries.push({
+        ranges: key
+          .slice("range:".length)
+          .split(/\s+/)
+          .filter(range => range !== ""),
+        rule: rule as DataValidationRule
+      });
+    } else {
+      cells[key] = value;
+    }
+  }
+  entries.push(...joinCells(cells));
+  return mergeValidations(entries);
+}
+
+/** Single-cell entries joined into the largest rectangles of one rule, scanning down and then across. */
+function joinCells(
+  cells: Record<string, DataValidationRule>
+): { ranges: string[]; rule: DataValidationRule }[] {
+  const list = Object.keys(cells).sort((a, b) => colCache.compareAddress(a, b));
+  const marked = new Set<string>();
+  const sameAt = (rule: DataValidationRule, address: string, other: string): boolean => {
+    const candidate = cells[other];
+    return (
+      candidate !== undefined &&
+      !marked.has(other) &&
+      isSameValidation(rule, address, candidate, other)
+    );
+  };
+  const joined: { ranges: string[]; rule: DataValidationRule }[] = [];
+  for (const address of list) {
+    if (marked.has(address)) {
+      continue;
+    }
+    const rule = cells[address]!;
+    const decoded = colCache.decodeEx(address) as {
+      row: number;
+      col: number;
+      dimensions?: string;
+    };
+    // A key that is itself a range without the `range:` prefix is written as it is.
+    if (decoded.dimensions !== undefined) {
+      marked.add(address);
+      joined.push({ ranges: [address], rule });
+      continue;
+    }
+    let height = 1;
+    while (sameAt(rule, address, colCache.encodeAddress(decoded.row + height, decoded.col))) {
+      height++;
+    }
+    let width = 1;
+    const columnMatches = (col: number): boolean => {
+      for (let offset = 0; offset < height; offset++) {
+        if (!sameAt(rule, address, colCache.encodeAddress(decoded.row + offset, col))) {
+          return false;
+        }
+      }
+      return true;
+    };
+    while (columnMatches(decoded.col + width)) {
+      width++;
+    }
+    for (let row = 0; row < height; row++) {
+      for (let col = 0; col < width; col++) {
+        marked.add(colCache.encodeAddress(decoded.row + row, decoded.col + col));
+      }
+    }
+    joined.push({
+      ranges: [
+        height > 1 || width > 1
+          ? `${address}:${colCache.encodeAddress(decoded.row + height - 1, decoded.col + width - 1)}`
+          : address
+      ],
+      rule
+    });
+  }
+  return joined;
+}
+
+/**
+ * One file entry split into entries of at most `size` ranges each, every one's formulae moved to its own ranges'
+ * top-left — or `undefined` when a part's formula would leave the sheet.
+ *
+ * For a container whose record cannot hold every range of a rule: two records stating one rule over two halves of its
+ * ranges are the same validation.
+ */
+export function splitValidation<T extends DataValidationRule>(
+  entry: { readonly ranges: readonly string[]; readonly rule: T },
+  size: number
+): { ranges: string[]; rule: T }[] | undefined {
+  if (entry.ranges.length <= size) {
+    return [{ ranges: [...entry.ranges], rule: entry.rule }];
+  }
+  const anchor = validationAnchor(entry.ranges);
+  if (anchor === undefined) {
+    return undefined;
+  }
+  const parts: { ranges: string[]; rule: T }[] = [];
+  for (let start = 0; start < entry.ranges.length; start += size) {
+    const ranges = entry.ranges.slice(start, start + size);
+    const corner = validationAnchor(ranges);
+    const rule = corner === undefined ? undefined : slideValidation(entry.rule, anchor, corner);
+    if (rule === undefined) {
+      return undefined;
+    }
+    parts.push({ ranges, rule });
+  }
+  return parts;
+}

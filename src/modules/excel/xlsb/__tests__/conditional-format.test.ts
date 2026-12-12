@@ -9,7 +9,9 @@ import { extractAll } from "@archive/unzip/extract";
  * string — so every mapping below is asserted against the specification's own table.
  */
 import { ConditionalFormatting, Workbook, Worksheet } from "@excel";
+import { namesAnotherSheet } from "@excel/utils/sheet-references";
 import { DEFAULT_COLOR_RESOLVER } from "@excel/utils/workbook-colors";
+import { planX14 } from "@excel/utils/x14-conditional-formats";
 import { iterateInterpretableRecords } from "@excel/xlsb/binary";
 import { borderStyleValue } from "@excel/xlsb/border";
 import { collectDxfs, conditionalFormattingRecords } from "@excel/xlsb/conditional-format";
@@ -19,7 +21,7 @@ import { describe, expect, it } from "vitest";
 /** One rule's `BrtBeginCFRule` payload, or `undefined` when it was refused. */
 function ruleOf(rule: Record<string, unknown>): DataView | undefined {
   let priority = 0;
-  const built = conditionalFormattingRecords(
+  const built = classicRecords(
     [{ ref: "A1:A3", rules: [rule] } as never],
     collectDxfs([]),
     { sheetNames: ["S"] },
@@ -30,6 +32,25 @@ function ruleOf(rule: Record<string, unknown>): DataView | undefined {
   return found?.payload === undefined
     ? undefined
     : new DataView(found.payload.buffer, found.payload.byteOffset);
+}
+
+/** The classic records of `blocks`, the rules placed as the sheet's writer places them and no `x14` half written. */
+function classicRecords(
+  blocks: Parameters<typeof conditionalFormattingRecords>[0],
+  dxf: Parameters<typeof conditionalFormattingRecords>[1],
+  context: Parameters<typeof conditionalFormattingRecords>[2],
+  priorityOf: Parameters<typeof conditionalFormattingRecords>[3],
+  resolveColor: Parameters<typeof conditionalFormattingRecords>[4]
+) {
+  return conditionalFormattingRecords(
+    blocks,
+    dxf,
+    context,
+    priorityOf,
+    resolveColor,
+    planX14(blocks, namesAnotherSheet),
+    new Map()
+  );
 }
 
 describe("the iType/iTemplate pair", () => {
@@ -135,7 +156,7 @@ describe("what it refuses", () => {
     // records and their contents are Excel's, read off an XLSB it produced: the counts below are what it wrote
     // for a two-stop colour scale, a data bar and a three-icon set.
     const shapes = (["colorScale", "dataBar", "iconSet"] as const).map(type => {
-      const built = conditionalFormattingRecords(
+      const built = classicRecords(
         [
           {
             ref: "A1:A3",
@@ -198,7 +219,7 @@ describe("what it refuses", () => {
   it("writes each graphical record exactly as Excel does", () => {
     // Byte-for-byte against an XLSB Excel produced for the same three rules.
     const bytesOf = (rule: Record<string, unknown>, name: string): Uint8Array => {
-      const built = conditionalFormattingRecords(
+      const built = classicRecords(
         [{ ref: "A1:A3", rules: [rule] } as never],
         collectDxfs([]),
         { sheetNames: ["S"] },
@@ -248,7 +269,7 @@ describe("what it refuses", () => {
 
   it("refuses a block whose range does not decode", () => {
     expect(
-      conditionalFormattingRecords(
+      classicRecords(
         [{ ref: "not a range", rules: [{ type: "expression", formulae: ["A1"] }] } as never],
         collectDxfs([]),
         { sheetNames: ["S"] },
@@ -362,7 +383,7 @@ describe("the dxf table", () => {
     const table = collectDxfs([], {
       describe: style => ({ writable: style !== unwritable, dropped: [] })
     });
-    const result = conditionalFormattingRecords(
+    const result = classicRecords(
       [
         { ref: "A1", rules: [{ type: "expression", formulae: ["TRUE"], style: unwritable }] }
       ] as never,
@@ -410,7 +431,7 @@ describe("through a workbook", () => {
   it("counts the rules it actually wrote", async () => {
     // `ccf` counts the `BrtBeginCFRule` records that follow. A header promising more than follow leaves a
     // reader walking off the end of the collection — so a refused rule has to change the count.
-    const built = conditionalFormattingRecords(
+    const built = classicRecords(
       [
         {
           ref: "A1:A3",

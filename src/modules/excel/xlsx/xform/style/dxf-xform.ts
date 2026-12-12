@@ -42,9 +42,12 @@ class DxfXform extends BaseXform {
    * nested inside it which happens to share a facet's name is not read as that facet.
    */
   declare private unknownDepth: number;
+  declare private readonly elementName: string;
 
-  constructor() {
+  /** @param tag The element's name: `dxf` in the styles part, `x14:dxf` inside an `x14:cfRule`, which has the same content. */
+  constructor(tag = "dxf") {
     super();
+    this.elementName = tag;
 
     this.map = {
       alignment: new AlignmentXform(true),
@@ -63,10 +66,8 @@ class DxfXform extends BaseXform {
   }
 
   get tag(): string {
-    return "dxf";
+    return this.elementName;
   }
-
-  // how do we generate dxfid?
 
   render(xmlStream: XmlSink, model: DxfModel): void {
     xmlStream.openNode(this.tag);

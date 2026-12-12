@@ -6,6 +6,7 @@ import {
   textRuleReadShape,
   type TextRuleKind
 } from "@excel/core/conditional-formula";
+import { keptAttributesOf, withKeptAttributes } from "@excel/core/kept-attributes";
 import { XlsbParseError } from "@excel/errors";
 /**
  * Conditional formatting: `BrtBeginConditionalFormatting` and the `BrtBeginCFRule` records inside it.
@@ -36,12 +37,20 @@ import { XlsbParseError } from "@excel/errors";
  * rejects rather than a rule that renders plainly.
  */
 import type { Cfvo, Color, Style } from "@excel/types";
+import { resolveCfPriorities, type CfPriorities } from "@excel/utils/cf-priorities";
 import {
   DATABAR_MAX_LENGTH,
   DATABAR_MIN_LENGTH,
-  databarLengthFields
+  databarLengthFields,
+  isFullLengthDatabar
 } from "@excel/utils/databar-lengths";
 import type { ColorResolver } from "@excel/utils/workbook-colors";
+import {
+  blockKey,
+  isPivotBlock,
+  parseGuid,
+  type X14Placement
+} from "@excel/utils/x14-conditional-formats";
 import {
   type BiffRange,
   boundingTopLeft,
@@ -58,16 +67,20 @@ import { encodeDxf } from "@excel/xlsb/dxf";
 import {
   encodeFormula,
   encodeParsedFormula,
+  formulaTablesCheckpoint,
   formulaText,
   type EncodedFormula,
   type PtgContext
 } from "@excel/xlsb/formula/ptg";
+import { encodeFrtHeader, frtProductVersion } from "@excel/xlsb/frt-header";
+import { formulaReason } from "@excel/xlsb/write/cells";
 import { record, type Emitted } from "@excel/xlsb/write/emit";
 import type { BinaryReader } from "@utils/binary";
 import { BinaryWriter, concatUint8Arrays } from "@utils/binary";
+import { parseXsdBoolean } from "@utils/xsd-boolean";
 
 /** `CFType`, MS-XLSB 2.5.18. */
-const CF_TYPE = {
+export const CF_TYPE = {
   cellIs: 1,
   expris: 2,
   gradient: 3,
@@ -77,7 +90,7 @@ const CF_TYPE = {
 } as const;
 
 /** `CFTemp`, MS-XLSB 2.5.16 — the subset this writer emits. */
-const CF_TEMPLATE = {
+export const CF_TEMPLATE = {
   expr: 0x00,
   fmla: 0x01,
   // The three graphical rules, read off an XLSB Excel wrote: a colour scale is `iType` 3 with template 2, a
@@ -98,7 +111,7 @@ const CF_TEMPLATE = {
 } as const;
 
 /** `CF_TEMPLATE_EQUALABOVEAVERAGE` and `CF_TEMPLATE_EQUALBELOWAVERAGE`: the average itself included. */
-const CF_TEMPLATE_EQUAL_ABOVE_AVERAGE = 0x1d;
+export const CF_TEMPLATE_EQUAL_ABOVE_AVERAGE = 0x1d;
 const CF_TEMPLATE_EQUAL_BELOW_AVERAGE = 0x1e;
 
 /**
@@ -171,7 +184,7 @@ export const CF_OPER: Readonly<Record<string, number>> = {
 };
 
 /** `DXFId` meaning "no differential formatting". */
-const NO_DXF = 0xffffffff;
+export const NO_DXF = 0xffffffff;
 
 /** A rule, in the shape the model holds it. */
 export interface SheetCfRule {
@@ -356,38 +369,22 @@ export function createWorkbookDxfTable(source?: readonly (Partial<Style> | undef
 }
 
 /**
- * Hands out workbook-unique rule priorities (`iPri`, which "MUST NOT duplicate" another rule's).
- *
- * The model's priorities are per block and routinely collide, so they cannot simply be copied — but they also cannot
- * simply be replaced, which is what a running counter did: Excel keeps the numbers a file states, and comparing this
- * library's output against an XLSB Excel wrote for the same workbook showed every rule renumbered. So a stated priority
- * is honoured when it is a positive integer nobody has claimed, and the counter fills in for the rest. Workbook-wide,
- * which is stricter than the record requires and costs nothing — and is what a streamed workbook, whose sheets are
- * written one at a time, shares across them.
+ * Hands out workbook-unique rule priorities (`iPri`, which "MUST NOT duplicate" another rule's), a sheet's rules at a
+ * time — see `resolveCfPriorities`. Workbook-wide, which is stricter than the record requires and costs nothing, and is
+ * what a streamed workbook, whose sheets are written one at a time, shares across them.
  */
-export function createCfPriorities(): (stated: number | undefined) => number {
+export function createCfPriorities(): CfPriorities {
   const claimed = new Set<number>();
-  let counter = 0;
-  return stated => {
-    if (stated !== undefined && Number.isInteger(stated) && stated > 0 && !claimed.has(stated)) {
-      claimed.add(stated);
-      return stated;
-    }
-    do {
-      counter += 1;
-    } while (claimed.has(counter));
-    claimed.add(counter);
-    return counter;
-  };
+  return rules => resolveCfPriorities(rules, claimed);
 }
 
 /**
- * The records for one sheet's conditional formatting, and what could not be written.
+ * The records for one sheet's conditional formatting, and what could not be written: every rule {@link planX14}
+ * places in the classic records, in their blocks.
  *
- * `priority` is workbook-unique in the record — `iPri` "MUST NOT duplicate" another rule's — so it is
- * taken from the model where it can be — Excel keeps the numbers a file states, and this handed out a running
- * counter that overwrote them. A stated priority is used when it is a positive integer no other rule on the
- * sheet has claimed; the counter is the fallback for the collisions the model does routinely produce.
+ * `priority` is workbook-unique in the record — `iPri` "MUST NOT duplicate" another rule's — and is the caller's to
+ * resolve (`priorityOf`, from {@link createCfPriorities}), once for the classic and the `x14` rules together, in the
+ * sheet's order.
  */
 export function conditionalFormattingRecords(
   blocks: readonly SheetConditionalFormatting[],
@@ -396,9 +393,16 @@ export function conditionalFormattingRecords(
     readonly isLost: (style: unknown) => boolean;
   },
   context: PtgContext,
-  resolvePriority: (stated: number | undefined) => number,
+  priorityOf: (rule: object) => number,
   /** What a theme or palette colour of a colour scale or data bar shows, cached beside it. */
-  resolveColor: ColorResolver
+  resolveColor: ColorResolver,
+  /** Where each rule goes — {@link planX14}, which the sheet's writer runs once for both kinds of record. */
+  plan: ReadonlyMap<object, { readonly placement: X14Placement }>,
+  /**
+   * The GUID of each classic data bar whose `x14` half was written (`conditionalFormatting14Records`). A bar in it
+   * carries a `BrtCFRuleExt` naming the GUID; one whose half could not be written is a classic bar alone.
+   */
+  x14Halves: ReadonlyMap<object, string>
 ): { readonly records: readonly Emitted[]; readonly lost: readonly string[] } {
   const records: Emitted[] = [];
   const lost: string[] = [];
@@ -408,46 +412,52 @@ export function conditionalFormattingRecords(
   // converted this library's XLSX, which had the four separate. Both are legal; merging is what makes a
   // record-level comparison against Excel readable, and it is what a reader gets from Excel's own files.
   for (const block of mergeByRange(blocks)) {
+    const rules = (block.rules ?? []).filter(rule => plan.get(rule)?.placement !== "x14");
+    if (rules.length === 0) {
+      continue;
+    }
     const ranges = sqrefRanges(block.ref);
     if (ranges === undefined) {
       lost.push(`conditional formatting on ${block.ref ?? "an unnamed range"}`);
       continue;
     }
-    const encoded = (block.rules ?? [])
-      .map(rule => {
-        // A style `BrtDXF` cannot express gets no `dxfId` (see `collectDxfs`): the rule is still written and
-        // still applies, but without its formatting — which is a loss, and was silent. A style that changes nothing
-        // gets none either, as in Excel's own files, and loses nothing.
-        if (rule.style !== undefined && dxf.isLost(rule.style)) {
-          lost.push(`conditional formatting format on ${block.ref ?? "an unnamed range"}`);
-        }
-        const x14 = dataBarExtensionSettings(rule);
-        if (x14.length > 0) {
-          lost.push(
-            `conditional formatting data bar on ${block.ref ?? "an unnamed range"}: ${x14.join(", ")}`
-          );
-        }
-        // The block's range travels with the rule, because a derived formula is written relative to the
-        // range's top-left cell and a single rule does not carry the range itself.
-        const payload = encodeRule(
-          {
-            ...rule,
-            ...(rule.ref === undefined && block.ref !== undefined ? { ref: block.ref } : {})
-          },
-          dxf,
-          context,
-          resolvePriority
-        );
-        return payload === undefined || !(payload instanceof Uint8Array)
-          ? payload
-          : { payload, children: graphicalChildren(rule, resolveColor) };
-      })
-      .filter((entry): entry is EncodedRule | CfLoss => entry !== undefined);
-    const usable = encoded.filter((entry): entry is EncodedRule => !("reason" in entry));
-    for (const entry of encoded) {
-      if ("reason" in entry) {
-        lost.push(entry.reason);
+    const usable: EncodedRule[] = [];
+    for (const rule of rules) {
+      // The block's range travels with the rule, because a derived formula is written relative to the
+      // range's top-left cell and a single rule does not carry the range itself.
+      const placed = { ...rule, ...(rule.ref === undefined ? { ref: block.ref } : {}) };
+      // A rule is written whole or not at all, and one that is not leaves no table entry behind for its formulas.
+      const rollback = formulaTablesCheckpoint(context);
+      const condition = encodeRuleCondition(placed, context, false);
+      if ("reason" in condition) {
+        rollback();
+        lost.push(condition.reason);
+        continue;
       }
+      const guid = x14Halves.get(rule);
+      const children = graphicalChildren(
+        rule,
+        resolveColor,
+        context,
+        block.ref,
+        guid !== undefined
+      );
+      if (children !== null && "reason" in children) {
+        rollback();
+        lost.push(children.reason);
+        continue;
+      }
+      // A style `BrtDXF` cannot express gets no `dxfId` (see `collectDxfs`): the rule is still written and
+      // still applies, but without its formatting — which is a loss, and was silent. A style that changes nothing
+      // gets none either, as in Excel's own files, and loses nothing.
+      if (rule.style !== undefined && dxf.isLost(rule.style)) {
+        lost.push(`conditional formatting format on ${block.ref ?? "an unnamed range"}`);
+      }
+      usable.push({
+        payload: encodeRule(placed, condition, dxf, priorityOf(rule)),
+        children: children ?? undefined,
+        guid
+      });
     }
     if (usable.length === 0) {
       continue;
@@ -462,7 +472,8 @@ export function conditionalFormattingRecords(
           // of 1 and the first range whatever the block covered, so `B2:B4 D6:D8` lost its second half.
           new BinaryWriter()
             .writeUint32(usable.length)
-            .writeUint32(0)
+            // `fPivot`: the block applies to a pivot table (`pivot`, kept from XLSX or from this record).
+            .writeUint32(isPivotBlock(block) ? 1 : 0)
             .writeInt32(ranges.length)
             .toUint8Array(),
           ...ranges.map(range => encodeRange(range))
@@ -478,6 +489,14 @@ export function conditionalFormattingRecords(
         }
         records.push(record(rule.children.close));
       }
+      // The pairing with the bar's `x14` half, as Excel writes it: in a wrapper of its own, inside the rule.
+      if (rule.guid !== undefined) {
+        records.push(
+          record("BrtFRTBegin", frtProductVersion()),
+          record("BrtCFRuleExt", concatUint8Arrays([encodeFrtHeader(), encodeGuid(rule.guid)])),
+          record("BrtFRTEnd")
+        );
+      }
       records.push(record("BrtEndCFRule"));
     }
     records.push(record("BrtEndConditionalFormatting"));
@@ -486,12 +505,27 @@ export function conditionalFormattingRecords(
 }
 
 /**
+ * An `x14Id` as the 16 bytes of a GUID (MS-DTYP 2.3.4): the first three fields little-endian, the rest as written.
+ * The id is one {@link planX14} gave, so it is a GUID.
+ */
+export function encodeGuid(id: string): Uint8Array {
+  const hex = parseGuid(id)!.slice(1, -1).replaceAll("-", "");
+  const bytes = hex.match(/../g)!.map(byte => Number.parseInt(byte, 16));
+  return Uint8Array.from([
+    ...bytes.slice(0, 4).reverse(),
+    ...bytes.slice(4, 6).reverse(),
+    ...bytes.slice(6, 8).reverse(),
+    ...bytes.slice(8)
+  ]);
+}
+
+/**
  * The ranges of a space-separated `sqref`, or `undefined` when any of them does not decode.
  *
  * All or nothing: writing the ranges that decode and dropping the rest would apply the rule to part of the cells
  * it was given, with nothing said.
  */
-function sqrefRanges(reference: string | undefined): BiffRange[] | undefined {
+export function sqrefRanges(reference: string | undefined): BiffRange[] | undefined {
   const parts = (reference ?? "")
     .trim()
     .split(/\s+/)
@@ -503,20 +537,21 @@ function sqrefRanges(reference: string | undefined): BiffRange[] | undefined {
 }
 
 /**
- * Blocks with the same range, combined — keeping the order the ranges first appeared in and, within a range,
- * the order the rules were added.
+ * Blocks with the same range and scope, combined — keeping the order the ranges first appeared in and, within a
+ * range, the order the rules were added. A pivot table's block and the cells' block on the same range stay two
+ * (`blockKey`): merged, every rule took the first block's `fPivot`.
  *
  * Compared as written rather than as decoded: two spellings of one range (`B2:B4` and `$B$2:$B$4`) stay apart,
  * which is conservative. Merging them would need the decoded rectangle as the key, and a range that fails to
  * decode has to keep its own block so that it can be reported as its own loss.
  */
-function mergeByRange(
+export function mergeByRange(
   blocks: readonly SheetConditionalFormatting[]
 ): readonly SheetConditionalFormatting[] {
   const byRange = new Map<string, SheetConditionalFormatting & { rules: SheetCfRule[] }>();
   const merged: (SheetConditionalFormatting & { rules: SheetCfRule[] })[] = [];
   for (const block of blocks) {
-    const key = block.ref ?? "";
+    const key = blockKey(block);
     const existing = byRange.get(key);
     if (existing === undefined) {
       const copy = { ...block, rules: [...(block.rules ?? [])] };
@@ -529,16 +564,19 @@ function mergeByRange(
   return merged;
 }
 
-/** One `BrtBeginCFRule`, or a loss when the rule needs a child record this writer does not emit. */
-function encodeRule(
+/**
+ * What `BrtBeginCFRule` and `BrtBeginCFRule14` both state about a rule's condition — its type, template and parameter
+ * (`ruleShape`), its flags and its formulas — or why it cannot be written. One function, so the two records cannot
+ * describe one rule two ways.
+ *
+ * @param sheetReferences - Whether a formula may name another sheet, as only the `x14` record's may.
+ */
+export function encodeRuleCondition(
   rule: SheetCfRule,
-  dxf: {
-    readonly indexOf: (style: unknown) => number;
-    readonly isLost: (style: unknown) => boolean;
-  },
   context: PtgContext,
-  resolvePriority: (stated: number | undefined) => number
-): Uint8Array | CfLoss | undefined {
+  sheetReferences: boolean
+): RuleCondition | CfLoss {
+  const where = rule.ref ?? "an unnamed range";
   const shape = ruleShape(rule);
   if (shape === undefined) {
     return {
@@ -549,20 +587,26 @@ function encodeRule(
   if (missing !== undefined) {
     // Written, this was a rule with `cbFmla1 = 0`: a comparison against nothing. The XLSX writer skips the same
     // rules for the same reason, and both report them.
-    return { reason: `conditional formatting on ${rule.ref ?? "an unnamed range"}: ${missing}` };
+    return { reason: `conditional formatting on ${where}: ${missing}` };
   }
-  // `dxfId` MUST be 0xFFFFFFFF for the three graphical types, and those are refused above — so any rule
-  // reaching here may carry one.
-  const dxfId = dxf.indexOf(rule.style);
+  // `strParam` "MUST be greater than 0 and less than 256 characters long" for the text template. A rule without
+  // one is not a rule Excel can read — and its formula, derived from the same string, searches for nothing.
+  if (
+    shape.template === CF_TEMPLATE.containsText &&
+    (rule.text === undefined || rule.text.length === 0 || rule.text.length > 255)
+  ) {
+    return {
+      reason: `conditional formatting text rule on ${where}: the search string must be 1 to 255 characters`
+    };
+  }
+  const graphical = isGraphicalType(shape.type);
 
   let flags = 0;
-  // Bit 0 is reserved. `fStopTrue` at bit 1, `fAbove` at 2, `fBottom` at 3, `fPercent` at 4.
-  flags |= rule.stopIfTrue === true ? 1 << 1 : 0;
+  // Bit 0 is reserved. `fStopTrue` at bit 1 — which "MUST be 0" for the three graphical types — `fAbove` at 2,
+  // `fBottom` at 3, `fPercent` at 4.
+  flags |= !graphical && rule.stopIfTrue === true ? 1 << 1 : 0;
   // `fAbove` MUST be 1 for the two above-average templates and 0 otherwise — derived from the template
   // rather than from the model, so the two cannot contradict each other.
-  // `CF_TEMPLATE_EQUALABOVEAVERAGE` (0x1D) counts too. Written as the literal rather than as arithmetic
-  // on another constant, which the first version of this did — `CF_TEMPLATE.expr + 0x1d - CF_TEMPLATE.expr`
-  // is 0x1D by a route that says nothing.
   flags |=
     shape.template === CF_TEMPLATE.aboveAverage ||
     shape.template === CF_TEMPLATE_EQUAL_ABOVE_AVERAGE
@@ -582,16 +626,6 @@ function encodeRule(
     shape.formulaCount === 0
       ? []
       : (derived === undefined ? stated : [derived]).slice(0, shape.formulaCount);
-  // `strParam` "MUST be greater than 0 and less than 256 characters long" for the text template. A rule without
-  // one is not a rule Excel can read — and its formula, derived from the same string, searches for nothing.
-  if (
-    shape.template === CF_TEMPLATE.containsText &&
-    (rule.text === undefined || rule.text.length === 0 || rule.text.length > 255)
-  ) {
-    return {
-      reason: `conditional formatting text rule on ${rule.ref ?? "an unnamed range"}: the search string must be 1 to 255 characters`
-    };
-  }
   const tokens: EncodedFormula[] = [];
   // **The top-left of the bounding box of the whole sqref**, which every relative reference is an offset from — as
   // Excel measures it: its own `H6>A6` on `G2:G4 H6:H8` is `4c 04 00 00 00 01 c0`, row 4 and column 1 from G2. The
@@ -600,19 +634,43 @@ function encodeRule(
   const ranges = sqrefRanges(rule.ref);
   const origin = ranges === undefined ? undefined : boundingTopLeft(ranges);
   for (const formula of formulae) {
-    const encoded = encodeCfFormula(formula, context, origin);
-    if (encoded === undefined) {
-      return { reason: `conditional formatting formula ${JSON.stringify(String(formula))}` };
+    const encoded = encodeCfFormula(formula, context, origin, sheetReferences);
+    if ("reason" in encoded) {
+      return encoded;
     }
     tokens.push(encoded);
   }
+  return { shape, flags, tokens, graphical };
+}
 
+/** A rule's condition as both records state it — see {@link encodeRuleCondition}. */
+export interface RuleCondition {
+  readonly shape: { type: number; template: number; param: number; formulaCount: number };
+  readonly flags: number;
+  readonly tokens: readonly EncodedFormula[];
+  /** A colour scale, data bar or icon set: it draws rather than formats, so has no `dxfId` and no `fStopTrue`. */
+  readonly graphical: boolean;
+}
+
+/** Whether an `iType` is one of the three graphical types. */
+export function isGraphicalType(type: number): boolean {
+  return type === CF_TYPE.gradient || type === CF_TYPE.databar || type === CF_TYPE.multistate;
+}
+
+/** One `BrtBeginCFRule`: the condition, the rule's format and its priority. */
+function encodeRule(
+  rule: SheetCfRule,
+  { shape, flags, tokens, graphical }: RuleCondition,
+  dxf: { readonly indexOf: (style: unknown) => number },
+  priority: number
+): Uint8Array {
   return concatUint8Arrays([
     new BinaryWriter()
       .writeUint32(shape.type)
       .writeUint32(shape.template)
-      .writeUint32(dxfId)
-      .writeInt32(resolvePriority(rule.priority))
+      // `dxfId` MUST be 0xFFFFFFFF for the three graphical types.
+      .writeUint32(graphical ? NO_DXF : dxf.indexOf(rule.style))
+      .writeInt32(priority)
       .writeUint32(shape.param)
       .writeUint32(0) // reserved1
       .writeUint32(0) // reserved2
@@ -645,49 +703,12 @@ function encodeRule(
 }
 
 /**
- * The Excel 2010 data-bar settings a rule states that `BrtBeginDatabar` cannot carry.
- *
- * Those live in the `x14:dataBar` extension — in XLSB a `BrtCFRuleExt` and its `BrtBeginCFRule14` /
- * `BrtBeginDatabar14` future records — which this writer does not emit. Only settings away from their defaults are
- * named: the XLSX reader gives every extended data bar the full set, and a gradient-filled, border-less bar with
- * matching negative colours is exactly what the base record produces.
- */
-function dataBarExtensionSettings(rule: unknown): string[] {
-  const bar = rule as {
-    type?: string;
-    border?: boolean;
-    gradient?: boolean;
-    negativeBarColorSameAsPositive?: boolean;
-    negativeBarBorderColorSameAsPositive?: boolean;
-    axisPosition?: string;
-    direction?: string;
-  };
-  if (bar.type !== "dataBar") {
-    return [];
-  }
-  return [
-    bar.border === true ? "border" : undefined,
-    bar.gradient === false ? "solid fill" : undefined,
-    bar.negativeBarColorSameAsPositive === false ? "negative fill colour" : undefined,
-    bar.negativeBarBorderColorSameAsPositive === false ? "negative border colour" : undefined,
-    bar.axisPosition !== undefined && bar.axisPosition !== "auto"
-      ? `axis ${bar.axisPosition}`
-      : undefined,
-    bar.direction !== undefined && bar.direction !== "leftToRight"
-      ? `direction ${bar.direction}`
-      : undefined
-  ]
-    .filter((entry): entry is string => entry !== undefined)
-    .map(entry => `${entry} (an x14 extension XLSB does not write)`);
-}
-
-/**
  * The `iType`/`iTemplate`/`iParam` triple a model rule maps to, or `undefined` when it has no legal one.
  *
  * The pairing is the specification's own table. Getting it wrong is silent: a `containsText` rule written
  * as `CF_TYPE_CELLIS` is read as a value comparison against the search string.
  */
-function ruleShape(
+export function ruleShape(
   rule: SheetCfRule
 ): { type: number; template: number; param: number; formulaCount: number } | undefined {
   // **The text family, in either of the model's spellings** — `{ type: "beginsWith" }` or `{ type: "containsText",
@@ -847,63 +868,153 @@ export const ICON_SET: Readonly<Record<string, number>> = {
 };
 
 /**
- * `BrtCFVO` — one threshold. Twenty-four bytes with no formula.
+ * What a threshold stores, shared by `BrtCFVO` and `BrtCFVO14`: its number, its formula when it has one, and whether
+ * a value equal to it passes (`fGTE`, kept as XLSX's `gte`; meaningful in an icon set only, and true by default).
  *
- * `fSaveGTE` and `fGTE` are ignored unless the collection belongs to an icon set, where the specification
- * requires `fSaveGTE` to be 1; Excel writes 1 for both. Elsewhere it writes zeros, and so does this.
+ * **A threshold that is a formula is written as one.** It was written as its numeric fallback — `$D$1` became 0 —
+ * which is a different bar.
  */
-function encodeCfvo(threshold: Cfvo, forIconSet: boolean): Uint8Array {
-  const value =
-    typeof threshold.value === "number" ? threshold.value : Number(threshold.value ?? 0);
-  return (
-    new BinaryWriter()
-      .writeUint32(CFVO_TYPE[threshold.type] ?? CFVO_TYPE.num!)
-      .writeFloat64(Number.isFinite(value) ? value : 0)
-      .writeUint32(forIconSet ? 1 : 0)
-      .writeUint32(forIconSet ? 1 : 0)
-      // `cbFmla`: no formula. A `formula`-typed threshold whose value is an expression is written as its
-      // numeric fallback rather than as tokens, which is a loss and is reported by the caller.
-      .writeUint32(0)
-      .toUint8Array()
+export function encodeThreshold(
+  threshold: Cfvo,
+  context: PtgContext,
+  ref: string | undefined,
+  sheetReferences = false
+): { readonly value: number; readonly formula?: EncodedFormula; readonly gte: boolean } | CfLoss {
+  const text = thresholdFormulaText(threshold);
+  const gte = parseXsdBoolean(keptAttributesOf(threshold, "cfvo")?.gte) !== false;
+  if (text === undefined) {
+    const value =
+      typeof threshold.value === "number" ? threshold.value : Number(threshold.value ?? 0);
+    return { value: Number.isFinite(value) ? value : 0, gte };
+  }
+  const ranges = sqrefRanges(ref);
+  const formula = encodeCfFormula(
+    text,
+    context,
+    ranges === undefined ? undefined : boundingTopLeft(ranges),
+    sheetReferences
   );
+  return "reason" in formula ? formula : { value: 0, formula, gte };
 }
 
-/** The records that have to sit inside a graphical rule, or `undefined` when the rule is not graphical. */
+/**
+ * `BrtCFVO` — one threshold: `iType`, `numParam`, `fSaveGTE`, `fGTE`, `cbFmla`, then the formula when it has one
+ * (`CFVOParsedFormula`: `cce`, `rgce`, `cb`, `rgcb`).
+ *
+ * `fSaveGTE` and `fGTE` are ignored unless the collection belongs to an icon set, where the specification
+ * requires `fSaveGTE` to be 1. Elsewhere Excel writes zeros, and so does this. `cbFmla` is the token length plus two,
+ * as Excel writes it; nothing reads its value.
+ */
+function encodeCfvo(
+  threshold: Cfvo,
+  forIconSet: boolean,
+  context: PtgContext,
+  ref: string | undefined
+): Uint8Array | CfLoss {
+  const encoded = encodeThreshold(threshold, context, ref);
+  if ("reason" in encoded) {
+    return encoded;
+  }
+  const { value, formula, gte } = encoded;
+  return concatUint8Arrays([
+    new BinaryWriter()
+      .writeUint32(CFVO_TYPE[threshold.type] ?? CFVO_TYPE.num!)
+      .writeFloat64(value)
+      .writeUint32(forIconSet ? 1 : 0)
+      .writeUint32(forIconSet && gte ? 1 : 0)
+      .writeUint32(formula === undefined ? 0 : formula.rgce.length + 2)
+      .toUint8Array(),
+    formula === undefined ? new Uint8Array(0) : encodeParsedFormula(formula.rgce, formula.extra)
+  ]);
+}
+
+/**
+ * A threshold's formula, when it has one: the value of a `formula` threshold, or of a `num` / `percent` / `percentile`
+ * one that states a formula rather than a number. `min`, `max` and a number have none.
+ */
+export function thresholdFormulaText(threshold: Cfvo): string | undefined {
+  const value = threshold.value;
+  if (threshold.type === "min" || threshold.type === "max") {
+    return undefined;
+  }
+  if (typeof value === "number") {
+    return threshold.type === "formula" ? String(value) : undefined;
+  }
+  if (typeof value !== "string" || value.trim() === "") {
+    return undefined;
+  }
+  const number = Number(value);
+  return Number.isFinite(number) && threshold.type !== "formula"
+    ? undefined
+    : value.replace(/^=/, "");
+}
+
+/**
+ * The records that have to sit inside a graphical rule: `null` when the rule is not graphical, `undefined` when a
+ * threshold cannot be encoded.
+ *
+ * @param hasX14Half - Whether the data bar has an `x14` half. A full-length bar (0% to 100%) states its lengths only
+ *   there, and the classic record then MUST carry 10% and 90% (MS-XLSB 2.4.44) — as Excel writes it.
+ */
 function graphicalChildren(
   rule: SheetCfRule,
-  resolveColor: ColorResolver
-): PivotChildRecords | undefined {
+  resolveColor: ColorResolver,
+  context: PtgContext,
+  ref: string | undefined,
+  hasX14Half: boolean
+): PivotChildRecords | null | CfLoss {
   const thresholds = (rule as { cfvo?: readonly Cfvo[] }).cfvo ?? [];
   const colors = colorList(rule);
+  let failed: CfLoss | undefined;
+  const encodeThresholds = (forIconSet: boolean): (readonly [string, Uint8Array])[] | undefined => {
+    const encoded = thresholds.map(threshold => encodeCfvo(threshold, forIconSet, context, ref));
+    failed = encoded.find((payload): payload is CfLoss => "reason" in payload);
+    return failed === undefined
+      ? encoded.map(payload => ["BrtCFVO", payload as Uint8Array] as const)
+      : undefined;
+  };
   if (rule.type === "colorScale") {
-    return {
-      open: ["BrtBeginColorScale", undefined],
-      // Empty: the number of colours and thresholds is what the collection's contents say.
-      body: [
-        ...thresholds.map(threshold => ["BrtCFVO", encodeCfvo(threshold, false)] as const),
-        ...colors.map(color => ["BrtColor", encodeColor(color, resolveColor)] as const)
-      ],
-      close: "BrtEndColorScale"
-    };
+    const body = encodeThresholds(false);
+    return body === undefined
+      ? failed!
+      : {
+          open: ["BrtBeginColorScale", undefined],
+          // Empty: the number of colours and thresholds is what the collection's contents say.
+          body: [
+            ...body,
+            ...colors.map(color => ["BrtColor", encodeColor(color, resolveColor)] as const)
+          ],
+          close: "BrtEndColorScale"
+        };
   }
   if (rule.type === "dataBar") {
     const bar = rule as { minLength?: number; maxLength?: number; showValue?: boolean };
-    return {
-      open: [
-        "BrtBeginDatabar",
-        new BinaryWriter()
-          .writeUint8(clampPercent(bar.minLength, DATABAR_MIN_LENGTH))
-          .writeUint8(clampPercent(bar.maxLength, DATABAR_MAX_LENGTH))
-          .writeUint8(bar.showValue === false ? 0 : 1)
-          .toUint8Array()
-      ],
-      body: [
-        ...thresholds.map(threshold => ["BrtCFVO", encodeCfvo(threshold, false)] as const),
-        // One colour, the bar's. A model carrying several keeps the first.
-        ["BrtColor", encodeColor(colors[0], resolveColor)] as const
-      ],
-      close: "BrtEndDatabar"
-    };
+    const fullLength =
+      hasX14Half &&
+      isFullLengthDatabar(bar.minLength ?? DATABAR_MIN_LENGTH, bar.maxLength ?? DATABAR_MAX_LENGTH);
+    const body = encodeThresholds(false);
+    return body === undefined
+      ? failed!
+      : {
+          open: [
+            "BrtBeginDatabar",
+            new BinaryWriter()
+              .writeUint8(
+                fullLength ? DATABAR_MIN_LENGTH : clampPercent(bar.minLength, DATABAR_MIN_LENGTH)
+              )
+              .writeUint8(
+                fullLength ? DATABAR_MAX_LENGTH : clampPercent(bar.maxLength, DATABAR_MAX_LENGTH)
+              )
+              .writeUint8(bar.showValue === false ? 0 : 1)
+              .toUint8Array()
+          ],
+          body: [
+            ...body,
+            // One colour, the bar's. A model carrying several keeps the first.
+            ["BrtColor", encodeColor(colors[0], resolveColor)] as const
+          ],
+          close: "BrtEndDatabar"
+        };
   }
   if (rule.type === "iconSet") {
     const icons = rule as { iconSet?: string; showValue?: boolean; reverse?: boolean };
@@ -914,20 +1025,25 @@ function graphicalChildren(
     if (icons.reverse === true) {
       flags |= 1 << 2; // fReverse
     }
-    return {
-      open: [
-        "BrtBeginIconSet",
-        new BinaryWriter()
-          .writeUint32(ICON_SET[icons.iconSet ?? "3TrafficLights1"] ?? ICON_SET["3TrafficLights1"]!)
-          .writeUint16(flags)
-          .toUint8Array()
-      ],
-      // An icon set has thresholds and no colours: the pictures come from `iSet`.
-      body: thresholds.map(threshold => ["BrtCFVO", encodeCfvo(threshold, true)] as const),
-      close: "BrtEndIconSet"
-    };
+    const body = encodeThresholds(true);
+    return body === undefined
+      ? failed!
+      : {
+          open: [
+            "BrtBeginIconSet",
+            new BinaryWriter()
+              .writeUint32(
+                ICON_SET[icons.iconSet ?? "3TrafficLights1"] ?? ICON_SET["3TrafficLights1"]!
+              )
+              .writeUint16(flags)
+              .toUint8Array()
+          ],
+          // An icon set has thresholds and no colours: the pictures come from `iSet`.
+          body,
+          close: "BrtEndIconSet"
+        };
   }
-  return undefined;
+  return null;
 }
 
 /** A rule's colours, which the model spells either as one or as a list. */
@@ -947,10 +1063,14 @@ function clampPercent(value: number | undefined, fallback: number): number {
   return Math.max(0, Math.min(100, Math.round(value)));
 }
 
-/** A rule ready to emit: its own payload and, for a graphical rule, the collection that has to follow it. */
+/**
+ * A rule ready to emit: its own payload, for a graphical rule the collection that has to follow it, and the GUID of
+ * its `x14` half when it has one.
+ */
 interface EncodedRule {
   readonly payload: Uint8Array;
   readonly children: PivotChildRecords | undefined;
+  readonly guid?: string | undefined;
 }
 
 /** A graphical rule's child records: the opening record, its contents, and the closing name. */
@@ -960,33 +1080,47 @@ interface PivotChildRecords {
   readonly close: string;
 }
 
-/** A rule formula as tokens. A bare number is a literal; anything else is parsed. */
 /**
- * A rule's formula as tokens, written **relative to the rule's range**.
+ * A rule's formula as tokens, written **relative to the rule's range**, or why it cannot be.
  *
  * Excel stores a conditional-formatting formula once and shifts it across the range, so its references are
  * `PtgRefN` offsets from the top-left cell rather than positions. This passed the plain cell-formula context,
  * which emits `PtgRef`; the two agree for the first cell of the range and differ for every other one, so a
  * rule on `A2:A4` tested `A2` three times.
+ *
+ * @param sheetReferences - Whether the formula may name another sheet: an `x14` record's may, a classic one's may not
+ *   (see `PtgContext.sheetReferences`).
  */
-function encodeCfFormula(
+export function encodeCfFormula(
   formula: string | number,
   context: PtgContext,
-  origin: { readonly row: number; readonly column: number } | undefined
-): EncodedFormula | undefined {
+  origin: { readonly row: number; readonly column: number } | undefined,
+  sheetReferences = false
+): EncodedFormula | CfLoss {
+  const text = typeof formula === "number" ? String(formula) : formula.replace(/^=/, "");
+  const where = `conditional formatting formula ${JSON.stringify(text)}`;
+  if (text === "") {
+    return { reason: `${where}: empty` };
+  }
   try {
-    const text = typeof formula === "number" ? String(formula) : formula.replace(/^=/, "");
-    return text === ""
-      ? undefined
-      : encodeFormula(
-          text,
-          origin === undefined
-            ? { ...context, role: "conditional" }
-            : { ...context, origin, relativeToOrigin: true, role: "conditional" },
-          "conditional format"
-        );
-  } catch {
-    return undefined;
+    return encodeFormula(
+      text,
+      {
+        ...context,
+        ...(origin === undefined ? {} : { origin, relativeToOrigin: true }),
+        ...(sheetReferences ? { sheetReferences: true } : {}),
+        role: "conditional"
+      },
+      "conditional format"
+    );
+  } catch (cause) {
+    // The reason travels with the refusal, as a cell formula's does (`formulaReason`).
+    return {
+      reason:
+        cause instanceof Error && cause.message !== ""
+          ? `${where}: ${formulaReason(cause.message)}`
+          : where
+    };
   }
 }
 
@@ -1041,8 +1175,20 @@ export const ICON_SET_NAME: ReadonlyMap<number, string> = new Map(
     .map(([name, value]) => [value, name])
 );
 
-/** Read a `BrtCFVO` into a threshold. Twenty-four bytes; a trailing formula is not modelled. */
-export function readCfvo(payload: Uint8Array): Cfvo | undefined {
+/**
+ * Read a `BrtCFVO` into a threshold: `iType`, `numParam`, `fSaveGTE`, `fGTE`, then `cbFmla` and the formula
+ * (`CFVOParsedFormula`: `cce`, `rgce`, `cb`, `rgcb`).
+ *
+ * **A formula threshold is the formula, not `numParam`.** The formula was not read, so `$D$1` came back as the
+ * number 0 — a bar measured against nothing the author set. The specification makes `numParam` undefined whenever a
+ * formula is present, for `num`, `percent` and `percentile` as for `formula`.
+ */
+export function readCfvo(
+  payload: Uint8Array,
+  part = "conditional formatting",
+  context: PtgContext = {},
+  ref?: string
+): Cfvo | undefined {
   if (payload.length < 24) {
     return undefined;
   }
@@ -1051,12 +1197,60 @@ export function readCfvo(payload: Uint8Array): Cfvo | undefined {
   if (name === undefined) {
     return undefined;
   }
-  const value = view.getFloat64(4, true);
   // `min` and `max` take no number — the specification says `numParam` is undefined for them — so reporting one
   // would invent a threshold the file does not state.
-  return name === "min" || name === "max"
-    ? ({ type: name } as Cfvo)
-    : ({ type: name, value } as Cfvo);
+  if (name === "min" || name === "max") {
+    return { type: name } as Cfvo;
+  }
+  const saveGte = view.getUint32(12, true) !== 0;
+  const gte = view.getUint32(16, true) !== 0;
+  const formulaLength = view.getUint32(20, true);
+  if (formulaLength > 0 && payload.length >= 28) {
+    const reader = new XlsbReader(payload, 24, part);
+    const tokens = reader.readBytes(reader.readUint32());
+    const extra = reader.readBytes(reader.readUint32());
+    const value = thresholdFormula(tokens, extra, part, context, ref);
+    return value === undefined
+      ? undefined
+      : withThresholdGte({ type: name, value } as Cfvo, saveGte, gte);
+  }
+  return withThresholdGte({ type: name, value: view.getFloat64(4, true) } as Cfvo, saveGte, gte);
+}
+
+/**
+ * A threshold with `fGTE` as XLSX keeps it: `gte="0"` when the record says a value equal to the threshold does not
+ * pass. Only where `fSaveGTE` says the field counts — an icon set's thresholds — and only when off, its default
+ * being on.
+ */
+export function withThresholdGte(threshold: Cfvo, saveGte: boolean, gte: boolean): Cfvo {
+  return saveGte && !gte ? withKeptAttributes(threshold, "cfvo", { gte: "0" }) : threshold;
+}
+
+/**
+ * A threshold's formula as the model holds it: a number when it is one (`10`), the formula text otherwise
+ * (`$D$1`, `Sheet2!$A$1`), as both XLSX readers give it. `undefined` when it does not decode.
+ */
+export function thresholdFormula(
+  tokens: Uint8Array,
+  extra: Uint8Array,
+  part: string,
+  context: PtgContext,
+  ref: string | undefined
+): number | string | undefined {
+  const ranges = sqrefRanges(ref);
+  const decoded = formulaText(
+    tokens,
+    ranges === undefined
+      ? { ...context, role: "conditional" }
+      : { ...context, origin: boundingTopLeft(ranges), role: "conditional" },
+    `${part} conditional formatting threshold`,
+    extra
+  );
+  if (typeof decoded !== "string") {
+    return undefined;
+  }
+  const number = decoded.trim() === "" ? Number.NaN : Number(decoded);
+  return Number.isFinite(number) ? number : decoded;
 }
 
 /**
@@ -1118,6 +1312,10 @@ export function readConditionalFormattingBlock(
   if (payload.length < 12 + 16) {
     return undefined;
   }
+  // `fPivot`, kept as the XLSX reader keeps `pivot` — see `withPivot`. Not read, so a block scoped to a pivot table
+  // came back as one scoped to its cells.
+  const pivot =
+    new DataView(payload.buffer, payload.byteOffset, payload.byteLength).getUint32(4, true) !== 0;
   // `sqrfx` is an `UncheckedSqRfX`: a count and that many ranges, of which this read only the first.
   const reader = new XlsbReader(payload, 8, part);
   const count = reader.readInt32();
@@ -1128,7 +1326,11 @@ export function readConditionalFormattingBlock(
   for (let index = 0; index < count; index++) {
     ranges.push(rangeReference(readSheetRange(reader, "BrtBeginConditionalFormatting")));
   }
-  return { ref: ranges.join(" "), rules: [] };
+  return pivot
+    ? withKeptAttributes({ ref: ranges.join(" "), rules: [] }, "conditionalFormatting", {
+        pivot: "1"
+      })
+    : { ref: ranges.join(" "), rules: [] };
 }
 
 /**
@@ -1162,6 +1364,28 @@ export function readCfRule(
     return undefined;
   }
   const reader = new XlsbReader(payload, 0, part);
+  const fields = readCfRuleFields(reader);
+  const formulaLengths = [reader.readUint32(), reader.readUint32(), reader.readUint32()];
+  const text = readNullableWideString(reader, part);
+  return cfRuleFromFields({
+    ...fields,
+    text,
+    formulas: () => readRuleFormulas(reader, formulaLengths, part, context, ref)
+  });
+}
+
+/**
+ * The fixed fields `BrtBeginCFRule` and `BrtBeginCFRule14` share, from `iType` through the flag word — read in place,
+ * so the caller continues with the formula lengths.
+ */
+export function readCfRuleFields(reader: BinaryReader): {
+  readonly type: number;
+  readonly template: number;
+  readonly dxfId: number;
+  readonly priority: number;
+  readonly param: number;
+  readonly flags: number;
+} {
   const type = reader.readUint32();
   const template = reader.readUint32();
   const dxfId = reader.readUint32();
@@ -1172,14 +1396,33 @@ export function readCfRule(
   // A `WORD`. The writer had this as a `DWORD` and so did this reader, which is why the two agreed with each
   // other while disagreeing with Excel: a symmetry test cannot see a field both sides get wrong.
   const flags = reader.readUint16();
+  return { type, template, dxfId, priority, param, flags };
+}
+
+/**
+ * A rule in the model's shape from the fields that state it, for either record — see {@link readCfRule}.
+ *
+ * `priority` is left out when it is `undefined`: a `BrtBeginCFRule14` that only extends a classic data bar states
+ * none (`iPri` -1), as the `x14:cfRule` of an XLSX data bar states none.
+ *
+ * @throws XlsbParseError when `formulas` does, for a rule whose condition is its formula.
+ */
+export function cfRuleFromFields(fields: {
+  readonly type: number;
+  readonly template: number;
+  readonly dxfId: number;
+  readonly priority: number | undefined;
+  readonly param: number;
+  readonly flags: number;
+  readonly text: string | undefined;
+  readonly formulas: () => string[];
+}): SheetCfRule | undefined {
+  const { type, template, dxfId, priority, param, flags, text, formulas } = fields;
   const stopIfTrue = (flags & (1 << 1)) !== 0;
   const bottom = (flags & (1 << 3)) !== 0;
   const percent = (flags & (1 << 4)) !== 0;
-  const formulaLengths = [reader.readUint32(), reader.readUint32(), reader.readUint32()];
-  const text = readNullableWideString(reader, part);
-  const formulas = (): string[] => readRuleFormulas(reader, formulaLengths, part, context, ref);
   const base: SheetCfRule = {
-    priority,
+    ...(priority === undefined ? {} : { priority }),
     ...(stopIfTrue ? { stopIfTrue: true } : {}),
     ...(dxfId === NO_DXF ? {} : { dxfId })
   };
@@ -1301,12 +1544,6 @@ function readRuleFormulas(
   context: PtgContext,
   ref: string | undefined
 ): string[] {
-  // Relative to the top-left of the bounding box of the whole block, as Excel writes it — see `encodeRule`. Excel's
-  // own `SUM($A:$A)>C5` on `F1 C5:D9` stores C5 as row 4, column 0 from C1; reading it from F1, the first range's
-  // corner, gave `$A:$A>F5`.
-  const ranges = sqrefRanges(ref);
-  const origin = ranges === undefined ? undefined : boundingTopLeft(ranges);
-  const where = `${part} conditional formatting formula`;
   const formulae: string[] = [];
   for (const length of lengths) {
     if (length === 0) {
@@ -1314,19 +1551,39 @@ function readRuleFormulas(
     }
     const tokens = reader.readBytes(reader.readUint32());
     const extra = reader.readBytes(reader.readUint32());
-    const decoded = formulaText(
-      tokens,
-      origin === undefined
-        ? { ...context, role: "conditional" }
-        : { ...context, origin, role: "conditional" },
-      where,
-      extra
-    );
-    if (typeof decoded !== "string") {
-      // `CFParsedFormula` may not contain `PtgExp`; reading one as a reference would invent a condition.
-      throw new XlsbParseError(where, "PtgExp is not allowed in a conditional formatting formula");
-    }
-    formulae.push(decoded);
+    formulae.push(ruleFormulaText(tokens, extra, part, context, ref));
   }
   return formulae;
+}
+
+/**
+ * One rule formula as text, decoded relative to the top-left of the bounding box of the whole block, as Excel writes
+ * it — see `encodeRule`. Excel's own `SUM($A:$A)>C5` on `F1 C5:D9` stores C5 as row 4, column 0 from C1; reading it
+ * from F1, the first range's corner, gave `$A:$A>F5`.
+ *
+ * @throws XlsbParseError for a `PtgExp`, which a conditional formatting formula may not contain.
+ */
+export function ruleFormulaText(
+  tokens: Uint8Array,
+  extra: Uint8Array,
+  part: string,
+  context: PtgContext,
+  ref: string | undefined
+): string {
+  const ranges = sqrefRanges(ref);
+  const origin = ranges === undefined ? undefined : boundingTopLeft(ranges);
+  const where = `${part} conditional formatting formula`;
+  const decoded = formulaText(
+    tokens,
+    origin === undefined
+      ? { ...context, role: "conditional" }
+      : { ...context, origin, role: "conditional" },
+    where,
+    extra
+  );
+  if (typeof decoded !== "string") {
+    // `CFParsedFormula` may not contain `PtgExp`; reading one as a reference would invent a condition.
+    throw new XlsbParseError(where, "PtgExp is not allowed in a conditional formatting formula");
+  }
+  return decoded;
 }

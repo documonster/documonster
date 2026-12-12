@@ -6,6 +6,7 @@ import { missingRuleFormula, textRuleKind } from "@excel/core/conditional-formul
 import { ExcelArgumentError } from "@excel/errors";
 import type { ArgumentChecks } from "@excel/utils/arguments";
 import { argumentChecks } from "@excel/utils/arguments";
+import { MAX_CF_PRIORITY } from "@excel/utils/cf-priorities";
 import { checkColor, checkDifferentialStyle } from "@excel/utils/style-checks";
 
 // The published union, plus the rule types readers return and both writers write (see `ContainsTextRuleType`), and
@@ -127,8 +128,12 @@ function checkRule(
   }
   check.required(`${field}.type`, rule.type);
   check.oneOf(`${field}.type`, rule.type, RULE_TYPES);
-  // ST_Priority is a positive int; `undefined` lets the writer number the rule.
-  check.number(`${field}.priority`, rule.priority, { min: 1, integer: true });
+  // `priority` is a positive `xsd:int` (XLSB's `iPri` a signed 32-bit one); `undefined` lets the writer number the rule.
+  check.number(`${field}.priority`, rule.priority, {
+    min: 1,
+    max: MAX_CF_PRIORITY,
+    integer: true
+  });
   check.boolean(`${field}.stopIfTrue`, rule.stopIfTrue);
   if (rule.formulae !== undefined && check.array(`${field}.formulae`, rule.formulae, { max: 2 })) {
     rule.formulae.forEach((formula, i) => {
@@ -181,6 +186,26 @@ function checkRule(
       checkCfvos(check, `${field}.cfvo`, rule.cfvo, { min: 2 });
       for (const flag of ["showValue", "reverse", "custom"]) {
         check.boolean(`${field}.${flag}`, rule[flag]);
+      }
+      if (rule.icons !== undefined && check.array(`${field}.icons`, rule.icons)) {
+        // One icon per threshold: a custom set states the icon of each slot (`fCustom`, MS-XLSB 2.4.33).
+        const thresholds = Array.isArray(rule.cfvo) ? rule.cfvo.length : undefined;
+        if (thresholds !== undefined && rule.icons.length !== thresholds) {
+          check.fail(`${field}.icons`, `one icon per threshold (${thresholds})`, rule.icons);
+        }
+        rule.icons.forEach((icon, i) => {
+          if (check.record(`${field}.icons[${i}]`, icon)) {
+            check.required(`${field}.icons[${i}].iconSet`, icon.iconSet);
+            check.oneOf(`${field}.icons[${i}].iconSet`, icon.iconSet, ICON_SETS);
+            // `3Arrows` has three icons, `5Rating` five; `NoIcons` none, which XLSX numbers 0.
+            const size = Number(/^\d/.exec(String(icon.iconSet))?.[0] ?? 1);
+            check.number(`${field}.icons[${i}].iconId`, icon.iconId, {
+              min: 0,
+              max: size - 1,
+              integer: true
+            });
+          }
+        });
       }
       break;
     case "dataBar":

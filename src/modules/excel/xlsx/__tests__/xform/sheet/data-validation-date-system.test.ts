@@ -82,7 +82,7 @@ describe("the model the epoch pass walks", () => {
     // The validation model is sparse: `Cell.setValidation(…, undefined)` leaves the address present with an
     // `undefined` value, so `Object.values` yields holes. The first version of the pass that stamps the epoch
     // read `.type` off them and threw while *writing the workbook* — a crash on a sheet that merely once had a
-    // validation. `optimiseDataValidations` filters the same holes a few lines away, which is where the shape
+    // validation. `groupValidations` filters the same holes a few lines away, which is where the shape
     // should have been learned from.
     const workbook = Workbook.create();
     const sheet = Workbook.addWorksheet(workbook, "S");

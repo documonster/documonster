@@ -48,6 +48,7 @@ import {
 } from "@excel/stream/xlsb-writer";
 import type { WorksheetView } from "@excel/types";
 import { decodeCell } from "@excel/utils/address";
+import type { CfPriorities } from "@excel/utils/cf-priorities";
 import {
   buildDrawingAnchorsAndRels,
   buildWatermarkOverlayAnchors,
@@ -300,7 +301,7 @@ export interface XlsbWriteOptions {
     /** The differential formats the streamed conditional formats name by index — see `createDxfTable`. */
     readonly dxfs?: DxfTable;
     /** The rule priorities the streamed sheets have claimed. */
-    readonly cfPriorities?: (stated: number | undefined) => number;
+    readonly cfPriorities?: CfPriorities;
   };
 }
 

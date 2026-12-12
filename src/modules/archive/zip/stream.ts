@@ -71,6 +71,26 @@ export type { ZipCentralDirEntry, ZipWritableFile } from "@archive/zip/writable-
 
 const SMART_STORE_DECIDE_BYTES = 16 * 1024;
 
+/**
+ * The local header's extra field for an entry whose data descriptor will be ZIP64 — 24 bytes rather than 16, its sizes
+ * eight bytes each: the entry's own fields and a ZIP64 record with both sizes zero (20 bytes more), behind header sizes
+ * of 0xFFFFFFFF.
+ *
+ * A reader walking the local headers learns a descriptor's length only from here (APPNOTE 4.3.9.2: the sizes are eight
+ * bytes "if the zip64 extended information extra field is present"), and the record MUST carry both sizes (4.5.3).
+ * Without it a ZIP64 descriptor was read as a 16-byte one and the next entry eight bytes early, and this library's own
+ * streaming reader failed on it. The layout is Info-ZIP's for `zip -fd`, and the one Java's `ZipInputStream` reads a
+ * small ZIP64 entry by from JDK-8303866 (header sizes of 0xFFFFFFFF and a ZIP64 record), which came after JDK 21: JDK
+ * 21 and older expect a ZIP64 descriptor only past 4 GB and cannot read a small `zip64: true` entry whatever the
+ * header says. The OOXML writers never ask for one.
+ */
+function zip64DescriptorExtraField(extraField: Uint8Array): Uint8Array {
+  return concatExtraFields(
+    extraField,
+    buildZip64ExtraField({ uncompressedSize: 0, compressedSize: 0 })
+  );
+}
+
 /** Input batching threshold for push().  Small chunks are accumulated in an
  *  internal buffer and flushed to the compression pipeline once this size is
  *  reached.  64 KB matches the standard deflate window and keeps the number
@@ -94,6 +114,13 @@ export class ZipDeflateFile {
   private _pendingEnd = false;
   private _emittedDataDescriptor = false;
   private _localHeader: Uint8Array | null = null;
+  /**
+   * Whether the CRC and sizes go in the local header, with no data descriptor: a STORED entry whose bytes were all in
+   * hand before its header went out. Set by {@link _knowSizesIfComplete}, which has already counted them.
+   */
+  private _sizesInHeader = false;
+  /** See the constructor's `storedDataDescriptor`. */
+  private readonly _storedDataDescriptor: boolean;
   private _zip64Mode: Zip64Mode = "auto";
   private _zip64 = false;
 
@@ -166,6 +193,18 @@ export class ZipDeflateFile {
       timestamps?: ZipTimestampMode;
       comment?: string;
       smartStore?: boolean;
+      /**
+       * Whether an entry may be STORED — chosen by smart STORE, or asked for with `level: 0` — when its sizes are not
+       * known before its header goes out, which then carries them in a data descriptor. Default `true`.
+       *
+       * A STORED entry has nothing that says where its bytes end, so a reader walking the local headers takes its length
+       * from the header: SheetJS reads into the middle of the data, and Java's `ZipInputStream` refuses the entry ("only
+       * DEFLATED entries can have EXT descriptor"). `false` DEFLATEs such an entry instead, which marks its own end, at
+       * the cost of compressing data that does not compress — at `level: 0`, of DEFLATE's stored blocks, five bytes per
+       * 64 KB. The OOXML writers pass `false`: their packages are read by exactly those readers. An entry whose bytes
+       * are all in hand before its header is STORED with its sizes in the header either way.
+       */
+      storedDataDescriptor?: boolean;
       zip64?: Zip64Mode;
       /** Encryption method to use */
       encryptionMethod?: ZipEncryptionMethod;
@@ -195,6 +234,7 @@ export class ZipDeflateFile {
     this.level = options?.level ?? DEFAULT_ZIP_LEVEL;
 
     this._smartStore = options?.smartStore ?? true;
+    this._storedDataDescriptor = options?.storedDataDescriptor ?? true;
 
     this._zip64Mode = options?.zip64 ?? "auto";
     this._zip64 = this._zip64Mode === true;
@@ -251,6 +291,12 @@ export class ZipDeflateFile {
       this._flags |= FLAG_ENCRYPTED;
     }
 
+    // Level 0 without a data descriptor for STORED: STORED when every byte is in hand before the header, otherwise
+    // DEFLATE at level 0 (stored blocks, which mark their own end). Decided like smart STORE, with the header held back.
+    if (this.level === 0 && !this._storedDataDescriptor) {
+      return;
+    }
+
     // If smart store is disabled, decide method upfront and keep true streaming semantics.
     if (!this._smartStore) {
       const deflate = this.level > 0;
@@ -267,6 +313,27 @@ export class ZipDeflateFile {
       this._deflateWanted = false;
       this._compressionMethod = this._buildCompressionMethod(false);
     }
+  }
+
+  /**
+   * Whether a STORED entry can state its CRC and sizes in the local header, with no data descriptor: every byte is in
+   * hand (`final`), nothing is encrypted (an encrypted entry's stored size is more than its data), and the sizes fit
+   * the header's 32 bits without the ZIP64 extra field, which only the descriptor carries here.
+   */
+  /** Whether this entry may be STORED: with a data descriptor where the caller allows one, else with its sizes. */
+  private _mayStore(final: boolean, data: Uint8Array): boolean {
+    return this._storedDataDescriptor || this._canStateSizesInHeader(final, data);
+  }
+
+  private _canStateSizesInHeader(final: boolean, data: Uint8Array): boolean {
+    if (!final || this._encryptionMethod !== "none" || this._zip64Mode === true) {
+      return false;
+    }
+    let size = data.length;
+    for (const chunk of this._pendingChunks) {
+      size += chunk.length;
+    }
+    return size <= UINT32_MAX;
   }
 
   private _buildCompressionMethod(deflate: boolean): number {
@@ -434,17 +501,23 @@ export class ZipDeflateFile {
       extraField = concatExtraFields(this.extraField, this._getAesExtraField());
     }
 
-    // CRC + sizes are written via data descriptor for true streaming.
+    // CRC + sizes are written via data descriptor for true streaming — unless they were known before the header.
+    // A ZIP64 descriptor is announced here — see `zip64DescriptorExtraField`.
+    const zip64Descriptor = this._zip64 && !this._sizesInHeader;
     return buildLocalFileHeader({
       fileName: this.nameBytes,
-      extraField,
+      extraField: zip64Descriptor ? zip64DescriptorExtraField(extraField) : extraField,
       flags: this._flags,
       compressionMethod,
       dosTime: this.dosTime,
       dosDate: this.dosDate,
-      crc32: 0,
-      compressedSize: 0,
-      uncompressedSize: 0,
+      crc32: this._sizesInHeader ? crc32Finalize(this._crc) : 0,
+      compressedSize: this._sizesInHeader ? this._compressedSize : zip64Descriptor ? UINT32_MAX : 0,
+      uncompressedSize: this._sizesInHeader
+        ? this._uncompressedSize
+        : zip64Descriptor
+          ? UINT32_MAX
+          : 0,
       versionNeeded: this._zip64 ? VERSION_ZIP64 : VERSION_NEEDED
     });
   }
@@ -483,30 +556,28 @@ export class ZipDeflateFile {
       return;
     }
 
-    // Match non-streaming builder semantics: empty files never need DEFLATE.
-    if (final && this._sampleLen === 0) {
-      this._deflateWanted = false;
-      this._sampleLen = 0;
-      this._compressionMethod = this._buildCompressionMethod(false);
-      this._localHeader = null;
-      return;
-    }
-
-    // Default to DEFLATE unless heuristic says STORE.
-    const store = isProbablyIncompressibleChunks(
-      (function* (pending: Uint8Array[], current: Uint8Array): Iterable<Uint8Array> {
-        for (const c of pending) {
-          if (c.length) {
-            yield c;
+    // Default to DEFLATE unless heuristic says STORE. Level 0 asks for no compression: it stores. An empty entry never
+    // needs DEFLATE, as the non-streaming builders have it.
+    const store =
+      (final && this._sampleLen === 0) ||
+      this.level === 0 ||
+      isProbablyIncompressibleChunks(
+        (function* (pending: Uint8Array[], current: Uint8Array): Iterable<Uint8Array> {
+          for (const c of pending) {
+            if (c.length) {
+              yield c;
+            }
           }
-        }
-        if (current.length) {
-          yield current;
-        }
-      })(this._pendingChunks, dataForDecision),
-      { sampleBytes: SMART_STORE_DECIDE_BYTES, minDecisionBytes: SMART_STORE_DECIDE_BYTES }
-    );
-    this._deflateWanted = !store;
+          if (current.length) {
+            yield current;
+          }
+        })(this._pendingChunks, dataForDecision),
+        { sampleBytes: SMART_STORE_DECIDE_BYTES, minDecisionBytes: SMART_STORE_DECIDE_BYTES }
+      );
+    // **A STORED entry with its sizes after it, only where the caller allows one** — see `storedDataDescriptor`.
+    // Otherwise a STORED entry is one whose sizes the local header can state; a ZIP64 or encrypted one, empty
+    // included, is DEFLATEd, which marks its own end.
+    this._deflateWanted = !(store && this._mayStore(final, dataForDecision));
     this._sampleLen = 0;
 
     this._compressionMethod = this._buildCompressionMethod(this._deflateWanted);
@@ -525,6 +596,33 @@ export class ZipDeflateFile {
     }
     this._emitHeader();
     this._headerEmitted = true;
+  }
+
+  /**
+   * Before the header goes out: when this is a STORED entry and `data`, with what is pending, is every byte of it, count
+   * them now so the header can state the CRC and sizes and no data descriptor is needed — the layout every ZIP reader
+   * accepts, and the one Excel writes. A DEFLATE entry keeps its descriptor: its compressed size is not known yet, and
+   * a reader finds the end of a DEFLATE stream from the stream.
+   */
+  private _knowSizesIfComplete(final: boolean, data: Uint8Array): void {
+    if (
+      this._headerEmitted ||
+      this._deflateWanted !== false ||
+      !this._canStateSizesInHeader(final, data)
+    ) {
+      return;
+    }
+    let size = data.length;
+    for (const chunk of this._pendingChunks) {
+      this._crc = crc32Update(this._crc, chunk);
+      size += chunk.length;
+    }
+    this._crc = crc32Update(this._crc, data);
+    this._uncompressedSize = size;
+    this._compressedSize = size;
+    this._sizesInHeader = true;
+    this._flags &= ~FLAG_DATA_DESCRIPTOR;
+    this._localHeader = null;
   }
 
   private async _flushPendingChunks(): Promise<void> {
@@ -644,6 +742,14 @@ export class ZipDeflateFile {
       return;
     }
 
+    if (this._sizesInHeader) {
+      // Counted before the header — see `_knowSizesIfComplete`. A STORED, unencrypted entry: passed through.
+      if (data.length > 0) {
+        this._enqueueData(data, false);
+      }
+      return;
+    }
+
     // Update CRC32 on uncompressed data
     if (data.length > 0) {
       this._crc = crc32Update(this._crc, data);
@@ -698,6 +804,12 @@ export class ZipDeflateFile {
 
   private _writeData(data: Uint8Array): Promise<void> {
     if (data.length === 0) {
+      return Promise.resolve();
+    }
+
+    if (this._sizesInHeader) {
+      // Counted before the header — see `_knowSizesIfComplete`. A STORED, unencrypted entry: passed through.
+      this._enqueueData(data, false);
       return Promise.resolve();
     }
 
@@ -818,6 +930,7 @@ export class ZipDeflateFile {
       }
 
       this._decideCompressionIfNeeded(final, data);
+      this._knowSizesIfComplete(final, data);
       this._emitHeaderIfNeeded();
 
       const hadPendingChunks = this._pendingChunks.length > 0;
@@ -835,6 +948,7 @@ export class ZipDeflateFile {
       return promise;
     }
 
+    this._knowSizesIfComplete(final, data);
     this._emitHeaderIfNeeded();
 
     const writePromise = this._writeData(data);
@@ -963,6 +1077,7 @@ export class ZipDeflateFile {
       }
 
       this._decideCompressionIfNeeded(final, data, true);
+      this._knowSizesIfComplete(final, data);
       this._emitHeaderIfNeeded();
 
       // Flush pending chunks synchronously
@@ -971,7 +1086,9 @@ export class ZipDeflateFile {
       }
       this._pendingChunks.length = 0;
 
-      if (data.length > 0) {
+      // The last write is made even when empty: it is what ends a DEFLATE stream. An empty entry that is DEFLATEd
+      // (see `_decideCompressionIfNeeded`) was otherwise left with no stream at all.
+      if (data.length > 0 || final) {
         this._writeDataSync(data, final);
       }
 
@@ -981,6 +1098,7 @@ export class ZipDeflateFile {
       return;
     }
 
+    this._knowSizesIfComplete(final, data);
     this._emitHeaderIfNeeded();
 
     this._writeDataSync(data, final);
@@ -1020,9 +1138,7 @@ export class ZipDeflateFile {
     }
   }
 
-  /**
-   * Emit local file header with Data Descriptor flag
-   */
+  /** Emit the local file header: with the data-descriptor flag, or with the sizes (`_knowSizesIfComplete`). */
   private _emitHeader(): void {
     if (!this._localHeader) {
       this._localHeader = this._buildLocalHeader();
@@ -1031,7 +1147,8 @@ export class ZipDeflateFile {
   }
 
   /**
-   * Emit Data Descriptor with CRC and sizes
+   * Finish the entry: record it for the central directory and emit its data descriptor — none when the local header
+   * already stated the sizes.
    */
   private _emitDataDescriptor(): void {
     const crcValue = crc32Finalize(this._crc);
@@ -1083,7 +1200,7 @@ export class ZipDeflateFile {
       versionMadeBy: this._versionMadeBy
     };
 
-    this._enqueueData(descriptor, true);
+    this._enqueueData(this._sizesInHeader ? EMPTY_UINT8ARRAY : descriptor, true);
 
     this._resolveComplete();
   }
@@ -1286,7 +1403,7 @@ export class ZipRawFile implements ZipWritableFile {
       this._compressedSize > UINT32_MAX ||
       this._uncompressedSize > UINT32_MAX;
 
-    // A data descriptor by default, which avoids local-header ZIP64 complexity.
+    // A data descriptor by default; a ZIP64 one is announced in the local header (`zip64DescriptorExtraField`).
     this._dataDescriptor = options.dataDescriptor ?? true;
     this._flags =
       ((options.flags ?? 0) & ~FLAG_DATA_DESCRIPTOR) |
@@ -1434,16 +1551,17 @@ export class ZipRawFile implements ZipWritableFile {
         versionNeeded: this._zip64 ? VERSION_ZIP64 : VERSION_NEEDED
       });
     }
+    // A ZIP64 descriptor is announced here — see `zip64DescriptorExtraField`.
     return buildLocalFileHeader({
       fileName: this.nameBytes,
-      extraField: this.extraField,
+      extraField: this._zip64 ? zip64DescriptorExtraField(this.extraField) : this.extraField,
       flags: this._flags,
       compressionMethod: this._compressionMethod,
       dosTime: this.dosTime,
       dosDate: this.dosDate,
       crc32: 0,
-      compressedSize: 0,
-      uncompressedSize: 0,
+      compressedSize: this._zip64 ? UINT32_MAX : 0,
+      uncompressedSize: this._zip64 ? UINT32_MAX : 0,
       versionNeeded: this._zip64 ? VERSION_ZIP64 : VERSION_NEEDED
     });
   }

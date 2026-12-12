@@ -21,14 +21,14 @@ import type {
   ParseDriverState,
   ParseOptions
 } from "@archive/unzip/parser-core";
-import { DATA_DESCRIPTOR_SIGNATURE_BYTES } from "@archive/unzip/parser-core";
 import { PatternScanner } from "@archive/unzip/pattern-scanner";
 import type {
   PullStreamPublicApi,
   InflateFactory,
   ParseEmitter,
   ParseIO,
-  ZipEntry
+  ZipEntry,
+  DataDescriptorLayout
 } from "@archive/unzip/stream.base";
 import {
   failCurrentEntry,
@@ -670,8 +670,6 @@ function createInflateRaw(): Duplex {
 // Utilities
 // =============================================================================
 
-const dataDescriptorSignature = DATA_DESCRIPTOR_SIGNATURE_BYTES;
-
 // =============================================================================
 // Types
 // =============================================================================
@@ -773,7 +771,7 @@ export function createParseClass(createInflateRawFn: InflateFactory): {
         pullUntil: (pattern: Uint8Array, includeEof?: boolean) =>
           this.pullUntil(pattern, includeEof),
         stream: (length: number) => this.stream(length),
-        streamUntilDataDescriptor: () => this._streamUntilDataDescriptor(),
+        streamUntilDataDescriptor: onDescriptor => this._streamUntilDataDescriptor(onDescriptor),
         setDone: () => {
           this.push(null);
         }
@@ -1195,10 +1193,7 @@ export function createParseClass(createInflateRawFn: InflateFactory): {
         return this._pullInternal(eof);
       }
 
-      // Pattern mode
-      if (this.finished) {
-        return Promise.reject(fileEndedError());
-      }
+      // Pattern mode: looked for in what is buffered before `finished` refuses it — see `_pullUntilInternal`.
       return this._pullUntilInternal(eof, includeEof ?? false);
     }
 
@@ -1206,7 +1201,9 @@ export function createParseClass(createInflateRawFn: InflateFactory): {
       return this.pull(pattern, includeEof);
     }
 
-    private _streamUntilDataDescriptor(): PassThrough {
+    private _streamUntilDataDescriptor(
+      onDescriptor?: (layout: DataDescriptorLayout) => void
+    ): PassThrough {
       return streamUntilValidatedDataDescriptor({
         source: {
           getLength: () => this._buffer.length,
@@ -1223,7 +1220,7 @@ export function createParseClass(createInflateRawFn: InflateFactory): {
           },
           maybeReleaseWriteCallback: () => this._maybeReleaseWriteCallback()
         },
-        dataDescriptorSignature
+        onDescriptor
       });
     }
 

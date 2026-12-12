@@ -281,10 +281,10 @@ describe("data validation through a workbook", () => {
         } as never);
       }
     });
-    // Three addresses in, three addresses out — but one `BrtDVal` in between, which is the shape the
-    // record's range *set* exists for.
-    expect(Object.keys(validations).sort()).toEqual(["D1", "D2", "D3"]);
-    expect(validations.D2).toMatchObject({ type: "decimal", formulae: [0] });
+    // Three addresses in, one range out: the cells are joined as the XLSX writer joins them, into the one `BrtDVal`
+    // the record's range *set* exists for.
+    expect(Object.keys(validations)).toEqual(["range:D1:D3"]);
+    expect(validations["range:D1:D3"]).toMatchObject({ type: "decimal", formulae: [0] });
   });
 
   it("round-trips a custom formula's reference", async () => {

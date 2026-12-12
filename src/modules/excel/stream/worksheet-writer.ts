@@ -76,6 +76,7 @@ import {
 import type { PackageSink } from "@excel/utils/package-sink";
 import type { SharedStrings } from "@excel/utils/shared-strings";
 import { buildSheetProtection, splitPasswordOptions } from "@excel/utils/sheet-protection";
+import { namesAnotherSheet } from "@excel/utils/sheet-references";
 import { checkSheetSettings } from "@excel/utils/sheet-settings-checks";
 import type { StreamBuf } from "@excel/utils/stream-buf";
 import { tableNameAt } from "@excel/utils/table-at";
@@ -2027,16 +2028,12 @@ class WorksheetWriter<TWorkbook = WorkbookWriterLike> {
 
   private _writeConditionalFormatting(): void {
     const options = {
-      styles: this._workbook.styles
+      styles: this._workbook.styles,
+      namesAnotherSheet
     };
 
-    // Prepare both primary and ext sections upfront.
-    // The primary prepare handles priorities, dxfId, and dataBar defaults.
-    // The ext prepare (via ExtLstXform) assigns x14Id for rules that need
-    // an ext section (dataBar, custom iconSet). Both must run before either
-    // section is rendered, because the primary <cfRule> references the ext
-    // via <x14:id>. This mirrors the non-streaming path where
-    // WorkSheetXform.prepare() calls both chains sequentially.
+    // Prepared before either section is rendered: the prepare decides each rule's priority, format, placement and
+    // GUID (`planX14`) for both, and the classic `<cfRule>` names its `x14` half by that GUID.
     // A rule whose formula Excel would not open is left out and reported, as the buffered writer does.
     this._writtenConditionalFormatting = writableConditionalFormattings(
       this.conditionalFormatting,
@@ -2046,8 +2043,6 @@ class WorksheetWriter<TWorkbook = WorkbookWriterLike> {
     );
     const written = this._writtenConditionalFormatting;
     xform.conditionalFormattings.prepare(written, options);
-    const extModel = { conditionalFormattings: written };
-    xform.extLst.prepare(extModel);
 
     // Render primary section (position: after hyperlinks, before dataValidations)
     this._sheetStream.write(

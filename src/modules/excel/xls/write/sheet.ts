@@ -4,6 +4,7 @@ import type { DataValidationRule } from "@excel/types";
 import { encodeCell } from "@excel/utils/address";
 import { parseLegacyPasswordHash } from "@excel/utils/legacy-password";
 import { slideFormula } from "@excel/utils/shared-formula";
+import { splitValidation } from "@excel/utils/validation-anchor";
 /**
  * One worksheet substream ([MS-XLS] 2.1.7.20.5, `WORKSHEETCONTENT`).
  *
@@ -82,6 +83,8 @@ const MAX_HEADER_FOOTER = 255;
 const HEADER_FOOTER = 0x089c;
 /** The longest texts a `DV` record holds ([MS-XLS] 2.4.123). */
 const DV_TEXT_LIMITS = { promptTitle: 32, errorTitle: 32, prompt: 255, error: 225 } as const;
+/** Why a `DV` is not written as one record: what is refused this way is split over several. */
+const RECORD_TOO_LARGE = "more ranges and formula than one .xls record holds";
 /** `Formula` before its `rgce`: cell head, result, flags, `chn`, `cce`. */
 const FORMULA_HEAD = 6 + 8 + 2 + 4 + 2;
 /** `Array` before its `rgce`. */
@@ -505,12 +508,60 @@ export function prepareWorksheet(input: WorksheetInput): PreparedWorksheet {
   // ---------------------------------------------------------------------------------------------------------------
   const validations: Uint8Array[] = [];
   for (const validation of validationsFromModel(worksheet)) {
-    const encoded = encodeValidation(validation.ranges, validation.rule);
+    const encoded = encodeValidationRecords(validation.ranges, validation.rule);
     if (typeof encoded === "string") {
       lose(`${validation.ranges.join(" ")}: data validation (${encoded})`);
     } else {
-      validations.push(encoded);
+      validations.push(...encoded);
     }
+  }
+
+  /**
+   * One `DV` record for the rule, or several when its ranges do not fit in one — 8,224 bytes, eight to a range, so
+   * about a thousand. Each half states the rule from its own corner, so the records are the same validation over the
+   * same cells; a single range that still does not fit is lost.
+   */
+  function encodeValidationRecords(
+    references: readonly string[],
+    rule: DataValidationRule
+  ): Uint8Array[] | string {
+    const encoded = encodeValidationParts(references, rule);
+    // Reported once for the rule, however many records it takes — and only when it is written: a rule that is lost
+    // is reported as lost, not as cut too.
+    if (typeof encoded !== "string") {
+      for (const field of Object.keys(DV_TEXT_LIMITS) as (keyof typeof DV_TEXT_LIMITS)[]) {
+        const limit = DV_TEXT_LIMITS[field];
+        if ((rule[field]?.length ?? 0) > limit) {
+          lose(
+            `${references.join(" ")}: data validation ${field} longer than ${limit} characters, cut to fit`
+          );
+        }
+      }
+    }
+    return encoded;
+  }
+
+  function encodeValidationParts(
+    references: readonly string[],
+    rule: DataValidationRule
+  ): Uint8Array[] | string {
+    const encoded = encodeValidation(references, rule);
+    if (encoded !== RECORD_TOO_LARGE || references.length < 2) {
+      return typeof encoded === "string" ? encoded : [encoded];
+    }
+    const halves = splitValidation({ ranges: references, rule }, Math.ceil(references.length / 2));
+    if (halves === undefined) {
+      return encoded;
+    }
+    const records: Uint8Array[] = [];
+    for (const half of halves) {
+      const part = encodeValidationParts(half.ranges, half.rule);
+      if (typeof part === "string") {
+        return part;
+      }
+      records.push(...part);
+    }
+    return records;
   }
 
   function encodeValidation(
@@ -628,7 +679,7 @@ export function prepareWorksheet(input: WorksheetInput): PreparedWorksheet {
       sqref.toUint8Array()
     ]);
     if (payload.length > MAX_RECORD_DATA) {
-      return "more ranges and formula than one .xls record holds";
+      return RECORD_TOO_LARGE;
     }
     return payload;
 
@@ -639,11 +690,7 @@ export function prepareWorksheet(input: WorksheetInput): PreparedWorksheet {
       if (text === undefined || text === "") {
         return xlUnicodeString("\u0000");
       }
-      if (text.length > limit) {
-        lose(
-          `${references.join(" ")}: data validation ${field} longer than ${limit} characters, cut to fit`
-        );
-      }
+      // Cut to fit, and reported by `encodeValidationRecords`.
       return xlUnicodeString(text.slice(0, limit));
     }
   }

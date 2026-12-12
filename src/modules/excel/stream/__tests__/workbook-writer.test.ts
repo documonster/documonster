@@ -311,15 +311,30 @@ describe("WorkbookWriter", () => {
       return new TextDecoder().decode(entries.get("xl/worksheets/sheet1.xml")!.data);
     }
 
+    it("writes a bar with no Excel 2010 setting as a classic bar alone, as Excel saves one", async () => {
+      const { wb, getBuffer } = createMemoryWriter();
+      const ws = wb.addWorksheet("Sheet1");
+      rowCommit(ws.addRow([10]));
+      ws.addConditionalFormatting({
+        ref: "A1:A10",
+        rules: [{ type: "dataBar", priority: 1 } as any]
+      });
+      ws.commit();
+      const xml = await getSheetXml(await getBuffer());
+      expect(xml).toMatch(/<dataBar>/);
+      expect(xml).not.toContain("x14:");
+    });
+
     it("should produce matching primary and ext sections", async () => {
       const { wb, getBuffer } = createMemoryWriter();
       const ws = wb.addWorksheet("Sheet1");
       for (let i = 1; i <= 10; i++) {
         rowCommit(ws.addRow([i * 10]));
       }
+      // An axis is the `x14` half's to state, so the bar has one.
       ws.addConditionalFormatting({
         ref: "A1:A10",
-        rules: [{ type: "dataBar", priority: 1 } as any]
+        rules: [{ type: "dataBar", priority: 1, axisPosition: "middle" } as any]
       });
       ws.commit();
 
@@ -359,7 +374,7 @@ describe("WorkbookWriter", () => {
       }
       ws.addConditionalFormatting({
         ref: "A1:A5",
-        rules: [{ type: "dataBar", priority: 1 } as any]
+        rules: [{ type: "dataBar", priority: 1, gradient: false } as any]
       });
       ws.commit();
       const buffer = await getBuffer();

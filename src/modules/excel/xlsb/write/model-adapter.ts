@@ -4,7 +4,6 @@ import type { WorkbookModel } from "@excel/core/workbook.browser";
 import type {
   Alignment,
   Borders,
-  DataValidationRule,
   Fill,
   Font,
   HeaderFooter,
@@ -27,9 +26,10 @@ import {
 import { hasUnnamedThisRow, toFileFormula } from "@excel/utils/future-functions";
 import { writtenNumFmtId } from "@excel/utils/num-fmt-id";
 import { slideFormula } from "@excel/utils/shared-formula";
+import { namesAnotherSheet } from "@excel/utils/sheet-references";
 import { isStoredOrdinaryFormula } from "@excel/utils/stored-formulas";
 import { tableNameAt, type TableExtent } from "@excel/utils/table-at";
-import { mergeValidations } from "@excel/utils/validation-anchor";
+import { groupValidations, type ValidationModel } from "@excel/utils/validation-anchor";
 import { tryDecodeRange, type BiffRange } from "@excel/xlsb/binary";
 import type { SheetComment } from "@excel/xlsb/comments";
 import type { SheetConditionalFormatting } from "@excel/xlsb/conditional-format";
@@ -52,7 +52,6 @@ import type {
   SheetProtectionLike,
   WorksheetViewLike
 } from "@excel/xlsb/defaults";
-import { referencesAnotherSheet } from "@excel/xlsb/formula/ptg";
 import type { SheetBreak } from "@excel/xlsb/page-breaks";
 import type { ReadPageSetup, SheetFormatInfo } from "@excel/xlsb/page-setup";
 import type { SheetPane } from "@excel/xlsb/pane";
@@ -81,8 +80,6 @@ import {
   normalisePrintTitlesAxis
 } from "@excel/xlsx/xform/book/workbook-xform";
 import type { RegisteredFunctions } from "@formula/syntax/array-result";
-import { parse } from "@formula/syntax/parser";
-import { tokenize } from "@formula/syntax/tokenizer";
 
 /**
  * Rows from a workbook model's worksheet, in the shape the part writer wants.
@@ -778,31 +775,8 @@ interface WorksheetRowLike {
 export function validationsFromModel(
   worksheet: WorkbookModel["worksheets"][number]
 ): readonly SheetValidation[] {
-  const validations = (worksheet as { dataValidations?: Record<string, DataValidationRule> })
-    .dataValidations;
-  if (validations === undefined) {
-    return [];
-  }
-  const entries: { ranges: string[]; rule: DataValidationRule }[] = [];
-  for (const [key, rule] of Object.entries(validations)) {
-    if (rule === null || typeof rule !== "object") {
-      continue;
-    }
-    // A range is keyed `range:A1:B2` and a single cell by its bare address — the convention
-    // `core/data-validations.ts` uses so that a range serialises as one element rather than one per
-    // cell. Stripping the prefix here rather than treating it as part of the reference is the whole
-    // difference between one record covering `A1:B2` and one covering a range literally named
-    // `range:A1:B2`, which decodes to nothing and drops the validation.
-    //
-    // A key may name several ranges, space-separated as a `sqref` does (`range:B2:B4 D6:D8`) — the XLSX writer writes
-    // it as the `sqref` verbatim. Each is a range of the one record; passing the whole text as one range kept only the
-    // first, because a range decodes from its leading `A1:B2`.
-    const sqref = key.startsWith("range:") ? key.slice("range:".length) : key;
-    entries.push({ ranges: sqref.split(/\s+/).filter(range => range !== ""), rule });
-  }
-  // Each entry's formulae are relative to its own corner, and a record's to the corner of all its ranges, so two
-  // entries are one rule when they agree once measured from the same place — not when their texts match.
-  return mergeValidations(entries);
+  // Joined into ranges and grouped by rule exactly as the XLSX writer states them — see `groupValidations`.
+  return groupValidations((worksheet as { dataValidations?: ValidationModel }).dataValidations);
 }
 
 /**
@@ -1294,15 +1268,6 @@ function unsharedFormulaCell<T extends { readonly address?: string; readonly for
   unshared.set(address, source.formula!);
   const { shareType: _type, ref: _ref, ...rest } = source;
   return rest as T;
-}
-
-/** Whether a formula's text references another sheet. A formula that does not parse is left to the encoder. */
-function namesAnotherSheet(formula: string): boolean {
-  try {
-    return referencesAnotherSheet(parse(tokenize(formula)));
-  } catch {
-    return false;
-  }
 }
 
 /** A cell's shared-formula fields, in the one spelling the writer reads. */

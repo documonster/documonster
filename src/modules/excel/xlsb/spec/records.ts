@@ -152,6 +152,9 @@ const SCOPE_PAIRS: readonly (readonly [number, number, string, string])[] = [
   [0x00a5, 0x00a6, "BrtBeginFilters", "BrtEndFilters"],
   [0x00ac, 0x00ad, "BrtBeginCustomFilters", "BrtEndCustomFilters"],
   [0x023d, 0x023e, "BrtBeginDVals", "BrtEndDVals"],
+  // The validations `BrtDVal` cannot hold — a formula referring to another sheet — as future records, inside a
+  // `BrtFRTBegin` wrapper. See `readValidation14` in `xlsb/data-validation.ts`.
+  [0x041e, 0x0482, "BrtBeginDVals14", "BrtEndDVals14"],
   [0x01df, 0x01e0, "BrtBeginHeaderFooter", "BrtEndHeaderFooter"],
   [0x0188, 0x0189, "BrtBeginRwBrk", "BrtEndRwBrk"],
   [0x018a, 0x018b, "BrtBeginColBrk", "BrtEndColBrk"],
@@ -171,6 +174,15 @@ const SCOPE_PAIRS: readonly (readonly [number, number, string, string])[] = [
   [0x01d1, 0x01d2, "BrtBeginIconSet", "BrtEndIconSet"],
   [0x01d3, 0x01d4, "BrtBeginDatabar", "BrtEndDatabar"],
   [0x01d5, 0x01d6, "BrtBeginColorScale", "BrtEndColorScale"],
+  // The `x14` extension of conditional formatting, among the sheet's future records: where Excel keeps a rule the
+  // classic records cannot hold (a formula naming another sheet, a custom icon set) and the settings a data bar gained
+  // in Excel 2010. See `xlsb/conditional-format-14.ts`.
+  [0x046f, 0x0470, "BrtBeginConditionalFormattings", "BrtEndConditionalFormattings"],
+  [0x0416, 0x0417, "BrtBeginConditionalFormatting14", "BrtEndConditionalFormatting14"],
+  [0x0418, 0x0419, "BrtBeginCFRule14", "BrtEndCFRule14"],
+  [0x0485, 0x0486, "BrtBeginColorScale14", "BrtEndColorScale14"],
+  [0x041b, 0x0484, "BrtBeginDatabar14", "BrtEndDatabar14"],
+  [0x041c, 0x0483, "BrtBeginIconSet14", "BrtEndIconSet14"],
   // Excel writes this collection in every styles part it produces, carrying the default table and PivotTable
   // style names. Verified across eight workbooks it converted; this library omitted it entirely.
   [0x01fc, 0x01fd, "BrtBeginTableStyles", "BrtEndTableStyles"],
@@ -527,6 +539,18 @@ const UNSCOPED_RECORDS: readonly BiffRecordSpec[] = [
     id: 0x0040,
     name: "BrtDVal",
     fields: [{ name: "flags", type: "u32" }]
+  },
+  // The single records of the `x14` conditional formatting: a threshold, a colour, a custom icon, and — inside a
+  // classic `BrtBeginCFRule` — the GUID pairing that rule with its `x14` half. Each begins with an `FRTHeader`.
+  { id: 0x041a, name: "BrtCFVO14" },
+  { id: 0x041f, name: "BrtColor14" },
+  { id: 0x0458, name: "BrtCFIcon" },
+  { id: 0x047a, name: "BrtCFRuleExt" },
+  {
+    // MS-XLSB 2.4.357: `BrtDVal` as a future record. Its first field is an `FRTHeader`, whose length depends on the
+    // blocks it claims, so nothing here has a fixed offset; `readValidation14` owns the payload.
+    id: 0x041d,
+    name: "BrtDVal14"
   },
   { id: 0x00b0, name: "BrtMergeCell", fields: [{ name: "ref", type: "rfx" }] },
   {

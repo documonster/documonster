@@ -237,6 +237,7 @@ export type {
   AboveAverageRuleType,
   CellIsOperators,
   CellIsRuleType,
+  CfIcon,
   Cfvo,
   CfvoTypes,
   ColorScaleRuleType,

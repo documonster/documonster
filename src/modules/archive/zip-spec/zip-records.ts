@@ -355,6 +355,34 @@ export function concatExtraFields(a: Uint8Array, b: Uint8Array): Uint8Array {
   return concatUint8Arrays([a, b]);
 }
 
+/**
+ * `extraField` without its ZIP64 extended-information records (0x0001). Such a record states one archive's sizes and
+ * offsets, so an entry copied into another archive carries it only as that archive's writer writes it: kept, an
+ * edited archive's central directory held two, the old one naming where the entry used to be, and readers took it.
+ * A field that does not parse as records is returned as it is.
+ */
+export function withoutZip64ExtraField(extraField: Uint8Array): Uint8Array {
+  const view = new DataView(extraField.buffer, extraField.byteOffset, extraField.byteLength);
+  const kept: Uint8Array[] = [];
+  let found = false;
+  for (let at = 0; at < extraField.length;) {
+    if (at + 4 > extraField.length) {
+      return extraField;
+    }
+    const end = at + 4 + view.getUint16(at + 2, true);
+    if (end > extraField.length) {
+      return extraField;
+    }
+    if (view.getUint16(at, true) === ZIP64_EXTRA_FIELD_ID) {
+      found = true;
+    } else {
+      kept.push(extraField.subarray(at, end));
+    }
+    at = end;
+  }
+  return found ? concatUint8Arrays(kept) : extraField;
+}
+
 export interface Zip64EndOfCentralDirectoryInput {
   versionMadeBy?: number;
   versionNeeded?: number;

@@ -24,6 +24,7 @@ import { StyledBlankRuns, type StyledBlankRange } from "@excel/core/styled-blank
 import { ExcelLimitExceededError, XlsbParseError } from "@excel/errors";
 import type { Font, HeaderFooter, IgnoredError, Margins } from "@excel/types";
 import { encodeCol } from "@excel/utils/address";
+import { mergeConditionalFormattings } from "@excel/utils/x14-conditional-formats";
 import {
   COLUMN_WIDTH_UNITS,
   TWIPS_PER_POINT,
@@ -50,7 +51,22 @@ import {
   readConditionalFormattingBlock,
   type ReadConditionalFormatting
 } from "@excel/xlsb/conditional-format";
-import { readValidation, type SheetValidation } from "@excel/xlsb/data-validation";
+import {
+  readCfIcon,
+  readCfRule14,
+  readCfRuleExt,
+  readCfvo14,
+  readColor14,
+  readConditionalFormatting14,
+  readDatabar14,
+  readIconSet14,
+  type SheetCfRule14
+} from "@excel/xlsb/conditional-format-14";
+import {
+  readValidation,
+  readValidation14,
+  type SheetValidation
+} from "@excel/xlsb/data-validation";
 import {
   readWorkbookProperties,
   readBookProtection,
@@ -329,7 +345,7 @@ export interface ReadWorksheet {
   readonly conditionalFormattings?: readonly ReadConditionalFormatting[];
   /** The `<filterColumn>` fragment rebuilt from the records inside `BrtBeginAFilter`. */
   readonly autoFilterCriteriaXml?: string;
-  /** Data validations, one entry per `BrtDVal` with the ranges it covers. */
+  /** Data validations, one entry per `BrtDVal` or `BrtDVal14` with the ranges it covers. */
   readonly validations: readonly SheetValidation[];
   /** The sheet's frozen or split panes, when it declares any. */
   readonly pane?: SheetPane;
@@ -1044,6 +1060,12 @@ export function readWorksheetPart(
   // The rule a graphical collection belongs to, while one is open.
   let graphicalRule: Record<string, unknown> | undefined;
   const conditionalFormattings: ReadConditionalFormatting[] = [];
+  // The `x14` extension's blocks, merged with the classic ones once the sheet is read — see `conditional-format-14.ts`.
+  let x14Formatting: ReadConditionalFormatting | undefined;
+  let x14Rule: SheetCfRule14 | undefined;
+  // The `BrtColor14` slots the open `BrtBeginDatabar14` is followed by, in order.
+  let x14DatabarColors: string[] = [];
+  const x14Formattings: ReadConditionalFormatting[] = [];
   let sheetProtectionPassword: IsoPasswordFields | undefined;
   let sheetProtectionSettings: SheetProtectionLike | undefined;
   const viewSettings: WorksheetViewLike[] = [];
@@ -1190,9 +1212,19 @@ export function readWorksheetPart(
       continue;
     }
     if (spec.name === "BrtCFVO" && graphicalRule !== undefined) {
-      const threshold = readCfvo(record.payload);
+      const threshold = readCfvo(record.payload, part, formulaContext, conditionalFormatting?.ref);
       if (threshold !== undefined) {
         (graphicalRule.cfvo as unknown[]).push(threshold);
+      } else {
+        // A scale, bar or icon set missing a threshold is a different picture: dropped and reported.
+        unreadConditionalFormats.push(
+          `${conditionalFormatting?.ref ?? "?"}: a ${String(graphicalRule.type)} threshold that does not decode`
+        );
+        conditionalFormatting?.rules.splice(
+          conditionalFormatting.rules.indexOf(graphicalRule as never),
+          1
+        );
+        graphicalRule = undefined;
       }
       continue;
     }
@@ -1208,6 +1240,132 @@ export function readWorksheetPart(
           graphicalRule.color = Array.isArray(existing) ? [...existing, colour] : [colour];
         }
       }
+      continue;
+    }
+
+    // A classic rule's `x14` pairing: the GUID its `BrtBeginCFRule14` half carries.
+    if (spec.name === "BrtCFRuleExt" && graphicalRule !== undefined) {
+      let x14Id: string | undefined;
+      try {
+        x14Id = readCfRuleExt(record.payload, part);
+      } catch {
+        x14Id = undefined;
+      }
+      if (x14Id === undefined) {
+        // The bar is read without its Excel 2010 half, which then pairs with nothing and is ignored.
+        unreadConditionalFormats.push(
+          `${conditionalFormatting?.ref ?? "?"}: a data bar's link to its Excel 2010 settings, which does not decode`
+        );
+      } else {
+        graphicalRule.x14Id = x14Id;
+      }
+      continue;
+    }
+
+    // The `x14` extension — see `conditional-format-14.ts`.
+    if (spec.name === "BrtBeginConditionalFormatting14") {
+      try {
+        x14Formatting = readConditionalFormatting14(record.payload, part);
+      } catch (error) {
+        // Its rules cannot be placed on any cells: they are skipped with the block, and reported once here.
+        x14Formatting = undefined;
+        unreadConditionalFormats.push(
+          `an x14 conditional formatting block: ${error instanceof Error ? error.message : String(error)}`
+        );
+      }
+      continue;
+    }
+    if (spec.name === "BrtBeginCFRule14") {
+      x14Rule = undefined;
+      x14DatabarColors = [];
+      try {
+        x14Rule = readCfRule14(record.payload, part, formulaContext, x14Formatting?.ref);
+      } catch (error) {
+        unreadConditionalFormats.push(
+          `${x14Formatting?.ref ?? "?"}: ${error instanceof Error ? error.message : String(error)}`
+        );
+      }
+      if (x14Rule !== undefined && x14Formatting !== undefined) {
+        x14Formatting.rules.push(x14Rule);
+      }
+      continue;
+    }
+    if (spec.name === "BrtDXF" && x14Rule !== undefined) {
+      // Only reached inside a `BrtBeginCFRule14`: its own format, after an `FRTBlank` — four reserved bytes, not an
+      // `FRTHeader`, so always four.
+      x14Rule.inlineDxf = record.payload.subarray(4);
+      continue;
+    }
+    if (spec.name === "BrtBeginDatabar14" && x14Rule !== undefined) {
+      const bar = readDatabar14(record.payload, x14Rule.priority !== undefined);
+      if (bar !== undefined) {
+        Object.assign(x14Rule, bar.settings);
+        x14DatabarColors = [...bar.colors];
+      }
+      continue;
+    }
+    if (spec.name === "BrtBeginIconSet14" && x14Rule !== undefined) {
+      Object.assign(x14Rule, readIconSet14(record.payload) ?? {});
+      continue;
+    }
+    if (spec.name === "BrtCFVO14" && x14Rule !== undefined) {
+      let threshold: ReturnType<typeof readCfvo14>;
+      try {
+        threshold = readCfvo14(record.payload, part, formulaContext, x14Formatting?.ref);
+      } catch {
+        threshold = undefined;
+      }
+      if (threshold !== undefined) {
+        (x14Rule as { cfvo?: unknown[] }).cfvo?.push(threshold);
+      } else {
+        unreadConditionalFormats.push(
+          `${x14Formatting?.ref ?? "?"}: a ${String(x14Rule.type)} threshold that does not decode`
+        );
+        x14Formatting?.rules.splice(x14Formatting.rules.indexOf(x14Rule), 1);
+        x14Rule = undefined;
+      }
+      continue;
+    }
+    if (spec.name === "BrtColor14" && x14Rule !== undefined) {
+      const colour = readColor14(record.payload, part);
+      const target = x14Rule as Record<string, unknown>;
+      if (colour === undefined) {
+        // A colour that does not decode: dropped with its rule and reported, as a threshold is — skipping it moved
+        // every later colour of a scale up a stop.
+        unreadConditionalFormats.push(
+          `${x14Formatting?.ref ?? "?"}: a ${String(target.type)} colour that does not decode`
+        );
+        x14Formatting?.rules.splice(x14Formatting.rules.indexOf(x14Rule), 1);
+        x14Rule = undefined;
+      } else if (target.type === "dataBar") {
+        // Five optional colours, each present by a flag of the bar; `readDatabar14` says which follow.
+        const slot = x14DatabarColors.shift();
+        if (slot !== undefined) {
+          target[slot] = colour;
+        }
+      } else {
+        const existing = target.color;
+        target.color = Array.isArray(existing) ? [...existing, colour] : [colour];
+      }
+      continue;
+    }
+    if (spec.name === "BrtCFIcon" && x14Rule !== undefined) {
+      const icon = readCfIcon(record.payload);
+      if (icon !== undefined) {
+        const target = x14Rule as { icons?: unknown[] };
+        (target.icons ??= []).push(icon);
+      }
+      continue;
+    }
+    if (spec.name === "BrtEndCFRule14") {
+      x14Rule = undefined;
+      continue;
+    }
+    if (spec.name === "BrtEndConditionalFormatting14") {
+      if (x14Formatting !== undefined && x14Formatting.rules.length > 0) {
+        x14Formattings.push(x14Formatting);
+      }
+      x14Formatting = undefined;
       continue;
     }
 
@@ -1238,8 +1396,14 @@ export function readWorksheetPart(
       continue;
     }
 
-    if (spec.name === "BrtDVal") {
-      const validation = readValidation(record.payload, part, formulaContext, date1904);
+    // `BrtDVal14` is where Excel keeps a rule whose formula refers to another sheet; see `readValidation14`.
+    if (spec.name === "BrtDVal" || spec.name === "BrtDVal14") {
+      const validation = (spec.name === "BrtDVal" ? readValidation : readValidation14)(
+        record.payload,
+        part,
+        formulaContext,
+        date1904
+      );
       if (validation !== undefined) {
         validations.push(validation);
       }
@@ -1580,7 +1744,12 @@ export function readWorksheetPart(
     errorCells,
     hyperlinks,
     validations,
-    conditionalFormattings,
+    // Classic and `x14` merged as the XLSX reader merges them, so a rule reads the same from either container.
+    conditionalFormattings:
+      mergeConditionalFormattings(
+        conditionalFormattings as Parameters<typeof mergeConditionalFormattings>[0],
+        x14Formattings as Parameters<typeof mergeConditionalFormattings>[1]
+      ) ?? [],
     ...(autoFilterCriteriaXml === undefined ? {} : { autoFilterCriteriaXml }),
     ...(sheetProtectionSettings === undefined ? {} : { sheetProtectionSettings }),
     viewSettings,

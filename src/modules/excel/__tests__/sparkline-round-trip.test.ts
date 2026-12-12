@@ -146,6 +146,8 @@ describe("the conditional-formatting extension, which shared the same defect", (
             type: "dataBar",
             cfvo: [{ type: "min" }, { type: "max" }],
             color: { argb: "FF638EC6" },
+            // A solid fill is the extension's to state, so the bar has a half there.
+            gradient: false,
             priority: 1
           }
         ]
@@ -173,6 +175,8 @@ describe("the conditional-formatting extension, which shared the same defect", (
             type: "dataBar",
             cfvo: [{ type: "min" }, { type: "max" }],
             color: { argb: "FF638EC6" },
+            // A solid fill is the extension's to state, so the bar has a half there.
+            gradient: false,
             priority: 1
           }
         ]

@@ -355,12 +355,18 @@ async function writeXlsxPackage(
   // A formula Excel refuses to open — a constant where only a reference is accepted, `RANK(2,{2,2,1})` — is written
   // nowhere: a cell keeps its cached value, and a conditional format, validation or defined name holding one is left
   // out. Checked for every formula, read or set: the check parses only those that call such a function.
-  const unwritableFormula = mayHoldFormula(model)
-    ? (await import("@excel/xlsx/write/array-formulas")).unwritableFormulaReason
+  const formulaChecks = mayHoldFormula(model)
+    ? await import("@excel/xlsx/write/array-formulas")
     : undefined;
+  const unwritableFormula = formulaChecks?.unwritableFormulaReason;
   const formulaLosses =
     unwritableFormula === undefined ? [] : dropUnwritableFormulas(model, unwritableFormula);
-  prepareModel(workbook, model, { ...options, needsArrayEvaluation, unwritableFormula });
+  prepareModel(workbook, model, {
+    ...options,
+    needsArrayEvaluation,
+    unwritableFormula,
+    namesAnotherSheet: formulaChecks?.namesAnotherSheet
+  });
   // Media are written last, and only those some written part references — see `media-references.ts`.
   const mediaReferences = new MediaReferenceTracker();
   zip = observeParts(zip, mediaReferences);
@@ -1811,6 +1817,7 @@ function prepareModel(workbook: Workbook, model: any, options: any): void {
   const worksheetOptions: any = {
     needsArrayEvaluation: options.needsArrayEvaluation,
     unwritableFormula: options.unwritableFormula,
+    namesAnotherSheet: options.namesAnotherSheet,
     sharedStrings: model.sharedStrings,
     styles: model.styles,
     date1904: model.properties?.date1904,

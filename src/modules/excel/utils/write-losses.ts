@@ -62,7 +62,7 @@ function countKept(
   }
   if (Array.isArray(holder)) {
     for (const item of holder) {
-      countKept(counts, item, deep);
+      countKept(counts, item, deep, held);
     }
     return;
   }
@@ -75,7 +75,7 @@ function countKept(
   if (deep) {
     for (const [key, value] of Object.entries(holder)) {
       if (key !== KEPT_ATTRIBUTES_KEY && value !== null && typeof value === "object") {
-        countKept(counts, value, true);
+        countKept(counts, value, true, held);
       }
     }
   }
@@ -97,11 +97,13 @@ function addCounted(losses: string[], counts: ReadonlyMap<string, number>): void
  *
  * @param options.pictures - Whether the format loses a picture's: XLSB writes drawings as DrawingML, as XLSX does,
  *   and keeps them; XLS does not.
+ * @param options.held - What the format's own records hold: XLSB's `fPivot` carries `<conditionalFormatting pivot>`,
+ *   its `fGTE` a threshold's `gte`.
  */
 export function addKeptAttributeLosses(
   losses: string[],
   worksheet: object,
-  options: { readonly pictures: boolean }
+  options: { readonly pictures: boolean; readonly held?: HeldAttributes }
 ): void {
   const sheet = worksheet as Record<string, unknown> & {
     readonly properties?: { readonly outlineProperties?: unknown };
@@ -121,7 +123,7 @@ export function addKeptAttributeLosses(
   }
   countKept(counts, sheet.cols);
   countKept(counts, Object.values(sheet.dataValidations ?? {}));
-  countKept(counts, sheet.conditionalFormattings, true);
+  countKept(counts, sheet.conditionalFormattings, true, options.held);
   if (options.pictures) {
     countKept(counts, sheet.media, true);
   }

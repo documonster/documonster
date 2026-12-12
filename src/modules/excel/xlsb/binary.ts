@@ -499,10 +499,30 @@ const FUTURE_CLOSE = new Set([0x0024, 0x0026]);
 /**
  * Records this library models that legitimately live inside a future-record wrapper.
  *
- * The sparkline family, whose ids appear nowhere else — so yielding them cannot resurrect the misreading that
- * the wrapper skip was written to prevent. Anything added here must have that property.
+ * The sparkline family, the `x14` validations and the `x14` conditional formatting, whose ids appear nowhere else —
+ * so yielding them cannot resurrect the misreading that the wrapper skip was written to prevent. Anything added here
+ * must have that property.
  */
 const MODELLED_FUTURE_RECORDS = new Set([
+  1046, // BrtBeginConditionalFormatting14
+  1047, // BrtEndConditionalFormatting14
+  1048, // BrtBeginCFRule14
+  1049, // BrtEndCFRule14
+  1050, // BrtCFVO14
+  1051, // BrtBeginDatabar14
+  1052, // BrtBeginIconSet14
+  1055, // BrtColor14
+  1112, // BrtCFIcon
+  1135, // BrtBeginConditionalFormattings
+  1136, // BrtEndConditionalFormattings
+  1146, // BrtCFRuleExt
+  1155, // BrtEndIconSet14
+  1156, // BrtEndDatabar14
+  1157, // BrtBeginColorScale14
+  1158, // BrtEndColorScale14
+  1053, // BrtDVal14
+  1054, // BrtBeginDVals14
+  1154, // BrtEndDVals14
   1041, // BrtBeginSparklineGroup
   1042, // BrtEndSparklineGroup
   1043, // BrtSparkline
@@ -511,6 +531,11 @@ const MODELLED_FUTURE_RECORDS = new Set([
   1058, // BrtBeginSparklineGroups
   1059 // BrtEndSparklineGroups
 ]);
+
+const CF_RULE_14_BEGIN = 1048;
+const CF_RULE_14_END = 1049;
+/** `BrtBeginDXFs`, `BrtEndDXFs` and `BrtDXF`, as a `BrtBeginCFRule14` holds them. */
+const RULE_14_DXF_RECORDS = new Set([505, 506, 507]);
 
 /**
  * Records in a part, with the contents of future-record wrappers left out.
@@ -562,6 +587,10 @@ export function* iterateInterpretableRecords(
  */
 export function createInterpretableRecordFilter(): (id: number) => boolean {
   let depth = 0;
+  // Inside a `BrtBeginCFRule14`: Excel states the rule's differential format there as an ordinary `BrtBeginDXFs` /
+  // `BrtDXF` / `BrtEndDXFs` collection (each payload led by an `FRTBlank`), so those three ids belong to the rule. They
+  // are let through there alone — elsewhere in a wrapper they mean what the wrapper's own feature makes them mean.
+  let inRule14 = false;
   return id => {
     if (FUTURE_OPEN.has(id)) {
       depth++;
@@ -571,7 +600,12 @@ export function createInterpretableRecordFilter(): (id: number) => boolean {
       depth = Math.max(0, depth - 1);
       return true;
     }
-    return depth === 0 || MODELLED_FUTURE_RECORDS.has(id);
+    if (id === CF_RULE_14_BEGIN || id === CF_RULE_14_END) {
+      inRule14 = id === CF_RULE_14_BEGIN;
+    }
+    return (
+      depth === 0 || MODELLED_FUTURE_RECORDS.has(id) || (inRule14 && RULE_14_DXF_RECORDS.has(id))
+    );
   };
 }
 

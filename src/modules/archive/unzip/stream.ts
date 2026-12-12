@@ -2,13 +2,13 @@ import zlib from "zlib";
 
 import { isZlibError, toInflateError } from "@archive/core/errors";
 import type { CrxHeader, ParseDriverState, ParseOptions } from "@archive/unzip/parser-core";
-import { DATA_DESCRIPTOR_SIGNATURE_BYTES } from "@archive/unzip/parser-core";
 import type {
   PullStreamPublicApi,
   InflateFactory,
   ParseEmitter,
   ParseIO,
-  ZipEntry
+  ZipEntry,
+  DataDescriptorLayout
 } from "@archive/unzip/stream.base";
 import {
   PullStream,
@@ -44,8 +44,6 @@ function inflateRawSync(data: Uint8Array): Uint8Array {
 export type { CrxHeader, EntryProps, EntryVars, ParseOptions } from "@archive/unzip/parser-core";
 
 export type { ZipEntry } from "@archive/unzip/stream.base";
-
-const dataDescriptorSignature = DATA_DESCRIPTOR_SIGNATURE_BYTES;
 
 /**
  * Minimal view of Node's internal `_readableState` covering the pipe-tracking
@@ -122,7 +120,8 @@ export function createParseClass(createInflateRawFn: InflateFactory): {
         pullUntil: async (pattern: Uint8Array, includeEof?: boolean) =>
           this.pull(pattern, includeEof),
         stream: (length: number) => this.stream(length),
-        streamUntilDataDescriptor: () => this._streamUntilValidatedDataDescriptor(),
+        streamUntilDataDescriptor: onDescriptor =>
+          this._streamUntilValidatedDataDescriptor(onDescriptor),
         setDone: () => {
           this._maybeReleaseWriteCallback();
           this.end();
@@ -283,7 +282,9 @@ export function createParseClass(createInflateRawFn: InflateFactory): {
     /**
      * Stream file data until we reach a DATA_DESCRIPTOR record boundary.
      */
-    private _streamUntilValidatedDataDescriptor(): PassThrough {
+    private _streamUntilValidatedDataDescriptor(
+      onDescriptor?: (layout: DataDescriptorLayout) => void
+    ): PassThrough {
       return streamUntilValidatedDataDescriptor({
         source: {
           getLength: () => this._queue.length,
@@ -300,7 +301,7 @@ export function createParseClass(createInflateRawFn: InflateFactory): {
           },
           maybeReleaseWriteCallback: () => this._maybeReleaseWriteCallback()
         },
-        dataDescriptorSignature
+        onDescriptor
       });
     }
 

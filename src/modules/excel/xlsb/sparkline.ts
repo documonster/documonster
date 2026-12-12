@@ -16,9 +16,8 @@
  * blocks follow — and the blocks are where a sparkline's actual content lives: the cell it sits in is an
  * `FRTSqrefs`, and the data range it plots is an `FRTFormulas` holding a single `PtgArea3d`.
  *
- * That indirection is the reason this took a spec-reading pass of its own. It is also why the mechanism is
- * built here rather than inlined: `FRTHeader` is shared by dozens of records this module may yet write, so
- * `encodeFrtHeader` is the piece worth getting right once.
+ * That indirection is the reason this took a spec-reading pass of its own. The header itself lives in
+ * `xlsb/frt-header.ts`, because the data-validation records carry one too.
  *
  * The nesting to watch: **`FRTSqrefs` is a *count* of `FRTSqref`, and each `FRTSqref` contains an
  * `UncheckedSqRfX` which is itself a count of ranges.** Two levels of counting, and the specification
@@ -35,20 +34,14 @@ import {
 import type { Color } from "@excel/types";
 import { decodeCell, encodeCell } from "@excel/utils/address";
 import type { ColorResolver } from "@excel/utils/workbook-colors";
-import {
-  encodeRange,
-  readSheetRange,
-  readWideString,
-  type BiffRange,
-  XlsbReader
-} from "@excel/xlsb/binary";
+import { XlsbReader } from "@excel/xlsb/binary";
 import { encodeColor, readColor } from "@excel/xlsb/color";
 import { decodePtg, encodePtg, type PtgContext } from "@excel/xlsb/formula/ptg";
+import { encodeFrtHeader, frtProductVersion, readFrtHeader } from "@excel/xlsb/frt-header";
 import { record, type Emitted } from "@excel/xlsb/write/emit";
 import { parse } from "@formula/syntax/parser";
 import { printAst } from "@formula/syntax/print";
 import { tokenize } from "@formula/syntax/tokenizer";
-import type { BinaryReader } from "@utils/binary";
 import { BinaryWriter, concatUint8Arrays } from "@utils/binary";
 
 /** `isltype`: 0 line, 1 column, 2 stacked. */
@@ -188,102 +181,6 @@ export function sparklineRecords(
   return records;
 }
 
-/**
- * An `FRTHeader` — MS-XLSB 2.5.61.
- *
- * Four flag bits and then only the blocks they claim. A header with nothing set is four zero bytes, which
- * is what every one of the collection delimiters carries.
- */
-function encodeFrtHeader(options: {
-  readonly sqref?: string;
-  readonly formula?: Uint8Array;
-}): Uint8Array {
-  let flags = 0;
-  // `fRef` at bit 0 is unused here; `fSqref` at bit 1 and `fFormula` at bit 2 are the two a sparkline
-  // needs, and `fRelID` at bit 3 names a part, which none of these records do.
-  flags |= options.sqref === undefined ? 0 : 1 << 1;
-  flags |= options.formula === undefined ? 0 : 1 << 2;
-  const parts: Uint8Array[] = [new BinaryWriter().writeUint32(flags).toUint8Array()];
-  if (options.sqref !== undefined) {
-    parts.push(encodeFrtSqrefs(options.sqref));
-  }
-  if (options.formula !== undefined) {
-    parts.push(encodeFrtFormulas(options.formula));
-  }
-  return concatUint8Arrays(parts);
-}
-
-/**
- * `BrtFRTBegin`'s payload: an `FRTProductVersion` (MS-XLSB 2.5.62) — a `u16` version then a 15-bit product id.
- *
- * **Nothing validates it.** Across the pinned corpus and every Excel-authored reference here the field takes
- * six distinct values (versions 3586, 3843, 4352, 4355 and a `product` of 2 from a non-Excel writer), which is
- * why the oracle already treats `BrtFRTBegin` as a benign difference. It is a stamp saying who wrote the block.
- *
- * `product` is left 0 and the version is this library's own rather than a copy of an Excel build number: a
- * borrowed build number is a claim about which Excel wrote the file, and the field is free.
- */
-function frtProductVersion(): Uint8Array {
-  return new BinaryWriter().writeUint16(FRT_VERSION).writeUint16(0).toUint8Array();
-}
-
-/** This library's future-record version stamp. Any value is legal; see `frtProductVersion`. */
-const FRT_VERSION = 1;
-
-/**
- * `FRTSqrefs` → one `FRTSqref` → one `UncheckedSqRfX` → one range.
- *
- * Two counts, both 1: `csqref` and `crfx`. The specification requires exactly that for a sparkline, and
- * the reason is that a sparkline occupies a single cell — so `rwFirst == rwLast` and
- * `colFirst == colLast` as well.
- */
-function encodeFrtSqrefs(reference: string): Uint8Array {
-  const cell = decodeCell(reference);
-  const range: BiffRange = {
-    firstRow: cell.r,
-    lastRow: cell.r,
-    firstColumn: cell.c,
-    lastColumn: cell.c
-  };
-  return concatUint8Arrays([
-    // `csqref`, then the single `FRTSqref`: its own flag word — `fDoAdjust` MUST be 1 — then `crfx` and the
-    // `UncheckedSqRfX`.
-    //
-    // **There is no `reserved` word between the flags and `crfx`.** One was written here, and Excel's own
-    // record shows the flags followed immediately by `crfx`. The consequence was invisible from inside: the
-    // extra word pushed `crfx` where the range's first row goes, so Excel read *zero* ranges and then took
-    // every following field from the wrong offset — while this library's own reader, mirroring the same
-    // layout, round-tripped it perfectly. It even passed a length check, because the missing `cb` below is
-    // also four bytes and the two errors cancelled: 63 bytes either way. Two wrongs summing to the right
-    // total is the least detectable shape a binary defect can have.
-    new BinaryWriter()
-      .writeUint32(1)
-      .writeUint32(1 << 1)
-      .writeInt32(1)
-      .toUint8Array(),
-    encodeRange(range)
-  ]);
-}
-
-/** `FRTFormulas` → one `FRTFormula` → an `FRTParsedFormula`. */
-function encodeFrtFormulas(tokens: Uint8Array): Uint8Array {
-  return concatUint8Arrays([
-    // `cformula`, the `FRTFormula` flag word whose bit 1 MUST be 1, then **both lengths before either blob**:
-    // `cce`, then `cb` for the ancillary `rgcb`, then the tokens.
-    //
-    // `cb` was missing. Note the ordering, which differs from `CellParsedFormula` (`cce, rgce, cb, rgcb`) —
-    // Excel's record puts `cb` immediately after `cce` and before the token stream, and reading it the other
-    // way makes the first four bytes of a formula look like a length.
-    new BinaryWriter()
-      .writeUint32(1)
-      .writeUint32(1 << 1)
-      .writeUint32(tokens.length)
-      .writeUint32(0)
-      .toUint8Array(),
-    tokens
-  ]);
-}
-
 /** `BrtSparkline`: an `FRTHeader` carrying the cell and the data range, and nothing else. */
 function encodeSparkline(
   sparkline: SheetSparkline,
@@ -302,7 +199,12 @@ function encodeSparkline(
       { ...context, role: "name" },
       `sparkline ${cell}`
     );
-    return encodeFrtHeader({ sqref: cell, formula: tokens });
+    const { r, c } = decodeCell(cell);
+    // One `FRTSqref` of one single-cell range — a sparkline occupies a cell — and one formula with no `rgcb`.
+    return encodeFrtHeader({
+      sqrefs: [[{ firstRow: r, lastRow: r, firstColumn: c, lastColumn: c }]],
+      formulas: [{ rgce: tokens, extra: new Uint8Array(0) }]
+    });
   } catch {
     return undefined;
   }
@@ -442,7 +344,7 @@ export function readSparklineGroup(
     const reader = new XlsbReader(payload, 0, part);
     // The `FRTHeader`, which for this record has no optional block set. Consumed by reading it, so a file that
     // does carry one does not shift every field after it.
-    skipFrtHeader(reader, part);
+    readFrtHeader(reader, "BrtBeginSparklineGroup");
     const flags = reader.readUint16();
     const colors = Array.from({ length: 8 }, () => readColor(reader));
     const manualMax = reader.readFloat64();
@@ -551,9 +453,8 @@ type Mutable<T> = { -readonly [K in keyof T]: T[K] };
 /**
  * Read one `BrtSparkline` — the cell it draws in and the range it plots.
  *
- * Both live in the `FRTHeader`'s optional blocks rather than in a fixed part, so this walks the same two
- * structures `encodeFrtHeader` writes: an `FRTSqrefs` holding one single-cell range, and an `FRTFormulas`
- * holding one `PtgArea3d`.
+ * Both live in the `FRTHeader`'s optional blocks rather than in a fixed part: an `FRTSqrefs` holding one
+ * single-cell range, and an `FRTFormulas` holding one `PtgArea3d`.
  */
 export function readSparkline(
   payload: Uint8Array,
@@ -562,15 +463,13 @@ export function readSparkline(
 ): SheetSparkline | undefined {
   try {
     const reader = new XlsbReader(payload, 0, part);
-    const flags = reader.readUint32();
-    let cellRef: string | undefined;
-    let dataRef: string | undefined;
-    if (((flags >> 1) & 1) === 1) {
-      cellRef = readFrtSqrefs(reader);
-    }
-    if (((flags >> 2) & 1) === 1) {
-      dataRef = readFrtFormulas(reader, part, context);
-    }
+    const { sqrefs, formulas } = readFrtHeader(reader, "BrtSparkline");
+    // `rwFirst == rwLast` and `colFirst == colLast` for a sparkline, so the first corner is the cell.
+    const range = sqrefs[0]?.[0];
+    const cellRef =
+      range === undefined ? undefined : encodeCell({ r: range.firstRow, c: range.firstColumn });
+    const formula = formulas[0];
+    const dataRef = formula === undefined ? undefined : readDataRange(formula.rgce, part, context);
     // Both are required by the model's shape, and a sparkline missing either draws nothing — so an
     // incomplete record is dropped rather than completed with a guess.
     return cellRef === undefined || dataRef === undefined ? undefined : { cellRef, dataRef };
@@ -579,53 +478,11 @@ export function readSparkline(
   }
 }
 
-/** The single cell an `FRTSqrefs` block names, as `A1`. */
-function readFrtSqrefs(reader: XlsbReader): string {
-  reader.readUint32(); // csqref, which MUST be 1
-  reader.readUint32(); // the FRTSqref flag word
-  reader.readInt32(); // crfx, which MUST be 1 — no reserved word precedes it; see `encodeFrtSqrefs`
-  const range = readSheetRange(reader, "BrtSparkline");
-  // `rwFirst == rwLast` and `colFirst == colLast` for a sparkline, so the first corner is the cell.
-  return encodeCell({ r: range.firstRow, c: range.firstColumn });
-}
-
-/** The data range an `FRTFormulas` block holds, printed back to text. */
-function readFrtFormulas(
-  reader: BinaryReader,
-  part: string,
-  context: PtgContext
-): string | undefined {
-  reader.readUint32(); // cformula, which MUST be 1
-  reader.readUint32(); // the FRTFormula flag word
-  const cce = reader.readUint32();
-  reader.readUint32(); // `cb`, the ancillary block's length — it precedes the tokens; see `encodeFrtFormulas`
-  const tokens = reader.readBytes(cce);
+/** The data range a sparkline's formula holds, printed back to text. */
+function readDataRange(tokens: Uint8Array, part: string, context: PtgContext): string | undefined {
   const decoded = decodePtg(tokens, { ...context, role: "name" }, `${part} sparkline data`);
   // `FRTParsedFormula` cannot carry `PtgExp`, so a shared-formula reference here is a malformed record.
   return "sharedRow" in decoded ? undefined : printAst(decoded);
-}
-
-/**
- * Consume an `FRTHeader` whose optional blocks this record does not use.
- *
- * Read rather than skipped by a fixed four bytes: the flag word says which blocks follow, and a file that
- * carries one would otherwise shift every field after it.
- */
-function skipFrtHeader(reader: XlsbReader, part: string): void {
-  const flags = reader.readUint32();
-  if (((flags >> 1) & 1) === 1) {
-    readFrtSqrefs(reader);
-  }
-  if (((flags >> 2) & 1) === 1) {
-    reader.readUint32(); // cformula
-    reader.readUint32(); // flags
-    const cce = reader.readUint32();
-    reader.readUint32(); // cb
-    reader.readBytes(cce);
-  }
-  if (((flags >> 3) & 1) === 1) {
-    readWideString(reader, part); // fRelID: a relationship id
-  }
 }
 
 /**

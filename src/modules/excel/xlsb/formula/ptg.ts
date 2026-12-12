@@ -282,6 +282,13 @@ export interface PtgContext {
    * formula into offsets would be catastrophic and silent.
    */
   readonly relativeToOrigin?: boolean;
+  /**
+   * Whether the template may hold a reference to another sheet — a `PtgRef3d` or `PtgArea3d` — as
+   * `FRTDVParsedFormula14` (`BrtDVal14`) and an `x14` rule's formula may and `CFParsedFormula`, `SharedParsedFormula`
+   * and `DVParsedFormula` may not. Its relative axes are offsets from `origin`, as Excel writes them — see
+   * `sheetReferenceCorners`. Meaningful only with {@link relativeToOrigin}.
+   */
+  readonly sheetReferences?: boolean;
 }
 
 /** One supporting link — `BrtSupSelf`, `BrtSupSame`, `BrtSupAddin` or `BrtSupBookSrc`. */
@@ -902,22 +909,31 @@ function decodeClassTagged(state: DecodeState, raw: number, base: number): void 
         readRelativeArea(reader, requireOrigin(context, where, "PtgAreaN"), where)
       );
       return;
+    // In a rule's or a validation's formula a 3D token's relative axes are offsets — see `sheetReferenceCorners`.
     case Ptg.Ref3d: {
       const pair = readSheetPair(reader, context, where);
+      const origin = templateOrigin(context);
       if ("missing" in pair) {
-        pushOperand(state, missingSheet(readRef(reader, undefined, undefined, where)));
+        pushOperand(state, missingSheet(readRef(reader, undefined, undefined, where, origin)));
         return;
       }
-      pushOperand(state, inBook(readRef(reader, pair.sheet, pair.endSheet, where), pair.book));
+      pushOperand(
+        state,
+        inBook(readRef(reader, pair.sheet, pair.endSheet, where, origin), pair.book)
+      );
       return;
     }
     case Ptg.Area3d: {
       const pair = readSheetPair(reader, context, where);
+      const origin = templateOrigin(context);
       if ("missing" in pair) {
-        pushOperand(state, missingSheet(readArea(reader, undefined, undefined, where)));
+        pushOperand(state, missingSheet(readArea(reader, undefined, undefined, where, origin)));
         return;
       }
-      pushOperand(state, inBook(readArea(reader, pair.sheet, pair.endSheet, where), pair.book));
+      pushOperand(
+        state,
+        inBook(readArea(reader, pair.sheet, pair.endSheet, where, origin), pair.book)
+      );
       return;
     }
     case Ptg.List:
@@ -938,6 +954,16 @@ function decodeClassTagged(state: DecodeState, raw: number, base: number): void 
     case Ptg.AreaErr3d: {
       const ixti = reader.readUint16();
       reader.skip(base === Ptg.RefErr3d ? 6 : 12);
+      // Through another workbook's link: that workbook's sheet, as a reference into it reads — `[2]Gone!#REF!`. Read
+      // through this workbook's sheets instead, it lost the book and the sheet and came back a bare `#REF!`.
+      const external = externalErrorSheet(context, ixti);
+      if (external !== undefined) {
+        pushOperand(
+          state,
+          inBook({ type: NodeType.Error, value: "#REF!", sheet: external.sheet }, external.book)
+        );
+        return;
+      }
       // In a conditional format or a validation the formula's own sheet is not named: Excel writes the rule
       // `#REF!>1` as `5c 00 00 …`, through the entry for the sheet it sits on, and shows it unqualified. A defined
       // name keeps it — a local name's `Feststellanlagen!#REF!` reads back qualified in Excel's XLSX.
@@ -1150,6 +1176,21 @@ function resolveSheet(context: PtgContext, ixti: number): string | undefined {
   return context.sheetNames?.[entry.first];
 }
 
+/** The other workbook and its sheet an `ixti` names, when it names one — for a `#REF!` through its link. */
+function externalErrorSheet(
+  context: PtgContext,
+  ixti: number
+): { readonly book: number; readonly sheet: string } | undefined {
+  const entry = context.externSheets?.[ixti];
+  const link =
+    entry === undefined ? undefined : context.supportingLinks?.[entry.supportingLink ?? 0];
+  if (link?.kind !== "external" || link.ordinal === undefined || entry === undefined) {
+    return undefined;
+  }
+  const sheet = entry.first < 0 ? undefined : link.sheetNames?.[entry.first];
+  return sheet === undefined ? undefined : { book: link.ordinal, sheet };
+}
+
 /**
  * The sheets a 3D token's `ixti` names. `missing` when they cannot be found: an `Xti` of this workbook whose
  * `firstSheet` or `lastSheet` is -1 (MS-XLSB 2.5.173), which is what a reference becomes once its sheet is deleted and
@@ -1248,11 +1289,36 @@ function readRef(
   reader: BinaryReader,
   sheet: string | undefined,
   endSheet: string | undefined,
-  where: string
+  where: string,
+  /** The template's origin, when the token's relative axes are offsets from it (`templateOrigin`). */
+  origin?: { readonly row: number; readonly column: number }
 ): CellRefNode {
+  if (origin !== undefined) {
+    const resolved = resolveRelative(
+      reader.readUint32(),
+      reader.readUint16(),
+      origin,
+      where,
+      "PtgRef3d"
+    );
+    return cellRef(resolved.row, resolved.columnAndFlags, sheet, endSheet);
+  }
   const row = checkSheetIndex(reader.readUint32(), "row", where, "PtgRef");
   const columnAndFlags = reader.readUint16();
   return cellRef(row, columnAndFlags, sheet, endSheet);
+}
+
+/**
+ * The origin a rule's or a validation's formula is a template over, for the 3D tokens whose relative axes are offsets
+ * from it; `undefined` for any other formula, whose 3D tokens hold positions.
+ */
+function templateOrigin(
+  context: PtgContext
+): { readonly row: number; readonly column: number } | undefined {
+  const role = context.role;
+  return role === "conditional" || role === "validation" || role === "list"
+    ? context.origin
+    : undefined;
 }
 
 /**
@@ -1264,8 +1330,24 @@ function readArea(
   reader: BinaryReader,
   sheet: string | undefined,
   endSheet: string | undefined,
-  where: string
+  where: string,
+  /** As for {@link readRef}. */
+  origin?: { readonly row: number; readonly column: number }
 ): RangeRefNode | ColRangeRefNode | RowRangeRefNode {
+  if (origin !== undefined) {
+    const firstRow = reader.readUint32();
+    const lastRow = reader.readUint32();
+    const first = resolveRelative(firstRow, reader.readUint16(), origin, where, "PtgArea3d");
+    const last = resolveRelative(lastRow, reader.readUint16(), origin, where, "PtgArea3d");
+    return areaNode(
+      first.row,
+      last.row,
+      first.columnAndFlags,
+      last.columnAndFlags,
+      sheet,
+      endSheet
+    );
+  }
   // An `RwLongU` is at most 0xFFFFF. A larger one is a malformed token, not a reference to be modelled: a defined
   // name holding one reached a consumer that walks its area cell by cell.
   const firstRow = checkSheetIndex(reader.readUint32(), "row", where, "PtgArea");
@@ -1377,8 +1459,10 @@ function readRelativeArea(
 function resolveRelative(
   row: number,
   columnAndFlags: number,
-  origin: { row: number; column: number },
-  where: string
+  origin: { readonly row: number; readonly column: number },
+  where: string,
+  /** The token, as an error about it names it. */
+  token = "PtgRefN"
 ): { row: number; columnAndFlags: number } {
   const flags = columnAndFlags & 0xc000;
   const column = columnAndFlags & 0x3fff;
@@ -1387,7 +1471,7 @@ function resolveRelative(
     row:
       (columnAndFlags & 0x8000) !== 0
         ? (origin.row + row) & ROW_MASK
-        : checkSheetIndex(row, "row", where, "PtgRefN"),
+        : checkSheetIndex(row, "row", where, token),
     columnAndFlags:
       flags | ((columnAndFlags & 0x4000) !== 0 ? (origin.column + column) & 0x3fff : column)
   };
@@ -1425,40 +1509,6 @@ function pop(stack: AstNode[], where: string): AstNode {
 // =============================================================================
 // Encode: AST → Ptg
 // =============================================================================
-
-/**
- * Whether a formula names a cell on a sheet, explicitly — `Other!A1`, `SUM(S1:S3!B2)`.
- *
- * Such a formula cannot be a *template*: `SharedParsedFormula` and `CFParsedFormula` both forbid `PtgRef3d` and
- * `PtgArea3d` (MS-XLSB 2.5.98.98 and 2.5.98.6), and there is no relative 3D form for them to use instead.
- */
-export function referencesAnotherSheet(node: AstNode): boolean {
-  switch (node.type) {
-    case NodeType.Error:
-      // `#REF!A1` is written as a 3D token, as a reference to another sheet is.
-      return node.sheet !== undefined || node.missingSheetReference !== undefined;
-    case NodeType.CellRef:
-    case NodeType.RangeRef:
-    case NodeType.ColRangeRef:
-    case NodeType.RowRangeRef:
-    case NodeType.Name:
-      return node.sheet !== undefined;
-    case NodeType.BinaryOp:
-      return referencesAnotherSheet(node.left) || referencesAnotherSheet(node.right);
-    case NodeType.UnaryOp:
-    case NodeType.Percent:
-      return referencesAnotherSheet(node.operand);
-    case NodeType.FunctionCall:
-      return (
-        node.args.some(referencesAnotherSheet) ||
-        (node.invocations ?? []).some(args => args.some(referencesAnotherSheet))
-      );
-    case NodeType.UnionRef:
-      return node.areas.some(referencesAnotherSheet);
-    default:
-      return false;
-  }
-}
 
 /**
  * Encode formula text — the whole pipeline, keeping the author's whitespace and parentheses.
@@ -1573,7 +1623,13 @@ export function encodeFormulaAst(
     where,
     volatile: false
   };
-  emit(encoder, tree, undefined);
+  const rollback = formulaTablesCheckpoint(context);
+  try {
+    emit(encoder, tree, undefined);
+  } catch (error) {
+    rollback();
+    throw error;
+  }
   const body = encoder.out.toUint8Array();
   // **A volatile formula starts with `PtgAttrSemi`.** Excel writes `19 01 00 00` in front of every formula that
   // calls `NOW`, `RAND`, `OFFSET`, `INDIRECT`, `CELL` or another volatile function; it is the token that tells a
@@ -1792,6 +1848,13 @@ function emitCore(
         // `4a 00 00 00 00 00 00` and `=Other!#REF!` is `5c 03 00 …`, the 3D form naming the sheet.
         const tokenClass = classOf(encoder, node);
         if (node.sheet !== undefined) {
+          // A 3D token: in a template only where one may stand — see `sheetReferenceCorners`.
+          sheetReferenceCorners(
+            encoder.context,
+            where,
+            `the reference error ${node.sheet}!#REF!`,
+            []
+          );
           out.u8(Ptg.RefErr3d | tokenClass).u16(sheetIndex(node.sheet, encoder.context, where));
         } else {
           out.u8(Ptg.RefErr | tokenClass);
@@ -2335,6 +2398,41 @@ function wholeAxisArea(node: ColRangeRefNode | RowRangeRefNode): {
 }
 
 /**
+ * A 3D token's corners as the formula holds them: as they are in a cell's formula, and in a template — a rule or a
+ * validation, written once for its range — each relative axis an offset from the template's origin, wrapping as a
+ * `PtgRefN`'s does. Refused in a template that cannot hold a 3D token at all — see {@link PtgContext.sheetReferences}.
+ *
+ * **Offsets, though MS-XLSB says positions.** Its `PtgRef3d` and `PtgArea3d` hold an `RgceLocRel` "if part of a
+ * NameParsedFormula" and an `RgceLoc` otherwise, but Excel writes a rule's and a validation's 3D references as offsets
+ * too. Its own XLSB of `=Sheet2!A1>0` on `B2:B4` is `5a 00 00 ff ff 0f 00 ff ff` — row and column -1 from B2 — and of
+ * `=SUM(Sheet2!A1:B1)>0` on `D3:D5` is `3b 00 00 fe ff 0f 00 fe ff 0f 00 fd ff fe ff`, rows -2 and columns -3 and -2
+ * from D3 (`xlsb/__tests__/data/relative-3d-references.excel.xlsb`, saved by Excel for Mac 16); LibreOffice's BIFF12
+ * formula parser reads every reference in a rule or a validation as an offset as well. Read as a position, `ff ff 0f
+ * 00` is row 1,048,576 rather than the row above, so every range not starting at A1 named the wrong cells. An absolute
+ * axis is a position either way.
+ */
+function sheetReferenceCorners(
+  context: PtgContext,
+  where: string,
+  what: string,
+  corners: readonly AreaCorner[]
+): AreaCorner[] {
+  if (context.relativeToOrigin !== true) {
+    return [...corners];
+  }
+  if (context.sheetReferences !== true) {
+    unsupported(where, `${what}, which a template cannot hold`);
+  }
+  const origin = context.origin;
+  return origin === undefined
+    ? [...corners]
+    : corners.map(corner => ({
+        row: relativeRowOffset(corner, origin),
+        columnAndFlags: relativeColumnOffset(corner.columnAndFlags, origin)
+      }));
+}
+
+/**
  * `PtgArea`, `PtgArea3d` or `PtgAreaN` for two corners whose flags say which axes are relative.
  *
  * **A range in a template is `PtgAreaN` only when something in it is relative.** A shared `=SUM(B2:D2)` filled
@@ -2353,13 +2451,16 @@ function emitArea(
   const { out, context, where } = encoder;
   const tokenClass = classOf(encoder, node);
   if (sheet !== undefined) {
-    // **No `PtgArea3d` in a template.** `SharedParsedFormula` and `CFParsedFormula` both forbid it (MS-XLSB
-    // 2.5.98.98 and 2.5.98.6), and its `RgceArea` holds positions, so a relative corner could not shift anyway.
-    if (context.relativeToOrigin === true) {
-      unsupported(where, `the reference to another sheet ${sheet}!…, which a template cannot hold`);
-    }
+    // `SharedParsedFormula` and `CFParsedFormula` forbid a `PtgArea3d` (MS-XLSB 2.5.98.98 and 2.5.98.6); an `x14`
+    // rule's and a validation's formula may hold one — see `sheetReferenceCorners`.
+    const [first, last] = sheetReferenceCorners(
+      context,
+      where,
+      `the reference to another sheet ${sheet}!…`,
+      [start, end]
+    );
     out.u8(Ptg.Area3d | tokenClass).u16(sheetIndex(sheet, context, where, endSheet));
-    out.u32(start.row).u32(end.row).u16(start.columnAndFlags).u16(end.columnAndFlags);
+    out.u32(first!.row).u32(last!.row).u16(first!.columnAndFlags).u16(last!.columnAndFlags);
     return;
   }
   const relative = ((start.columnAndFlags | end.columnAndFlags) & 0xc000) !== 0;
@@ -2387,17 +2488,15 @@ function emitMissingSheetReference(
   reference: NonNullable<ErrorNode["missingSheetReference"]>
 ): void {
   const { out, context, where } = encoder;
-  // A template cannot hold a 3D token — see `emitArea`.
-  if (context.relativeToOrigin === true) {
-    unsupported(
-      where,
-      "a reference whose sheet cannot be found (#REF!A1), which a template cannot hold"
-    );
-  }
   const tokenClass = classOf(encoder, node);
-  const ixti = internExternSheet(context, -1, -1, where);
   if (reference.type === NodeType.CellRef) {
-    const { row, columnAndFlags } = decodeCellRef(reference, where);
+    const [{ row, columnAndFlags }] = sheetReferenceCorners(
+      context,
+      where,
+      "a reference whose sheet cannot be found (#REF!A1)",
+      [decodeCellRef(reference, where)]
+    ) as [AreaCorner];
+    const ixti = internExternSheet(context, -1, -1, where);
     out
       .u8(Ptg.Ref3d | tokenClass)
       .u16(ixti)
@@ -2405,10 +2504,17 @@ function emitMissingSheetReference(
       .u16(columnAndFlags);
     return;
   }
-  const { start, end } =
+  const corners =
     reference.type === NodeType.RangeRef
       ? { start: decodeCellRef(reference.start, where), end: decodeCellRef(reference.end, where) }
       : wholeAxisArea(reference);
+  const [start, end] = sheetReferenceCorners(
+    context,
+    where,
+    "a reference whose sheet cannot be found (#REF!A1)",
+    [corners.start, corners.end]
+  ) as [AreaCorner, AreaCorner];
+  const ixti = internExternSheet(context, -1, -1, where);
   out.u8(Ptg.Area3d | tokenClass).u16(ixti);
   out.u32(start.row).u32(end.row).u16(start.columnAndFlags).u16(end.columnAndFlags);
 }
@@ -2451,9 +2557,6 @@ function emitExternalReference(encoder: Encoder, node: AstNode, text: string): v
       `the reference to another workbook ${text}, whose link does not name its sheet`
     );
   }
-  if (context.relativeToOrigin === true) {
-    unsupported(where, `the reference to another workbook ${text}, which a template cannot hold`);
-  }
   let reference: AstNode;
   try {
     const { tokens, gaps } = tokenizeWithGaps(local!);
@@ -2461,10 +2564,26 @@ function emitExternalReference(encoder: Encoder, node: AstNode, text: string): v
   } catch {
     unsupported(where, `the reference to another workbook ${text}`);
   }
-  const ixti = internExternSheet(context, positions[0]!, positions.at(-1)!, where, linkIndex);
   const tokenClass = classOf(encoder, node);
+  const what = `the reference to another workbook ${text}`;
+  // `[2]Gone!#REF!`: a reference into the other workbook whose cells were deleted — `PtgRefErr3d` through that
+  // workbook's link, its six bytes unused, as Excel writes it. It reads as this text (see `externalErrorSheet`).
+  if (
+    reference.type === NodeType.Error &&
+    reference.value === "#REF!" &&
+    reference.sheet === undefined
+  ) {
+    sheetReferenceCorners(context, where, what, []);
+    const ixti = internExternSheet(context, positions[0]!, positions.at(-1)!, where, linkIndex);
+    out.u8(Ptg.RefErr3d | tokenClass).u16(ixti);
+    out.u32(0).u16(0);
+    return;
+  }
   if (reference.type === NodeType.CellRef && reference.sheet === undefined) {
-    const { row, columnAndFlags } = decodeCellRef(reference, where);
+    const [{ row, columnAndFlags }] = sheetReferenceCorners(context, where, what, [
+      decodeCellRef(reference, where)
+    ]) as [AreaCorner];
+    const ixti = internExternSheet(context, positions[0]!, positions.at(-1)!, where, linkIndex);
     out
       .u8(Ptg.Ref3d | tokenClass)
       .u16(ixti)
@@ -2478,10 +2597,15 @@ function emitExternalReference(encoder: Encoder, node: AstNode, text: string): v
       reference.type === NodeType.RowRangeRef) &&
     reference.sheet === undefined
   ) {
-    const { start, end } =
+    const corners =
       reference.type === NodeType.RangeRef
         ? { start: decodeCellRef(reference.start, where), end: decodeCellRef(reference.end, where) }
         : wholeAxisArea(reference);
+    const [start, end] = sheetReferenceCorners(context, where, what, [
+      corners.start,
+      corners.end
+    ]) as [AreaCorner, AreaCorner];
+    const ixti = internExternSheet(context, positions[0]!, positions.at(-1)!, where, linkIndex);
     out.u8(Ptg.Area3d | tokenClass).u16(ixti);
     out.u32(start.row).u32(end.row).u16(start.columnAndFlags).u16(end.columnAndFlags);
     return;
@@ -2496,15 +2620,15 @@ function emitCellRef(encoder: Encoder, node: CellRefNode): void {
   const { row, columnAndFlags } = corner;
   const tokenClass = classOf(encoder, node);
   if (node.sheet !== undefined) {
-    // Forbidden in a template for the same reason as `PtgArea3d` — see `emitArea`.
-    if (context.relativeToOrigin === true) {
-      unsupported(
-        where,
-        `the reference to another sheet ${node.sheet}!…, which a template cannot hold`
-      );
-    }
+    // In a template only where it may hold one, its relative axes offsets — see `sheetReferenceCorners`.
+    const [loc] = sheetReferenceCorners(
+      context,
+      where,
+      `the reference to another sheet ${node.sheet}!…`,
+      [corner]
+    ) as [AreaCorner];
     out.u8(Ptg.Ref3d | tokenClass).u16(sheetIndex(node.sheet, context, where, node.endSheet));
-    out.u32(row).u16(columnAndFlags);
+    out.u32(loc.row).u16(loc.columnAndFlags);
     return;
   }
   // **`PtgRefN` for a relative reference in a template.** A conditional-formatting rule's formula is written once
@@ -3098,6 +3222,37 @@ export function externSheetWasUsed(context: PtgContext): boolean {
 }
 
 /**
+ * Note what the workbook-level tables hold now, and return what puts them back: the `BrtExternSheet` entries an
+ * encoding appended ({@link internExternSheet}) and its mark that the table is needed at all.
+ *
+ * A formula refused halfway — or one of several a rule or a validation needs, after the others were encoded — left its
+ * entries behind: a table entry nothing refers to, and an external-references block written for a formula that never
+ * reached the file. A caller that encodes several formulas as one thing takes a checkpoint before the first and rolls
+ * back when any fails; `encodeFormulaAst` does it for each formula.
+ */
+export function formulaTablesCheckpoint(context: PtgContext): () => void {
+  const table = Array.isArray(context.externSheets)
+    ? (context.externSheets as unknown[])
+    : undefined;
+  const length = table?.length ?? 0;
+  const used = externSheetWasUsed(context);
+  return () => {
+    if (table !== undefined && table.length !== length) {
+      table.length = length;
+    }
+    if (!used) {
+      if (context.externSheets !== undefined) {
+        USED_TABLES.delete(context.externSheets);
+      }
+      const index = CONTEXT_INDEX.get(context);
+      if (index !== undefined) {
+        index.usedExternSheet = false;
+      }
+    }
+  };
+}
+
+/**
  * The `ixti` for an entry of this workbook's `BrtExternSheet`, appending one when the table has none.
  *
  * The table is built by the writer as an identity mapping — one single-sheet entry per sheet. A span
@@ -3114,14 +3269,16 @@ function internExternSheet(
   supportingLink = 0
 ): number {
   const table = context.externSheets;
-  if (!Array.isArray(table)) {
-    // No table means the identity mapping, which has no room for anything but single sheets; and a caller that
-    // handed a frozen table cannot be given an entry. Quietly narrowing the reference is the outcome this function
-    // exists to remove.
-    throw new XlsbParseError(
+  // No table means the identity mapping, which has no room for anything but single sheets; and a caller that handed
+  // a frozen table cannot be given an entry. Quietly narrowing the reference is the outcome this function exists to
+  // remove.
+  const refuse = () =>
+    new XlsbParseError(
       where,
       `a reference through BrtExternSheet entry ${first}..${last} needs a table that can take one`
     );
+  if (!Array.isArray(table)) {
+    throw refuse();
   }
   // Searched in the live table rather than in a cached map: every context derived from the workbook's shares it.
   const entries = table as { first: number; last: number; supportingLink?: number }[];
@@ -3130,6 +3287,9 @@ function internExternSheet(
       (entry.supportingLink ?? 0) === supportingLink && entry.first === first && entry.last === last
   );
   if (ixti === -1) {
+    if (Object.isFrozen(entries)) {
+      throw refuse();
+    }
     ixti = entries.length;
     entries.push(supportingLink === 0 ? { first, last } : { first, last, supportingLink });
   }

@@ -299,6 +299,9 @@ class StreamingZipWriterAdapter implements IZipWriter {
 
     const file = new ZipDeflateFile(options.name, {
       level: this.level,
+      // An OOXML package is read by SheetJS and Java's `ZipInputStream`, neither of which reads a STORED entry with its
+      // sizes after the data — see `storedDataDescriptor`.
+      storedDataDescriptor: false,
       modTime: this.modTime,
       timestamps: this.timestamps
     });
@@ -313,6 +316,7 @@ class StreamingZipWriterAdapter implements IZipWriter {
     }
     const file = new ZipDeflateFile(name, {
       level: this.level,
+      storedDataDescriptor: false,
       modTime: this.modTime,
       timestamps: this.timestamps
     });
