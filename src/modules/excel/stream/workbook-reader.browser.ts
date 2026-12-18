@@ -730,11 +730,11 @@ export abstract class WorkbookReaderBase<
     const xform = new RelationshipsXform();
     this.workbookRels = await parseXformStream(xform, this._readPart(this._iterate(entry)));
 
-    // Build fast lookup for worksheet relationship ids.
+    // Build fast lookup for worksheet relationship ids, keyed by zip path so absolute and `./` targets match.
     this._workbookRelIdByTarget = Object.create(null) as Record<string, string>;
     for (const rel of this.workbookRels ?? []) {
       if (rel?.Target && rel?.Id) {
-        this._workbookRelIdByTarget[rel.Target] = rel.Id;
+        this._workbookRelIdByTarget[resolveRelTarget("xl", rel.Target)] = rel.Id;
       }
     }
   }
@@ -1240,7 +1240,7 @@ export abstract class WorkbookReaderBase<
     // parts independently of the bundle, so a workbook with a chartsheet among its sheets has a hole in the worksheet
     // numbering and every sheet after it takes the previous one's name. The buffered reader carries the same warning
     // for the same file — `any_sheets.xlsb` is where it was found.
-    const relId = this._workbookRelIdByTarget?.[`worksheets/sheet${sheetNo}.bin`];
+    const relId = this._workbookRelIdByTarget?.[`xl/worksheets/sheet${sheetNo}.bin`];
     const declared =
       relId === undefined
         ? undefined
@@ -1270,7 +1270,7 @@ export abstract class WorkbookReaderBase<
     // later using workbook metadata.
     (worksheetReader as { sheetNo?: number }).sheetNo = sheetNoNumber;
 
-    const relId = this._workbookRelIdByTarget?.[worksheetRelTarget(sheetNo)];
+    const relId = this._workbookRelIdByTarget?.[`xl/${worksheetRelTarget(sheetNo)}`];
     const matchingSheet = relId ? this._sheetByRelId?.[relId] : undefined;
     if (matchingSheet) {
       worksheetReader.id = matchingSheet.id;

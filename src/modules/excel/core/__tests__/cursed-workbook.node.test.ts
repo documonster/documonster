@@ -27,7 +27,7 @@ import { writeFile } from "node:fs/promises";
 
 import { createZip } from "@archive/zip/zip-bytes";
 import { getWorksheets } from "@excel/core/workbook";
-import { Cell, Workbook } from "@excel/index";
+import { Cell, Stream, Workbook } from "@excel/index";
 import { testFilePath } from "@test/utils";
 import { describe, expect, it } from "vitest";
 
@@ -208,6 +208,44 @@ describe("robust <sheet>↔worksheet binding", () => {
     expect(ws!.id).toBe(1);
     expect(Cell.getValue(ws!, "A1")).toBe("dot-slash");
   });
+});
+
+describe("streaming <sheet>↔worksheet binding", () => {
+  it.each(["worksheets/sheet1.xml", "/xl/worksheets/sheet1.xml", "./worksheets/sheet1.xml"])(
+    "names the sheet when rel.Target is %s",
+    async target => {
+      const WORKBOOK_XML = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+          xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+  <sheets>
+    <sheet name="Streamed" sheetId="1" state="hidden" r:id="rId1"/>
+  </sheets>
+</workbook>`;
+      const WORKBOOK_RELS_XML = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="${target}"/>
+</Relationships>`;
+
+      const zipBytes = await createZip([
+        { name: "[Content_Types].xml", data: enc(CONTENT_TYPES_BASE(1)) },
+        { name: "_rels/.rels", data: enc(ROOT_RELS_XML) },
+        { name: "xl/workbook.xml", data: enc(WORKBOOK_XML) },
+        { name: "xl/_rels/workbook.xml.rels", data: enc(WORKBOOK_RELS_XML) },
+        { name: "xl/worksheets/sheet1.xml", data: enc(sheetXml("streamed")) }
+      ]);
+
+      const sheets: { name: string; state: string | undefined; rows: number }[] = [];
+      for await (const ws of new Stream.WorkbookReader(zipBytes)) {
+        let rows = 0;
+        for await (const _row of ws) {
+          rows++;
+        }
+        sheets.push({ name: ws.name, state: ws.state, rows });
+      }
+
+      expect(sheets).toEqual([{ name: "Streamed", state: "hidden", rows: 1 }]);
+    }
+  );
 });
 
 describe("strict <sheets> as authoritative list", () => {
