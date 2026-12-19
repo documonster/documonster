@@ -24,7 +24,8 @@ merged still shaped the library: it reported a real problem, proposed a directio
   [#207](https://github.com/documonster/documonster/pull/207): embedded one font face per style so bold and italic survive
   in a PDF, and kept glyphs' left side bearings when subsetting a font.
 - [Rafael Santana](https://github.com/rafaelsantana6) — [#215](https://github.com/documonster/documonster/pull/215),
-  [#216](https://github.com/documonster/documonster/pull/216)
+  [#216](https://github.com/documonster/documonster/pull/216): proposed first-class XLSB workbook support, and finding a
+  CSV's next newline in one scan rather than two.
 - [Hang Li](https://github.com/hang-li-glean) — [#245](https://github.com/documonster/documonster/pull/245): kept the
   numeric value of a cell whose number format is a literal.
 - [kane-mason](https://github.com/kane-mason) — [#255](https://github.com/documonster/documonster/pull/255): kept a
