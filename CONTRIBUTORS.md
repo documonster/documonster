@@ -18,7 +18,8 @@ merged still shaped the library: it reported a real problem, proposed a directio
   worksheet model.
 - [Tsvetan Topalov](https://github.com/tsvetowntopalov) — [#188](https://github.com/documonster/documonster/pull/188): found invalid XML on write,
   `importSheet` aliasing and picture and group corruption, and fixed them.
-- [James Crowley](https://github.com/jamescrowley) — [#196](https://github.com/documonster/documonster/pull/196)
+- [James Crowley](https://github.com/jamescrowley) — [#196](https://github.com/documonster/documonster/pull/196): ignored XML filter nodes in an
+  autofilter's filter column.
 - [Rene Car](https://github.com/arc4nis8) — [#206](https://github.com/documonster/documonster/pull/206),
   [#207](https://github.com/documonster/documonster/pull/207)
 - [Rafael Santana](https://github.com/rafaelsantana6) — [#215](https://github.com/documonster/documonster/pull/215),
