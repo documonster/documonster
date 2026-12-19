@@ -1,70 +1,58 @@
 /**
  * A file the streaming reader is given by path is opened once, and both its reads go through that handle: the read
- * ahead of `[Content_Types].xml` and the walk. Opened by its path twice, the two could read two different files, if
- * it were replaced in between — the read ahead telling the walk what the parts of another package are.
+ * ahead of `[Content_Types].xml` and the walk. Opened by its path twice, the two read two different files when it was
+ * replaced in between — the read ahead telling the walk what the parts of another package are.
+ *
+ * Windows does not let a file that is open be replaced, so the race this guards against cannot happen there.
  */
-import type * as Fs from "node:fs";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import type * as FsPromises from "node:fs/promises";
+import { mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { Cell, Stream, Workbook } from "@excel/index";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-
-const opened = vi.hoisted(() => [] as string[]);
-
-vi.mock("node:fs/promises", async original => {
-  const actual = await original<typeof FsPromises>();
-  return {
-    ...actual,
-    open: (path: Parameters<typeof actual.open>[0], ...rest: unknown[]) => {
-      opened.push(String(path));
-      return (actual.open as (...args: unknown[]) => ReturnType<typeof actual.open>)(path, ...rest);
-    }
-  };
-});
-
-vi.mock("node:fs", async original => {
-  const actual = await original<typeof Fs>();
-  const createReadStream = (
-    path: Parameters<typeof actual.createReadStream>[0],
-    ...rest: unknown[]
-  ) => {
-    opened.push(String(path));
-    return (
-      actual.createReadStream as (...args: unknown[]) => ReturnType<typeof actual.createReadStream>
-    )(path, ...rest);
-  };
-  return { ...actual, default: { ...actual, createReadStream }, createReadStream };
-});
+import type { RandomAccessReader } from "@archive/io/random-access";
+import { Cell, Workbook } from "@excel/index";
+import { WorkbookReader } from "@excel/stream/workbook-reader";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 let directory: string;
-let file: string;
 
-beforeAll(async () => {
+beforeAll(() => {
   directory = mkdtempSync(join(tmpdir(), "documonster-open-once-"));
-  file = join(directory, "book.xlsx");
-  const wb = Workbook.create();
-  Cell.setValue(Workbook.addWorksheet(wb, "S"), "A1", "x");
-  writeFileSync(file, await Workbook.toBuffer(wb));
 });
 
 afterAll(() => {
   rmSync(directory, { recursive: true, force: true });
 });
 
-describe("Stream.WorkbookReader over a file path", () => {
-  it("opens the file once, for the read ahead and the walk both", async () => {
-    opened.length = 0;
+async function workbookOf(sheet: string): Promise<Uint8Array> {
+  const wb = Workbook.create();
+  Cell.setValue(Workbook.addWorksheet(wb, sheet), "A1", sheet);
+  return Workbook.toBuffer(wb);
+}
+
+describe.skipIf(process.platform === "win32")("Stream.WorkbookReader over a file path", () => {
+  it("reads the file it read ahead, though the path is given another as the walk begins", async () => {
+    const file = join(directory, "book.xlsx");
+    const replacement = join(directory, "replacement.xlsx");
+    writeFileSync(file, await workbookOf("Original"));
+    writeFileSync(replacement, await workbookOf("Replacement"));
+
+    /** Puts the replacement at the path the moment the read ahead is done, before the walk reads anything. */
+    class Replacing extends WorkbookReader {
+      protected override async _contentTypesFrom(reader: RandomAccessReader) {
+        const read = await super._contentTypesFrom(reader);
+        renameSync(replacement, file);
+        return read;
+      }
+    }
+
     const names: string[] = [];
-    for await (const sheet of new Stream.WorkbookReader(file)) {
+    for await (const sheet of new Replacing(file)) {
       for await (const _row of sheet) {
         // read it whole
       }
       names.push(sheet.name!);
     }
-    expect(names).toEqual(["S"]);
-    expect(opened.filter(path => path === file)).toHaveLength(1);
+    expect(names).toEqual(["Original"]);
   });
 });

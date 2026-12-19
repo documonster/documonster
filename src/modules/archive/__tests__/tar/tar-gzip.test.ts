@@ -160,7 +160,16 @@ describe("TAR Gzip Module", () => {
     });
 
     it("should support different compression levels", async () => {
-      const data = textEncoder.encode("a".repeat(10000));
+      // Text a level can make a difference to: a run of one byte compresses to the same few bytes at every level, and
+      // does with some deflate implementations (Bun's, from 1.5.0).
+      const words = ["alpha", "bravo", "charlie", "delta", "echo", "foxtrot", "golf", "hotel"];
+      let seed = 1;
+      const data = textEncoder.encode(
+        Array.from({ length: 8000 }, () => {
+          seed = (seed * 1103515245 + 12345) % 2147483648;
+          return words[seed % words.length];
+        }).join(" ")
+      );
 
       const level1 = await gzip(data, { level: 1 });
       const level9 = await gzip(data, { level: 9 });
