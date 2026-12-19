@@ -21,7 +21,8 @@ merged still shaped the library: it reported a real problem, proposed a directio
 - [James Crowley](https://github.com/jamescrowley) — [#196](https://github.com/documonster/documonster/pull/196): ignored XML filter nodes in an
   autofilter's filter column.
 - [Rene Car](https://github.com/arc4nis8) — [#206](https://github.com/documonster/documonster/pull/206),
-  [#207](https://github.com/documonster/documonster/pull/207)
+  [#207](https://github.com/documonster/documonster/pull/207): embedded one font face per style so bold and italic survive
+  in a PDF, and kept glyphs' left side bearings when subsetting a font.
 - [Rafael Santana](https://github.com/rafaelsantana6) — [#215](https://github.com/documonster/documonster/pull/215),
   [#216](https://github.com/documonster/documonster/pull/216)
 - [Hang Li](https://github.com/hang-li-glean) — [#245](https://github.com/documonster/documonster/pull/245): kept the
