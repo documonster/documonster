@@ -3,7 +3,8 @@
 Thank you to everyone who has opened a pull request against documonster. A pull request that was closed rather than
 merged still shaped the library: it reported a real problem, proposed a direction, or was folded into a wider fix.
 
-- [Shenghan Gao](https://github.com/wy193777) — [#8](https://github.com/documonster/documonster/pull/8)
+- [Shenghan Gao](https://github.com/wy193777) — [#8](https://github.com/documonster/documonster/pull/8): typed the streaming workbook reader and writer from
+  exceljs's declarations, with fewer `any`s.
 - [Asher Gomez](https://github.com/iuioiua) — [#12](https://github.com/documonster/documonster/pull/12),
   [#17](https://github.com/documonster/documonster/pull/17): removed redundant date-time utilities and fixed the
   README's code snippets.
