@@ -14,7 +14,8 @@ merged still shaped the library: it reported a real problem, proposed a directio
   [#113](https://github.com/documonster/documonster/pull/113), [#131](https://github.com/documonster/documonster/pull/131),
   [#141](https://github.com/documonster/documonster/pull/141): fixed border styles, proposed converting a workbook to PDF
   with its style corrections, and evaluated formula cells before a PDF export.
-- [Petr Chalov](https://github.com/PetrChalov) — [#115](https://github.com/documonster/documonster/pull/115)
+- [Petr Chalov](https://github.com/PetrChalov) — [#115](https://github.com/documonster/documonster/pull/115): proposed an abstract worksheet for the
+  worksheet model.
 - [Tsvetan Topalov](https://github.com/tsvetowntopalov) — [#188](https://github.com/documonster/documonster/pull/188)
 - [James Crowley](https://github.com/jamescrowley) — [#196](https://github.com/documonster/documonster/pull/196)
 - [Rene Car](https://github.com/arc4nis8) — [#206](https://github.com/documonster/documonster/pull/206),
