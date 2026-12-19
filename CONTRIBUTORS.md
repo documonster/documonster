@@ -16,7 +16,8 @@ merged still shaped the library: it reported a real problem, proposed a directio
   with its style corrections, and evaluated formula cells before a PDF export.
 - [Petr Chalov](https://github.com/PetrChalov) — [#115](https://github.com/documonster/documonster/pull/115): proposed an abstract worksheet for the
   worksheet model.
-- [Tsvetan Topalov](https://github.com/tsvetowntopalov) — [#188](https://github.com/documonster/documonster/pull/188)
+- [Tsvetan Topalov](https://github.com/tsvetowntopalov) — [#188](https://github.com/documonster/documonster/pull/188): found invalid XML on write,
+  `importSheet` aliasing and picture and group corruption, and fixed them.
 - [James Crowley](https://github.com/jamescrowley) — [#196](https://github.com/documonster/documonster/pull/196)
 - [Rene Car](https://github.com/arc4nis8) — [#206](https://github.com/documonster/documonster/pull/206),
   [#207](https://github.com/documonster/documonster/pull/207)
