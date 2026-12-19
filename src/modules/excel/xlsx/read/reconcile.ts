@@ -335,8 +335,14 @@ export async function reconcile(model: any, options?: XlsxOptions): Promise<void
   // drawings are untouched — this reconcile only moves bytes for
   // chart-overlay parts.
   reconcileChartUserShapes(model);
-  reconcileChartSidecars(model, model.chartRels, "chartStyles", "chartColors", "");
-  reconcileChartSidecars(model, model.chartExRels, "chartExStyles", "chartExColors", "Ex");
+  reconcileChartSidecars(model, model.chartRels, [
+    { key: "chartStyles", type: RelType.ChartStyle, named: /style(\d+)\.xml$/ },
+    { key: "chartColors", type: RelType.ChartColors, named: /colors(\d+)\.xml$/ }
+  ]);
+  reconcileChartSidecars(model, model.chartExRels, [
+    { key: "chartExStyles", type: RelType.ChartStyle, named: /styleEx(\d+)\.xml$/ },
+    { key: "chartExColors", type: RelType.ChartColors, named: /colorsEx(\d+)\.xml$/ }
+  ]);
   reconcileMediaTargets(model, model.chartRels);
   reconcileMediaTargets(model, model.drawingRels);
 
@@ -425,21 +431,16 @@ function numberIn(target: string | undefined, pattern: RegExp): number | undefin
 function reconcileChartSidecars(
   model: any,
   relsMap: Record<string, { Type?: string; Target?: string }[]> | undefined,
-  stylesKey: string,
-  colorsKey: string,
-  suffix: "" | "Ex"
+  /** Each kind of sidecar: the model key its parts are under, the chart's relationship to it, and its part names. */
+  sidecars: readonly { readonly key: string; readonly type: string; readonly named: RegExp }[]
 ): void {
-  for (const [key, type, stem] of [
-    [stylesKey, RelType.ChartStyle, "style"],
-    [colorsKey, RelType.ChartColors, "colors"]
-  ] as const) {
+  for (const { key, type, named } of sidecars) {
     const byNumber = model[key] as Record<number, Uint8Array> | undefined;
     if (byNumber === undefined || Object.keys(byNumber).length === 0) {
       continue;
     }
     const byChart: Record<number, Uint8Array> = {};
     const claimed = new Set<number>();
-    const named = new RegExp(`${stem}${suffix}(\\d+)\\.xml$`);
     for (const [chart, rels] of Object.entries(relsMap ?? {})) {
       const rel = rels?.find(candidate => candidate.Type === type);
       const number = numberIn(rel?.Target, named);

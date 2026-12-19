@@ -862,6 +862,20 @@ export abstract class WorkbookReaderBase<
   }
 
   /**
+   * The input as the walk reads it, and its `[Content_Types].xml` when it can be read before the walk — see
+   * {@link _contentTypesAhead}. One step, so an input that has to be opened is opened once, for both.
+   */
+  protected async _openInput(
+    input: TInput
+  ): Promise<{ readonly stream: Readable; readonly contentTypes?: DeclaredContentTypes }> {
+    const contentTypes = await this._contentTypesAhead(input);
+    return {
+      stream: this._getStream(input),
+      ...(contentTypes === undefined ? {} : { contentTypes })
+    };
+  }
+
+  /**
    * `[Content_Types].xml`, read before the walk from an input that can be read anywhere — bytes here, a file too in
    * Node — so no part waits for it, wherever the package puts it. `undefined` for a stream, which only the walk can
    * read, and for input that is not a readable ZIP package: the walk reports what it is in its own terms.
@@ -985,8 +999,9 @@ export abstract class WorkbookReaderBase<
       this.options = resolveReaderOptions(options);
     }
     this._beginRead(input || this.input);
-    this._contentTypes = await this._contentTypesAhead(input || this.input);
-    const stream = (this.stream = this._getStream(input || this.input));
+    const opened = await this._openInput(input || this.input);
+    this._contentTypes = opened.contentTypes;
+    const stream = (this.stream = opened.stream);
     this._yieldPoint = createYieldBudget();
     const waitingWorksheets: TWaitingWorksheet[] = [];
     // The parts the walk held until it could tell them — see `_hold`; released however the read ends.

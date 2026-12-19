@@ -4,7 +4,7 @@
  * Extends base with file path support and temp file storage for large files.
  */
 
-import { open, stat } from "node:fs/promises";
+import { open } from "node:fs/promises";
 import { Transform, Writable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { join, resolve } from "path";
@@ -76,54 +76,37 @@ class WorkbookReader extends WorkbookReaderBase<
   }
 
   /**
-   * A file is read anywhere as bytes are, so its `[Content_Types].xml` is read from where the package puts it before
-   * the walk — through the central directory, inflating that part alone.
+   * A file is opened once, and both reads go through that one handle: `[Content_Types].xml` read from where the package
+   * puts it before the walk — through the central directory, inflating that part alone — and the walk reading it from
+   * the start. Opened twice, by its path, the two could read two different files, should it be replaced in between.
+   *
+   * Only a regular file is read ahead. A FIFO, a socket, `/dev/fd/N` can be read once, from the start, and only by the
+   * walk.
    */
-  protected override async _contentTypesAhead(
+  protected override async _openInput(
     input: WorkbookReaderInput
-  ): Promise<DeclaredContentTypes | undefined> {
+  ): Promise<{ readonly stream: Readable; readonly contentTypes?: DeclaredContentTypes }> {
     if (typeof input !== "string") {
-      return super._contentTypesAhead(input as CrossPlatformInput);
+      return super._openInput(input as CrossPlatformInput);
     }
-    let file: Awaited<ReturnType<typeof open>> | undefined;
+    const file = await open(input, "r");
+    let contentTypes: DeclaredContentTypes | undefined;
+    let seekable = false;
     try {
-      // Asked of the path, before anything opens it: a FIFO, a socket, `/dev/fd/N` is read once, from the start, by the
-      // walk — opening it here and closing it again left its writer with nobody to write to, and the walk waiting.
-      const stats = await stat(input);
-      if (!stats.isFile()) {
-        return undefined;
+      const stats = await file.stat();
+      seekable = stats.isFile();
+      if (seekable) {
+        contentTypes = await this._contentTypesFrom(fileReader(file, stats.size));
       }
-      file = await open(input, "r");
-      const handle = file;
-      const reader: RandomAccessReader = {
-        size: stats.size,
-        async read(start, end) {
-          const out = new Uint8Array(end - start);
-          let at = 0;
-          while (at < out.length) {
-            const { bytesRead } = await handle.read(out, at, out.length - at, start + at);
-            if (bytesRead === 0) {
-              break;
-            }
-            at += bytesRead;
-          }
-          return out.subarray(0, at);
-        }
-      };
-      return await this._contentTypesFrom(reader);
     } catch {
-      // A file the system refuses is met again by the walk, which reports it as every reader does.
-      return undefined;
-    } finally {
-      await file?.close();
+      // A lookahead: what made it fail is met again by the walk, which reports it as every reader does.
     }
-  }
-
-  _getStream(input: WorkbookReaderInput): Readable {
-    if (typeof input === "string") {
-      return createReadStream(input);
-    }
-    return super._getStream(input as CrossPlatformInput);
+    // The handle closes when the stream does — read to its end, or destroyed by a read that ends early.
+    const stream = file.createReadStream(seekable ? { start: 0 } : {});
+    return {
+      stream: stream as unknown as Readable,
+      ...(contentTypes === undefined ? {} : { contentTypes })
+    };
   }
 
   /**
@@ -241,6 +224,25 @@ class WorkbookReader extends WorkbookReaderBase<
       await stored.cleanup();
     }
   }
+}
+
+/** The file `file` as random access reads, each at its own position, so a read ahead moves nothing the walk reads. */
+function fileReader(file: Awaited<ReturnType<typeof open>>, size: number): RandomAccessReader {
+  return {
+    size,
+    async read(start, end) {
+      const out = new Uint8Array(end - start);
+      let at = 0;
+      while (at < out.length) {
+        const { bytesRead } = await file.read(out, at, out.length - at, start + at);
+        if (bytesRead === 0) {
+          break;
+        }
+        at += bytesRead;
+      }
+      return out.subarray(0, at);
+    }
+  };
 }
 
 /** A temporary file a part is spooled to: the stream to write it through, and the file stream underneath. */
