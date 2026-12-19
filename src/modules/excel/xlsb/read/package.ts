@@ -14,7 +14,8 @@
  * workbook the rest of the library considers malformed.
  */
 
-import { extractAll } from "@archive/unzip/extract";
+import type { ExtractedFile, extractAll } from "@archive/unzip/extract";
+import { ZipParser } from "@archive/unzip/zip-parser";
 import { cellSetComment } from "@excel/core/cell";
 import { columnToModel } from "@excel/core/column";
 import { dataValidationAdd } from "@excel/core/data-validations";
@@ -82,6 +83,7 @@ import { decodeCell, encodeCol } from "@excel/utils/address";
 import { resolveColumnRanges } from "@excel/utils/column-ranges";
 import { containerReadError, containerReadLimits } from "@excel/utils/container-errors";
 import type { ContainerReadOptions } from "@excel/utils/container-errors";
+import { contentTypeLookup, conventionalNames } from "@excel/utils/conventional-part-names";
 import { mediaFromDrawingAnchors } from "@excel/utils/drawing-utils";
 import { parseHeaderImageShapeName } from "@excel/utils/header-image-section";
 import { modelSheetPixels } from "@excel/utils/note-geometry";
@@ -92,6 +94,8 @@ import {
   findChildrenLocal,
   tryParseXml
 } from "@excel/utils/ooxml-validator/xml-utils";
+import { packagePartNames } from "@excel/utils/package-part-names";
+import type { PackagePartNames } from "@excel/utils/package-part-names";
 import { partText } from "@excel/utils/part-decoder";
 import { setAsideInvalidSheetSettings } from "@excel/utils/sheet-settings-checks";
 import { markStoredOrdinaryFormula } from "@excel/utils/stored-formulas";
@@ -367,21 +371,66 @@ async function readInto(
   source: string,
   options: XlsbReadOptions
 ): Promise<XlsbReadDiagnostics> {
-  let entries: Awaited<ReturnType<typeof extractAll>>;
+  // Every entry, in the archive's order — not `extractAll`'s map, which keeps one of two entries of the same name and
+  // would hide that the package holds both.
+  const extracted: ExtractedFile[] = [];
   try {
-    entries = await extractAll(bytes, containerReadLimits(options.zip));
+    await new ZipParser(bytes, containerReadLimits(options.zip)).forEach(async (entry, getData) => {
+      extracted.push({
+        path: entry.path,
+        data: await getData(),
+        type: entry.type,
+        size: entry.uncompressedSize,
+        mode: entry.mode
+      });
+    });
   } catch (error) {
     // A damaged package, or bytes that are not one, reported as the XLSX reader reports them.
     throw containerReadError(error, source, "XLSB", bytes);
   }
   // A folder entry is not a part (OPC §9.1.1.1): carried through, it would be
   // written back and declared in [Content_Types].xml, which Excel refuses.
-  for (const [path, file] of entries) {
-    if (file.type === "directory" || /[/\\]$/.test(path)) {
-      entries.delete(path);
-    }
+  // Every other entry is keyed by its part name, so a part spelt in another case is the part this reader looks for.
+  const partNames = packagePartNames(source);
+  const entries: Awaited<ReturnType<typeof extractAll>> = new Map(
+    extracted
+      .filter(file => file.type !== "directory" && !/[/\\]$/.test(file.path))
+      .map(file => [partNames.add(file.path), file])
+  );
+  const declarations = moveToConventionalNames(entries, partNames);
+  try {
+    return await readEntries(workbook, entries, partNames, source, options, declarations);
+  } catch (error) {
+    throw underDeclaredName(error, partNames);
   }
+}
 
+/**
+ * `error`, naming a part read under a name of Excel's (`moveToConventionalNames`) by the name the package gave it: an
+ * error naming a name the reader chose would send the caller looking for a part the file does not have.
+ */
+function underDeclaredName(error: unknown, partNames: PackagePartNames): unknown {
+  if (!(error instanceof XlsbParseError)) {
+    return error;
+  }
+  const declared = partNames.declaredName(error.part);
+  return declared === error.part
+    ? error
+    : new XlsbParseError(declared, error.message.slice(error.part.length + 2), { cause: error });
+}
+
+/**
+ * The package's parts, keyed by the names they are read under, into `workbook` — with its declarations as
+ * `moveToConventionalNames` read them, when they still hold.
+ */
+async function readEntries(
+  workbook: WorkbookData,
+  entries: Awaited<ReturnType<typeof extractAll>>,
+  partNames: PackagePartNames,
+  source: string,
+  options: XlsbReadOptions,
+  declarations: PackageDeclarations | undefined
+): Promise<XlsbReadDiagnostics> {
   const workbookPart = findPart(entries, WORKBOOK_PART);
   if (!workbookPart) {
     throw findPart(entries, OOXML_PATHS.xlWorkbook)
@@ -399,6 +448,8 @@ async function readInto(
         );
   }
 
+  // What the workbook relates to it, by relationship id: read once, for every lookup below.
+  const workbookRels = workbookRelationships(entries, partNames);
   const {
     sheets,
     formulaContext: workbookFormulaContext,
@@ -416,7 +467,7 @@ async function readInto(
     externalLinkRelIds
   } = readWorkbookPart(workbookPart, WORKBOOK_PART, relId => {
     // An external workbook's sheet names are in its link part, which the workbook names by relationship.
-    const target = workbookRelationships(entries).get(relId);
+    const target = workbookRels.get(relId);
     const linkPart = target === undefined ? undefined : findPart(entries, target.path);
     return linkPart === undefined ? undefined : readExternalLinkSheetNames(linkPart, target!.path);
   });
@@ -446,10 +497,9 @@ async function readInto(
     // Each binding's own part path, resolved through the workbook's relationships — see
     // `PivotCacheBinding.definitionPath`. Without it the writer had to pair bindings with preserved parts by array
     // position, and ZIP order is not the order `workbook.bin` declares them in.
-    const relationships = workbookRelationships(entries);
     (workbook as unknown as { _xlsbPivotCaches?: unknown })._xlsbPivotCaches = pivotCaches.map(
       binding => {
-        const resolved = relationships.get(binding.relationshipId);
+        const resolved = workbookRels.get(binding.relationshipId);
         return resolved === undefined
           ? binding
           : { ...binding, definitionPath: resolved.path.toLowerCase() };
@@ -617,21 +667,21 @@ async function readInto(
   // caches, invalidated signatures), the relationship rewriting and the content-type declarations
   // are the same problem in a different container.
   const sheetParts = resolveSheetParts(
-    entries,
+    workbookRels,
     sheets.map(sheet => sheet.relId)
   );
-  const contentTypes = readContentTypes(entries);
+  const contentTypes = declarations?.contentTypes ?? readContentTypes(entries, partNames);
   // Every `.rels` in the package, kept rather than consumed. `collectOpaqueParts` only records the
   // relationships that reach a *preserved part*, which by construction excludes every external one — and
   // a hyperlink's destination is an external relationship. So the sheet-level lookup below reads from
   // here instead of from the opaque graph.
-  const relationshipsBySource = readRelationshipsBySource(entries);
+  const relationshipsBySource =
+    declarations?.relationshipsBySource ?? readRelationshipsBySource(entries, partNames);
   // The other workbooks the formulas read: each link part's target, sheets and cached values, numbered as the formulas
   // number them — by the order of their `BrtSupBookSrc` records.
-  const linkRelationships = workbookRelationships(entries);
   const externalLinks: ExternalLinkModel[] = [];
   for (const [position, relId] of externalLinkRelIds.entries()) {
-    const target = relId === undefined ? undefined : linkRelationships.get(relId);
+    const target = relId === undefined ? undefined : workbookRels.get(relId);
     const bytes = target === undefined ? undefined : findPart(entries, target.path);
     const link = bytes === undefined ? undefined : readExternalLinkPart(bytes, target!.path);
     const bookRel = (relationshipsBySource.get(target?.path ?? "") ?? []).find(
@@ -1935,26 +1985,12 @@ const sharedCellFormats = new WeakMap<object, Map<string, Partial<Style> | undef
 const NO_STYLES = {};
 
 /**
- * Which package part holds each sheet, resolved through `xl/_rels/workbook.bin.rels`.
- *
- * The part path used to be computed as `xl/worksheets/sheet${index + 1}.bin`, which is what a
- * writer that names its own parts produces and therefore always correct for this library's own
- * output — and wrong for real files. `any_sheets.xlsb` declares four sheets whose fourth is a
- * *chartsheet* at `xl/chartsheets/sheet1.bin`, so the numbering has a hole in it. With the
- * chartsheet last the arithmetic costs only that sheet; with one in the middle every sheet after
- * it reads the previous sheet's data, which is silent misplacement rather than a missing part.
- *
- * `BrtBundleSh` already carries the `relId`, so the mapping is available; it was simply not used.
- * Relationships are unordered in the XML, so this builds a map rather than reading positionally.
- */
-/**
- * The workbook's own relationship table, by id.
- *
- * Extracted because two callers need it and each parsing it separately is how they would come to disagree about what an
- * id points at — the sheet resolver, and the pivot-cache bindings that have to be reconnected on a rewrite.
+ * The workbook's own relationship table, by id: read once, so the sheet resolver, the external links and the
+ * pivot-cache bindings cannot disagree about what an id points at.
  */
 function workbookRelationships(
-  entries: Awaited<ReturnType<typeof extractAll>>
+  entries: Awaited<ReturnType<typeof extractAll>>,
+  partNames: PackagePartNames
 ): ReadonlyMap<string, { readonly path: string; readonly type: string }> {
   const rels = findPart(entries, "xl/_rels/workbook.bin.rels");
   const byId = new Map<string, { path: string; type: string }>();
@@ -1975,20 +2011,33 @@ function workbookRelationships(
     if (id === undefined || target === undefined || type === undefined) {
       continue;
     }
-    // Targets are relative to the owning part's directory, which is `xl/`.
+    // Targets are relative to the directory the package put the workbook part in — and name the entry whatever its
+    // case, under the name it is read as.
     byId.set(id, {
-      path: target.startsWith("/") ? target.slice(1) : `xl/${target.replace(/^\.\//, "")}`,
+      path: partNames.resolveTarget(WORKBOOK_PART, target) ?? target,
       type
     });
   }
   return byId;
 }
 
+/**
+ * Which package part holds each sheet, resolved through `xl/_rels/workbook.bin.rels`.
+ *
+ * The part path used to be computed as `xl/worksheets/sheet${index + 1}.bin`, which is what a
+ * writer that names its own parts produces and therefore always correct for this library's own
+ * output — and wrong for real files. `any_sheets.xlsb` declares four sheets whose fourth is a
+ * *chartsheet* at `xl/chartsheets/sheet1.bin`, so the numbering has a hole in it. With the
+ * chartsheet last the arithmetic costs only that sheet; with one in the middle every sheet after
+ * it reads the previous sheet's data, which is silent misplacement rather than a missing part.
+ *
+ * `BrtBundleSh` already carries the `relId`, so the mapping is available; it was simply not used.
+ * Relationships are unordered in the XML, so this builds a map rather than reading positionally.
+ */
 function resolveSheetParts(
-  entries: Awaited<ReturnType<typeof extractAll>>,
+  byId: ReadonlyMap<string, { readonly path: string; readonly type: string }>,
   relIds: readonly (string | undefined)[]
 ): (SheetPart | undefined)[] {
-  const byId = workbookRelationships(entries);
   return relIds.map(relId => {
     const rel = relId === undefined ? undefined : byId.get(relId);
     if (rel === undefined) {
@@ -2194,6 +2243,53 @@ async function asPartError<T>(part: string, parse: () => Promise<T>): Promise<T>
   }
 }
 
+/**
+ * Move every part a relationship identifies as a kind this reader looks up by name to the name Excel gives that kind —
+ * see `utils/conventional-part-names.ts`: a package may name its parts anything, and one that did was refused as no workbook, or
+ * read without its shared strings or styles. A part's relationships move with it; their targets go on resolving from
+ * where the package put it. Returns the declarations it read when it moved nothing, so they are not read twice.
+ */
+function moveToConventionalNames(
+  entries: Awaited<ReturnType<typeof extractAll>>,
+  partNames: PackagePartNames
+): PackageDeclarations | undefined {
+  const relationshipsBySource = readRelationshipsBySource(entries, partNames);
+  const declared = [...relationshipsBySource].map(([source, relationships]) => ({
+    source,
+    relationships: relationships.map(relationship => ({
+      Type: relationship.type,
+      Target: relationship.target,
+      TargetMode: relationship.targetMode
+    }))
+  }));
+  const contentTypes = readContentTypes(entries, partNames);
+  const contentTypeOf = contentTypeLookup(contentTypes.overrides, contentTypes.defaults);
+  const renames = conventionalNames(declared, partNames, "xlsb", { contentTypeOf });
+  if (renames.length === 0) {
+    return { contentTypes, relationshipsBySource };
+  }
+  for (const [part, name] of renames) {
+    const ownRelationships = partNames.resolve(relationshipsPartOf(part));
+    const relationships = entries.has(ownRelationships) ? ownRelationships : undefined;
+    entries.set(name, entries.get(part)!);
+    entries.delete(part);
+    partNames.rename(part, name);
+    if (relationships !== undefined) {
+      entries.set(relationshipsPartOf(name), entries.get(relationships)!);
+      entries.delete(relationships);
+      partNames.rename(relationships, relationshipsPartOf(name));
+    }
+  }
+  // Read again by the caller: what the targets resolve to changed with the names.
+  return undefined;
+}
+
+/** The package's declarations as read: its content types, and every `.rels` by the part that declares it. */
+interface PackageDeclarations {
+  readonly contentTypes: ReturnType<typeof readContentTypes>;
+  readonly relationshipsBySource: ReturnType<typeof readRelationshipsBySource>;
+}
+
 /** `xl/drawings/drawing1.xml` → `xl/drawings/_rels/drawing1.xml.rels`. */
 function relationshipsPartOf(path: string): string {
   const slash = path.lastIndexOf("/");
@@ -2383,7 +2479,10 @@ function opaqueCandidates(
  * relies on the `Default` for its extension, and dropping those would leave a preserved image with
  * no declared type at all — which is a package Excel rejects rather than repairs.
  */
-function readContentTypes(entries: Awaited<ReturnType<typeof extractAll>>): {
+function readContentTypes(
+  entries: Awaited<ReturnType<typeof extractAll>>,
+  partNames: PackagePartNames
+): {
   overrides: Map<string, string>;
   defaults: Record<string, string>;
 } {
@@ -2403,7 +2502,7 @@ function readContentTypes(entries: Awaited<ReturnType<typeof extractAll>>): {
     const name = attrByLocalName(element, "PartName");
     const contentType = attrByLocalName(element, "ContentType");
     if (name !== undefined && contentType !== undefined) {
-      overrides.set(name.replace(/^\//, ""), contentType);
+      overrides.set(partNames.resolve(name), contentType);
     }
   }
   for (const element of findChildrenLocal(document.root, "Default")) {
@@ -2418,7 +2517,8 @@ function readContentTypes(entries: Awaited<ReturnType<typeof extractAll>>): {
 
 /** Every `.rels` file in the package, parsed, keyed by the part that declares it. */
 function readRelationshipsBySource(
-  entries: Awaited<ReturnType<typeof extractAll>>
+  entries: Awaited<ReturnType<typeof extractAll>>,
+  partNames: PackagePartNames
 ): Map<string, OpaqueSourceRelationship[]> {
   const bySource = new Map<string, OpaqueSourceRelationship[]>();
   for (const [path, file] of entries) {
@@ -2447,7 +2547,8 @@ function readRelationshipsBySource(
       relationships.push({
         id,
         type,
-        target,
+        // Respelt as the entry it names, so the lookups by path that follow agree with the entries' own names.
+        target: partNames.respellTarget(owner, target, targetMode),
         source: owner,
         ...(targetMode === undefined ? {} : { targetMode })
       });

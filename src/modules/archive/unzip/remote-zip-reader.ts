@@ -22,7 +22,6 @@ import type { ZipStringEncoding } from "@archive/core/text";
 import { resolveZipStringCodec } from "@archive/core/text";
 import {
   zipCryptoVerifyPassword,
-  aesVerifyPassword,
   AES_PASSWORD_VERIFY_LENGTH,
   AES_SALT_LENGTH,
   ZIP_CRYPTO_HEADER_SIZE
@@ -1116,6 +1115,9 @@ export class RemoteZipReader {
       const saltSize = AES_SALT_LENGTH[entry.aesKeyStrength];
       const headerSize = saltSize + AES_PASSWORD_VERIFY_LENGTH;
       const aesHeader = await this.reader.read(dataOffset, dataOffset + headerSize);
+      // Loaded for the first AES entry checked, as extraction loads the cipher: a reader of an unencrypted archive
+      // does not carry PBKDF2, HMAC and AES-CTR.
+      const { aesVerifyPassword } = await import("@archive/crypto/aes");
       return aesVerifyPassword(aesHeader, password, entry.aesKeyStrength);
     }
 

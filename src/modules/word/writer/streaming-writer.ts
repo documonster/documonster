@@ -68,7 +68,12 @@ import { collectImageKeys, indexImagesByKey } from "@word/core/image-keys";
 import { assertWritableImage, imagePartOverride } from "@word/core/image-media";
 import { braceItemId, sanitizeUrl, utf8Encoder } from "@word/core/internal-utils";
 import { atNode, checkWritableBlock, within } from "@word/core/node-path";
-import { getFileExt, getPartRelsPath } from "@word/core/opc-paths";
+import {
+  getFileExt,
+  getPartRelsPath,
+  isOleEmbeddingPart,
+  isSignaturePart
+} from "@word/core/opc-paths";
 import { checkSchema, model, w } from "@word/core/option-schema";
 import { isRangeMarker, isRun } from "@word/core/text-utils";
 import type { DocxVisitor } from "@word/core/walker";
@@ -76,6 +81,12 @@ import { walkBlocks } from "@word/core/walker";
 import { planWatermark } from "@word/core/watermark-sections";
 import type { WatermarkPlan } from "@word/core/watermark-sections";
 import { DocxWriteError } from "@word/errors";
+import {
+  addPartName,
+  duplicateWrittenPart,
+  PartNameSet,
+  partNameKey
+} from "@word/reader/package-parts";
 import { checkSecurityPolicy } from "@word/security/policy";
 import type { DocxSecurityPolicy } from "@word/security/policy";
 import type {
@@ -1538,10 +1549,14 @@ export class DocumentWriter {
     const level = this._options.compressionLevel ?? 6;
     const modTime = this._entryModTime();
 
-    // Helper: add a complete XML file to the ZIP
-    const writtenParts: string[] = [];
+    // Helper: add a complete XML file to the ZIP. Every part written, by `partNameKey` — so no two of one name are, in
+    // any case: a package holding them is one every read refuses — and so the ones nothing typed get a content type at
+    // the end. The body was added as the writer opened.
+    const writtenParts = new Map<string, string>([
+      [partNameKey(PartPath.Document), PartPath.Document]
+    ]);
     const addFile = (path: string, data: Uint8Array, compressionLevel = level): void => {
-      writtenParts.push(path);
+      addPartName(writtenParts, path, duplicateWrittenPart);
       const file = new ZipDeflate(path, {
         level: compressionLevel,
         modTime,
@@ -2003,16 +2018,12 @@ export class DocumentWriter {
           continue;
         }
         // Honour `preserveOleObjects`: skip OLE binaries when disabled.
-        if (
-          !preserveOle &&
-          (part.path.startsWith("word/embeddings/") ||
-            (part.path.endsWith(".bin") && part.path.includes("embed")))
-        ) {
+        if (!preserveOle && isOleEmbeddingPart(part.path)) {
           continue;
         }
         // Honour `dropSignaturesOnModify`: signatures cease to be valid the
         // moment the document is re-serialised, so by default we drop them.
-        if (dropSignatures && part.path.startsWith("_xmlsignatures/")) {
+        if (dropSignatures && isSignaturePart(part.path)) {
           continue;
         }
         addFile(part.path, part.data);
@@ -2148,7 +2159,7 @@ export class DocumentWriter {
     // Write [Content_Types].xml
     typeUntypedParts(
       contentTypes,
-      writtenParts.filter(path => !path.endsWith(".rels"))
+      [...writtenParts.values()].filter(path => !path.endsWith(".rels"))
     );
     addXmlFile(PartPath.ContentTypes, xml => renderContentTypes(contentTypes, xml));
 
@@ -2333,7 +2344,8 @@ function sanitizeStreamingOptions(options: StreamingDocxOptions): StreamingDocxO
   let next: StreamingDocxOptions = options;
 
   if (options.images && options.images.length > 0) {
-    const used = new Set<string>();
+    // Parts are named from these, and part names compare case-insensitively.
+    const used = new PartNameSet();
     let mutated = false;
     const images = options.images.map((img, i) => {
       const safe = uniqueSanitizedName(img.fileName, used, "image.bin");
@@ -2353,7 +2365,8 @@ function sanitizeStreamingOptions(options: StreamingDocxOptions): StreamingDocxO
     }
   }
   if (options.embeddedFonts && options.embeddedFonts.length > 0) {
-    const used = new Set<string>();
+    // Parts are named from these, and part names compare case-insensitively.
+    const used = new PartNameSet();
     let mutated = false;
     const embeddedFonts = options.embeddedFonts.map(ef => {
       const safe = uniqueSanitizedName(ef.fileName, used, "font.bin");

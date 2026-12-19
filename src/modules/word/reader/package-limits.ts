@@ -7,6 +7,7 @@
 import { parseFlatOpc } from "@word/convert/flat-opc";
 import { checkSchema, model, w } from "@word/core/option-schema";
 import { DocxLimitExceededError } from "@word/errors";
+import { PackageParts } from "@word/reader/package-parts";
 import { checkSecurityPolicy, withPolicyDefaults } from "@word/security/policy";
 import type { DocxSecurityPolicy } from "@word/security/policy";
 
@@ -139,7 +140,7 @@ export interface BudgetedEntry {
 export function flatOpcEntries(
   buffer: Uint8Array,
   policy: Required<DocxSecurityPolicy>
-): Map<string, Uint8Array> {
+): PackageParts {
   const entries = parseFlatOpc(buffer);
   if (entries.size > policy.maxPartCount) {
     throw new DocxLimitExceededError(
@@ -169,5 +170,10 @@ export function flatOpcEntries(
       "cumulative part size exceeds maxPackageSize"
     );
   }
-  return entries;
+  // Two parts of one name were refused as the document was parsed.
+  const parts = new PackageParts();
+  for (const [path, data] of entries) {
+    parts.set(path, data);
+  }
+  return parts;
 }

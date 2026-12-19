@@ -148,36 +148,65 @@ export async function* streamXlsbRows(
   }
 }
 
+/** What a cell record's value is, read past its column and style; `undefined` for one with no value to give. */
+type CellValueDecoder = (
+  reader: XlsbReader,
+  isDate: boolean,
+  context: XlsbRowContext
+) => StreamedCell["value"] | undefined;
+
+const errorValue: CellValueDecoder = reader => errorTextOf(reader.readUint8());
+
+/**
+ * The cell records a bulk read decodes, by name, each with how its value is read. Every other record is not a cell
+ * this reader knows, and is skipped — named like one or not: `BrtCellMeta`, which a dynamic-array formula's cell is
+ * preceded by, holds only a metadata index, and reading it as a cell ran off its end and failed the sheet.
+ *
+ * **The `BrtShort*` variants are deliberately absent.** They used to share each decoder with their long counterparts,
+ * which meant reading a `column`, a four-byte `iStyleRef` and then the value — the *long* layout. `spec/records.ts`
+ * declares no fields for them precisely because that layout "has not been established here, and guessing an offset is
+ * how a reader and a writer come to agree with each other and disagree with Excel", and the buffered reader skips and
+ * counts them for the same reason. So the two readers disagreed about the same records, with the streaming one guessing.
+ * What the guess costs if the short form is in fact shorter: a `BrtShortReal` carrying `column` and a `double` is twelve
+ * bytes, this reads sixteen, and `BinaryReader` throws — which in a streaming read takes down the whole sheet rather
+ * than one cell. A longer payload would be read at the wrong offsets instead, and silently. Measured cost of not
+ * decoding them: the seven ids appear **zero** times across the twenty-three pinned corpus workbooks, eighteen of them
+ * Excel-authored. Rich strings and shared-formula followers are skipped too — the buffered reader is where a caller goes
+ * for completeness.
+ */
+const CELL_DECODERS: ReadonlyMap<string, CellValueDecoder> = new Map<string, CellValueDecoder>([
+  ["BrtCellBlank", () => null],
+  ["BrtCellRk", (reader, isDate, context) => dated(decodeRk(reader.readUint32()), isDate, context)],
+  ["BrtCellReal", (reader, isDate, context) => dated(reader.readFloat64(), isDate, context)],
+  ["BrtCellBool", reader => reader.readUint8() !== 0],
+  ["BrtCellIsst", (reader, _isDate, context) => context.sharedStrings[reader.readUint32()] ?? ""],
+  ["BrtCellSt", reader => readWideString(reader)],
+  // **An error cell is a value, and it was being dropped.** A streamed read of a workbook holding `#N/A` omitted the
+  // cell entirely, so a caller could not tell it from an empty one — while the buffered reader has decoded these since
+  // `error-values.ts` existed. Same table, same eight codes; an unrecognised byte still yields nothing rather than an
+  // invented error.
+  ["BrtCellError", errorValue],
+  ["BrtFmlaError", errorValue],
+  ["BrtFmlaNum", (reader, isDate, context) => dated(reader.readFloat64(), isDate, context)],
+  ["BrtFmlaBool", reader => reader.readUint8() !== 0],
+  ["BrtFmlaString", reader => readWideString(reader)]
+]);
+
 /**
  * One cell record, or `undefined` when the record is not a cell.
  *
- * Only the record kinds a bulk read is about are decoded. A record this does not know is skipped rather than guessed
- * at: a streamed read that invented a value would be worse than one that omitted it, and the buffered reader is where
- * a caller goes for completeness.
+ * Only the record kinds a bulk read is about are decoded ({@link CELL_DECODERS}). A record this does not know is
+ * skipped rather than guessed at: a streamed read that invented a value would be worse than one that omitted it.
  */
 function decodeCell(
   record: { readonly name: string | undefined; readonly payload: Uint8Array },
   context: XlsbRowContext,
   part: string
 ): StreamedCell | undefined {
-  const name = record.name;
-  if (name === undefined || (!name.startsWith("BrtCell") && !name.startsWith("BrtFmla"))) {
+  const decode = record.name === undefined ? undefined : CELL_DECODERS.get(record.name);
+  if (decode === undefined) {
     return undefined;
   }
-  // **The `BrtShort*` variants are deliberately absent from this switch.**
-  //
-  // They used to share each branch with their long counterparts, which meant reading a `column`, a four-byte
-  // `iStyleRef` and then the value — the *long* layout. `spec/records.ts` declares no fields for them precisely
-  // because that layout "has not been established here, and guessing an offset is how a reader and a writer come to
-  // agree with each other and disagree with Excel", and the buffered reader skips and counts them for the same reason.
-  // So the two readers disagreed about the same records, with the streaming one guessing.
-  //
-  // What the guess costs if the short form is in fact shorter: a `BrtShortReal` carrying `column` and a `double` is
-  // twelve bytes, this reads sixteen, and `BinaryReader` throws — which in a streaming read takes down the whole sheet
-  // rather than one cell. A longer payload would be read at the wrong offsets instead, and silently.
-  //
-  // Measured cost of not decoding them: the seven ids appear **zero** times across the twenty-three pinned corpus
-  // workbooks, eighteen of them Excel-authored.
   const reader = new XlsbReader(record.payload, 0, part);
   const column = reader.readUint32();
   // **A column past the sheet's last is refused here rather than at the point the address is built.**
@@ -197,43 +226,8 @@ function decodeCell(
     context.numberFormats?.[styleIndex],
     context.numberFormatIds?.[styleIndex]
   );
-  switch (name) {
-    case "BrtCellBlank":
-      return { column, value: null, styleIndex };
-    case "BrtCellRk":
-      return {
-        column,
-        value: dated(decodeRk(reader.readUint32()), isDate, context),
-        styleIndex
-      };
-    case "BrtCellReal":
-      return { column, value: dated(reader.readFloat64(), isDate, context), styleIndex };
-    case "BrtCellBool":
-      return { column, value: reader.readUint8() !== 0, styleIndex };
-    case "BrtCellIsst":
-      return { column, value: context.sharedStrings[reader.readUint32()] ?? "", styleIndex };
-    case "BrtCellSt":
-      return { column, value: readWideString(reader), styleIndex };
-    // **An error cell is a value, and it was being dropped.** A streamed read of a workbook holding `#N/A` omitted the
-    // cell entirely, so a caller could not tell it from an empty one — while the buffered reader has decoded these
-    // since `error-values.ts` existed. Same table, same eight codes; an unrecognised byte still yields nothing rather
-    // than an invented error.
-    case "BrtCellError":
-    case "BrtFmlaError": {
-      const text = errorTextOf(reader.readUint8());
-      return text === undefined ? undefined : { column, value: text, styleIndex };
-    }
-    case "BrtFmlaNum":
-      return { column, value: dated(reader.readFloat64(), isDate, context), styleIndex };
-    case "BrtFmlaBool":
-      return { column, value: reader.readUint8() !== 0, styleIndex };
-    case "BrtFmlaString":
-      return { column, value: readWideString(reader), styleIndex };
-    default:
-      // A rich string, a shared-formula follower, or one of the `BrtShort*` variants above. Skipped rather than
-      // approximated — the buffered reader is where a caller goes for completeness.
-      return undefined;
-  }
+  const value = decode(reader, isDate, context);
+  return value === undefined ? undefined : { column, value, styleIndex };
 }
 
 /**

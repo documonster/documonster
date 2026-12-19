@@ -18,7 +18,7 @@ import {
   pivotCacheRecordsPath,
   pivotTablePath,
   tablePath,
-  fromContentTypesPartName,
+  canonicalPartName,
   toContentTypesPartName,
   worksheetPath
 } from "@excel/utils/ooxml-paths";
@@ -486,11 +486,13 @@ class ContentTypesXform extends BaseXform<{
       const partName = node.attributes.PartName;
       const contentType = node.attributes.ContentType;
       if (partName && contentType) {
-        const overrides = { ...(this.model?.overrides ?? {}) };
-        overrides[fromContentTypesPartName(partName)] = contentType;
-        this.model = { ...(this.model ?? {}), overrides };
-        if (partName === toContentTypesPartName(OOXML_PATHS.xlWorkbook)) {
-          this.model = { ...this.model, workbookContentType: contentType };
+        // By part name, which compares case-insensitively: `/XL/WORKBOOK.XML` declares the workbook part. Added to the
+        // model in place: copying it for every declaration made a package of many parts quadratic to read.
+        const name = canonicalPartName(partName);
+        const model = (this.model ??= {});
+        (model.overrides ??= {})[name] = contentType;
+        if (name === OOXML_PATHS.xlWorkbook) {
+          model.workbookContentType = contentType;
         }
       }
     } else if (localName === "Default") {
@@ -503,9 +505,7 @@ class ContentTypesXform extends BaseXform<{
       const extension = node.attributes.Extension;
       const contentType = node.attributes.ContentType;
       if (extension && contentType) {
-        const defaults = { ...(this.model?.defaults ?? {}) };
-        defaults[extension.toLowerCase()] = contentType;
-        this.model = { ...(this.model ?? {}), defaults };
+        ((this.model ??= {}).defaults ??= {})[extension.toLowerCase()] = contentType;
       }
     }
     return true;

@@ -87,3 +87,24 @@ export function resolvePartPath(sourcePart: string, target: string): string {
   }
   return baseDir.join("/");
 }
+
+/**
+ * Whether `partPath` is an OLE embedding's binary — under `word/embeddings/`, or a `.bin` named for an embedding — as
+ * `preserveOleObjects` tells one. Compared case-insensitively, as part names are: a policy that drops these must not
+ * keep one because a producer spelt the folder `Word/Embeddings/`.
+ */
+export function isOleEmbeddingPart(partPath: string): boolean {
+  const name = partPath.toLowerCase();
+  return name.startsWith("word/embeddings/") || (name.endsWith(".bin") && name.includes("embed"));
+}
+
+/** Whether `partPath` is a digital-signature part — anything under `_xmlsignatures/` — compared as part names are. */
+export function isSignaturePart(partPath: string): boolean {
+  return partPath.toLowerCase().startsWith("_xmlsignatures/");
+}
+
+/** Whether `partPath` is a signature itself (`_xmlsignatures/sig1.xml`), compared as part names are. */
+export function isSignatureXmlPart(partPath: string): boolean {
+  const name = partPath.toLowerCase();
+  return name.startsWith("_xmlsignatures/sig") && name.endsWith(".xml");
+}

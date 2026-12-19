@@ -235,11 +235,24 @@ describe("revision wrappers: unique ids", () => {
   it("keeps clear of the revision ids of parts Package.edit leaves untouched", async () => {
     const doc = Document.create();
     Document.addContent(doc, Build.paragraph([Build.text("body")]));
-    const seeded = await Package.edit(await Io.toBuffer(doc), [
+    const bytes = await Io.toBuffer(doc);
+    // A header the document relates to: a part nothing relates to is no part of the document.
+    const rels = new TextDecoder().decode(
+      await Package.readPart(bytes, "word/_rels/document.xml.rels")
+    );
+    const seeded = await Package.edit(bytes, [
       {
         type: "replacePartText",
         path: "word/header1.xml",
         text: `<?xml version="1.0"?><w:hdr ${W}><w:p><w:ins w:id="6" ${REV}>${run("h")}</w:ins></w:p></w:hdr>`
+      },
+      {
+        type: "replacePartText",
+        path: "word/_rels/document.xml.rels",
+        text: rels.replace(
+          "</Relationships>",
+          `<Relationship Id="rIdHeader" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="header1.xml"/></Relationships>`
+        )
       }
     ]);
     const edited = await Package.edit(seeded, [
@@ -251,6 +264,41 @@ describe("revision wrappers: unique ids", () => {
     const found = await packageWrappers(edited);
     expect(found).toHaveLength(2);
     expectUniqueIds(found);
+  });
+
+  it("keeps clear of a header's ids whatever the header is called, related in the same edit", async () => {
+    // The story parts are what the document relates to when an edit needs them — not what is called `header*.xml`.
+    const doc = Document.create();
+    Document.addContent(doc, Build.paragraph([Build.text("body")]));
+    const bytes = await Io.toBuffer(doc);
+    const rels = new TextDecoder().decode(
+      await Package.readPart(bytes, "word/_rels/document.xml.rels")
+    );
+    const edited = await Package.edit(bytes, [
+      {
+        type: "replacePartText",
+        path: "word/top.xml",
+        text: `<?xml version="1.0"?><w:hdr ${W}><w:p><w:ins w:id="6" ${REV}>${run("h")}</w:ins></w:p></w:hdr>`
+      },
+      {
+        type: "replacePartText",
+        path: "word/_rels/document.xml.rels",
+        text: rels.replace(
+          "</Relationships>",
+          `<Relationship Id="rIdHeader" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="top.xml"/></Relationships>`
+        )
+      },
+      {
+        type: "replaceBody",
+        body: [Build.paragraph([Build.insertedRun(Build.text("b"), { id: 6, author: "Ann" })])]
+      }
+    ]);
+    const files = await parts(edited);
+    const ids = [files.get("word/top.xml")!, files.get("word/document.xml")!].flatMap(xml =>
+      [...xml.matchAll(/<w:ins\b[^>]*?\sw:id="([^"]*)"/g)].map(match => match[1])
+    );
+    expect(ids).toHaveLength(2);
+    expect(new Set(ids).size).toBe(2);
   });
 
   it("leaves accept and reject, which work on the model, unaffected", async () => {

@@ -54,8 +54,103 @@ const pivotCacheRecordsXmlRegex = /^xl\/pivotCache\/(pivotCacheRecords\d+)[.]xml
 const externalLinkXmlRegex = /^xl\/externalLinks\/externalLink(\d+)[.]xml$/;
 const externalLinkRelsXmlRegex = /^xl\/externalLinks\/_rels\/externalLink(\d+)[.]xml[.]rels$/;
 
-export function normalizeZipPath(path: string): string {
-  return path.startsWith("/") ? path.slice(1) : path;
+/**
+ * The words the package's part names are made of, in the spelling this library reads and writes them — every
+ * directory and every file stem that a reader matches by name. Keyed by the lower-case form.
+ */
+const PART_NAME_WORDS = new Map(
+  [
+    "xl",
+    "_rels",
+    "docProps",
+    "app",
+    "core",
+    "workbook",
+    "sharedStrings",
+    "styles",
+    "metadata",
+    "calcChain",
+    "volatileDependencies",
+    "featurePropertyBag",
+    "theme",
+    "worksheets",
+    "chartsheets",
+    "sheet",
+    "binaryIndex",
+    "drawings",
+    "drawing",
+    "chartUserShape",
+    "chartUserShapes",
+    "userDrawing",
+    "vmlDrawing",
+    "vmlDrawingHF",
+    "charts",
+    "chart",
+    "chartEx",
+    "style",
+    "styleEx",
+    "colors",
+    "colorsEx",
+    "media",
+    "comments",
+    "comment",
+    "threadedComments",
+    "threadedComment",
+    "persons",
+    "person",
+    "tables",
+    "table",
+    "pivotTables",
+    "pivotTable",
+    "pivotCache",
+    "pivotCacheDefinition",
+    "pivotCacheRecords",
+    "externalLinks",
+    "externalLink",
+    "ctrlProps",
+    "ctrlProp",
+    "printerSettings",
+    "slicers",
+    "slicer",
+    "slicerCaches",
+    "slicerCache",
+    "timelines",
+    "timeline",
+    "timelineCaches",
+    "timelineCache",
+    "revisions"
+  ].map(word => [word.toLowerCase(), word])
+);
+
+/**
+ * A ZIP entry's or a resolved relationship target's part name, in the spelling this library matches part names in.
+ *
+ * **Part names are compared case-insensitively** (OPC, ECMA-376 Part 2 §6.2.2.3), and producers do vary the casing:
+ * `xl/SharedStrings.xml` and `xl/sharedstrings.xml` are both in circulation, and Excel and LibreOffice open them. This
+ * reader recognised a part by comparing its name to one spelling, so a package that spelt it otherwise lost the part —
+ * its strings, a whole sheet — with nothing reported. Every name is brought to one spelling here instead, so that
+ * every comparison after it can be exact.
+ *
+ * A segment is respelt only when it is a word in {@link PART_NAME_WORDS} (with the part's number and extension, as in
+ * `Sheet1.XML` → `sheet1.xml`); any other name is kept as the package spells it. A leading `/` is dropped.
+ */
+export function canonicalPartName(path: string): string {
+  const name = path.startsWith("/") ? path.slice(1) : path;
+  return name
+    .split("/")
+    .map(segment => {
+      const lower = segment.toLowerCase();
+      if (lower === "[content_types].xml") {
+        return "[Content_Types].xml";
+      }
+      if (lower === ".rels") {
+        return ".rels";
+      }
+      const match = /^([a-z_]+)(\d*)((?:\.[a-z]+)*)$/.exec(lower);
+      const word = match === null ? undefined : PART_NAME_WORDS.get(match[1]!);
+      return word === undefined ? segment : `${word}${match![2]}${match![3]}`;
+    })
+    .join("/");
 }
 
 export function getWorksheetNoFromWorksheetPath(path: string): number | undefined {
@@ -533,6 +628,20 @@ export function resolveRelTarget(baseDir: string, target: string): string {
     }
   }
   return resolved.join("/");
+}
+
+/**
+ * The inverse of {@link resolveRelTarget}: the relative `Target` that names the part at `partName` from `baseDir`
+ * (`xl/worksheets/`, `xl/drawings/drawing1.xml` → `../drawings/drawing1.xml`).
+ */
+export function relativeRelTarget(baseDir: string, partName: string): string {
+  const from = baseDir.split("/").filter(Boolean);
+  const to = partName.split("/").filter(Boolean);
+  let shared = 0;
+  while (shared < from.length && shared < to.length - 1 && from[shared] === to[shared]) {
+    shared++;
+  }
+  return [...from.slice(shared).map(() => ".."), ...to.slice(shared)].join("/");
 }
 
 // ============================================================================

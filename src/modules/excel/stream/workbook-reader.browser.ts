@@ -10,6 +10,7 @@
  */
 
 import { ArchiveFileTooLargeError } from "@archive/core/errors";
+import type { RandomAccessReader } from "@archive/io/random-access";
 import { createParse } from "@archive/unzip/stream";
 import type { ZipEntry } from "@archive/unzip/stream";
 import { themeXmlColors } from "@excel/chart/render/workbook-theme";
@@ -39,48 +40,53 @@ import {
   containerLimitError,
   withContainerErrors
 } from "@excel/utils/container-errors";
+import { isExcelPartName, mainContainerOf } from "@excel/utils/conventional-part-names";
 import { xlsxPartError } from "@excel/utils/file-content-errors";
 import { iterateStream as iterateRawStream } from "@excel/utils/iterate-stream";
 import type { IterableStreamLike } from "@excel/utils/iterate-stream";
 import {
+  canonicalPartName,
   getWorksheetNoFromWorksheetPath,
   getWorksheetNoFromWorksheetRelsPath,
-  normalizeZipPath,
-  OOXML_PATHS,
-  resolveRelTarget,
-  worksheetRelTarget
+  OOXML_PATHS
 } from "@excel/utils/ooxml-paths";
+import { packagePartNames } from "@excel/utils/package-part-names";
 import { createPartDecoder } from "@excel/utils/part-decoder";
+import type { SharedStringValue } from "@excel/utils/shared-strings";
 import type { ColorResolver, StyleSheetColors } from "@excel/utils/workbook-colors";
 import { colorResolver } from "@excel/utils/workbook-colors";
 import { createInterpretableRecordFilter } from "@excel/xlsb/binary";
+import { isRelationshipsPart, ownerOfRelationshipsPart } from "@excel/xlsx/opaque-parts";
+import { RelType } from "@excel/xlsx/rel-type";
+import { WorkbookXform } from "@excel/xlsx/xform/book/workbook-xform";
+import { ContentTypesXform } from "@excel/xlsx/xform/core/content-types-xform";
+import { MetadataXform } from "@excel/xlsx/xform/core/metadata-xform";
+import { RelationshipsXform } from "@excel/xlsx/xform/core/relationships-xform";
+import { createPrefixNormalizer, scanningChunks } from "@excel/xlsx/xform/namespace-prefixes";
+import { parseXformStream } from "@excel/xlsx/xform/parse-xform";
+import { StylesXform } from "@excel/xlsx/xform/style/styles-xform";
+import { Readable, Transform, Streams } from "@stream";
+import { EventEmitter } from "@utils/event-emitter";
 import { s } from "@utils/schema";
 import type { SchemaMatches } from "@utils/schema";
+import { decodeOoxmlEscape } from "@utils/utils";
+import { createYieldBudget, PACED_SLICE_LENGTH, paceChunks, runStepsPaced } from "@utils/yield";
+import { SaxParser, saxStream } from "@xml/sax";
+import type { XmlSaxTag } from "@xml/types";
 
 /**
  * The binary package's fixed part paths — the `.bin` counterparts of `OOXML_PATHS`.
  *
- * **Compared case-insensitively, because `normalizeZipPath` does not lower-case.** It only strips a leading slash, so
- * a literal `case` in the switch matches one spelling of `sharedStrings.bin` and misses the other. A first version had
- * this table in lower case and the shared-string part was therefore never parsed: every string cell streamed as the
- * empty string, because the index resolved against an empty table. `xlsbPartKind` is the check the switch uses.
+ * Compared with the entry's part name (`canonicalPartName`), which spells `xl/SharedStrings.bin` and
+ * `xl/sharedstrings.bin` as this table does. A first version had this table in lower case and compared it with the
+ * name as the package spelt it, so the shared-string part was never parsed: every string cell streamed as the empty
+ * string, because the index resolved against an empty table.
  */
 const XLSB_PATHS = {
   workbook: "xl/workbook.bin",
   sharedStrings: "xl/sharedStrings.bin",
   styles: "xl/styles.bin"
 } as const;
-
-/** Which of the three prerequisite binary parts `path` is, if any. */
-function xlsbPartKind(path: string): "workbook" | "sharedStrings" | "styles" | undefined {
-  const lowered = path.toLowerCase();
-  for (const [kind, known] of Object.entries(XLSB_PATHS)) {
-    if (lowered === known.toLowerCase()) {
-      return kind as "workbook" | "sharedStrings" | "styles";
-    }
-  }
-  return undefined;
-}
 
 /**
  * A binary worksheet's number, or `undefined` when the path is not one.
@@ -89,23 +95,176 @@ function xlsbPartKind(path: string): "workbook" | "sharedStrings" | "styles" | u
  * an alternation that reads as though either extension were equivalent, and they reach different decoders.
  */
 function getXlsbWorksheetNo(path: string): number | undefined {
-  const match = /^xl\/worksheets\/sheet(\d+)\.bin$/i.exec(path);
+  const match = /^xl\/worksheets\/sheet(\d+)\.bin$/.exec(path);
   return match === null ? undefined : parseInt(match[1]!, 10);
 }
-import type { SharedStringValue } from "@excel/utils/shared-strings";
-import { RelType } from "@excel/xlsx/rel-type";
-import { WorkbookXform } from "@excel/xlsx/xform/book/workbook-xform";
-import { MetadataXform } from "@excel/xlsx/xform/core/metadata-xform";
-import { RelationshipsXform } from "@excel/xlsx/xform/core/relationships-xform";
-import { createPrefixNormalizer, scanningChunks } from "@excel/xlsx/xform/namespace-prefixes";
-import { parseXformStream } from "@excel/xlsx/xform/parse-xform";
-import { StylesXform } from "@excel/xlsx/xform/style/styles-xform";
-import { Readable, Transform, Streams } from "@stream";
-import { EventEmitter } from "@utils/event-emitter";
-import { decodeOoxmlEscape } from "@utils/utils";
-import { createYieldBudget, PACED_SLICE_LENGTH, paceChunks, runStepsPaced } from "@utils/yield";
-import { SaxParser, saxStream } from "@xml/sax";
-import type { XmlSaxTag } from "@xml/types";
+
+/** What two part names are compared by: part names compare case-insensitively (OPC, ECMA-376 Part 2 §6.2.2.3). */
+function partKey(name: string): string {
+  return name.toLowerCase();
+}
+
+/** A part the streaming walk reads, by what it is; `sheetNo` is the number of the sheet hyperlinks belong to. */
+type StreamedPartKind =
+  | { readonly kind: "contentTypes" }
+  | { readonly kind: "packageRels" }
+  | { readonly kind: "workbookRels" }
+  | { readonly kind: "workbook"; readonly container: "xlsx" | "xlsb" }
+  | { readonly kind: "sharedStrings"; readonly container: "xlsx" | "xlsb" }
+  | { readonly kind: "styles"; readonly container: "xlsx" | "xlsb" }
+  | { readonly kind: "metadata" }
+  | { readonly kind: "theme" }
+  | { readonly kind: "worksheet"; readonly container: "xlsx" | "xlsb" }
+  | { readonly kind: "hyperlinks"; readonly sheetNo: string };
+
+/** The kind of a part named as Excel names it, or `undefined`. */
+function streamedPartKindByName(name: string): StreamedPartKind | undefined {
+  switch (name) {
+    case OOXML_PATHS.contentTypes:
+      return { kind: "contentTypes" };
+    case OOXML_PATHS.rootRels:
+      return { kind: "packageRels" };
+    case OOXML_PATHS.xlWorkbookRels:
+    case "xl/_rels/workbook.bin.rels":
+      return { kind: "workbookRels" };
+    case OOXML_PATHS.xlWorkbook:
+      return { kind: "workbook", container: "xlsx" };
+    case XLSB_PATHS.workbook:
+      return { kind: "workbook", container: "xlsb" };
+    case OOXML_PATHS.xlSharedStrings:
+      return { kind: "sharedStrings", container: "xlsx" };
+    case XLSB_PATHS.sharedStrings:
+      return { kind: "sharedStrings", container: "xlsb" };
+    case OOXML_PATHS.xlStyles:
+      return { kind: "styles", container: "xlsx" };
+    case XLSB_PATHS.styles:
+      return { kind: "styles", container: "xlsb" };
+    case OOXML_PATHS.xlMetadata:
+      return { kind: "metadata" };
+    default:
+      break;
+  }
+  if (/^xl\/theme\/[^/]+\.xml$/.test(name)) {
+    return { kind: "theme" };
+  }
+  if (getXlsbWorksheetNo(name) !== undefined) {
+    return { kind: "worksheet", container: "xlsb" };
+  }
+  if (getWorksheetNoFromWorksheetPath(name) !== undefined) {
+    return { kind: "worksheet", container: "xlsx" };
+  }
+  const hyperlinks = getWorksheetNoFromWorksheetRelsPath(name);
+  return hyperlinks === undefined ? undefined : { kind: "hyperlinks", sheetNo: String(hyperlinks) };
+}
+
+/** The kind of a part by its declared content type — compared case-insensitively, as OPC compares them — or `undefined`. */
+function streamedPartKindByContentType(contentType: string): StreamedPartKind | undefined {
+  const main = mainContainerOf(contentType);
+  if (main !== undefined) {
+    return { kind: "workbook", container: main };
+  }
+  switch (contentType.toLowerCase()) {
+    case "application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml":
+      return { kind: "worksheet", container: "xlsx" };
+    case "application/vnd.ms-excel.worksheet":
+      return { kind: "worksheet", container: "xlsb" };
+    case "application/vnd.openxmlformats-officedocument.spreadsheetml.sharedstrings+xml":
+      return { kind: "sharedStrings", container: "xlsx" };
+    case "application/vnd.ms-excel.sharedstrings":
+      return { kind: "sharedStrings", container: "xlsb" };
+    case "application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml":
+      return { kind: "styles", container: "xlsx" };
+    case "application/vnd.ms-excel.styles":
+      return { kind: "styles", container: "xlsb" };
+    case "application/vnd.openxmlformats-officedocument.spreadsheetml.sheetmetadata+xml":
+      return { kind: "metadata" };
+    case "application/vnd.openxmlformats-officedocument.theme+xml":
+      return { kind: "theme" };
+    default:
+      return undefined;
+  }
+}
+
+/** The kind of a part the workbook relates to as each type this reader reads, in a container. */
+const RELATED_KIND = new Map<string, (container: "xlsx" | "xlsb") => StreamedPartKind | undefined>([
+  [RelType.Worksheet, container => ({ kind: "worksheet", container })],
+  [RelType.SharedStrings, container => ({ kind: "sharedStrings", container })],
+  [RelType.Styles, container => ({ kind: "styles", container })],
+  [RelType.Theme, () => ({ kind: "theme" })],
+  // The binary metadata part is not read by a stream.
+  [RelType.SheetMetadata, container => (container === "xlsx" ? { kind: "metadata" } : undefined)]
+]);
+
+/** The kinds of part whose reading can tell what a held part is. */
+const TELLING_KINDS: ReadonlySet<StreamedPartKind["kind"]> = new Set([
+  "contentTypes",
+  "packageRels",
+  "workbookRels",
+  "workbook"
+]);
+
+/** The number a worksheet's own name gives it — `sheet3.xml` and `sheet3.bin` are 3 — or `undefined`. */
+function ownSheetNo(part: string): number | undefined {
+  return getWorksheetNoFromWorksheetPath(part) ?? getXlsbWorksheetNo(part);
+}
+
+/** What the workbook relates a part to it as: the relationship's id and type, and a worksheet's number. */
+interface WorkbookRelatedPart {
+  readonly id?: string;
+  readonly type: string;
+  readonly sheetNo?: string;
+}
+
+/** A part held until the walk can tell its kind, spooled where a waiting sheet is — under its part name. */
+interface HeldEntry<TStored> {
+  /** The entry's path as the package spells it. */
+  readonly path: string;
+  readonly stored: TStored;
+}
+
+/**
+ * A held part as an entry of the package again, for the walk to read as it reads any: the stream of its spooled bytes
+ * itself, so a failure reading them back reaches whatever reads the entry, and destroying the entry — a caller leaving
+ * early — ends the read of the spool and releases it.
+ */
+function replayEntry(
+  path: string,
+  chunks: AsyncIterable<Uint8Array>,
+  release: () => Promise<void>
+): ZipEntry {
+  const entry = Readable.from(chunks) as unknown as ZipEntry;
+  Object.assign(entry, {
+    path,
+    type: "File",
+    // Not read: the spool is not read back to be drained, but let go now. Destroying the entry ends a read of it that
+    // began; one that never began holds nothing but the spool, released here. Nothing is left to hear a failure: the
+    // release is awaited again, and reported, when the read ends.
+    autodrain: () => {
+      entry.on("error", ignoreErrorAfterReaderLeft).destroy();
+      release().catch(ignoreErrorAfterReaderLeft);
+    }
+  });
+  return entry;
+}
+
+/** `[Content_Types].xml`: the overrides by lower-case part name, the defaults by lower-case extension. */
+export interface DeclaredContentTypes {
+  readonly overrides: ReadonlyMap<string, string>;
+  readonly defaults: Readonly<Record<string, string>>;
+}
+
+/** `[Content_Types].xml`'s declarations, from the part's bytes. */
+async function readContentTypes(
+  chunks: AsyncIterable<Uint8Array | string> | Iterable<Uint8Array | string>
+): Promise<DeclaredContentTypes> {
+  const parsed = await parseXformStream(new ContentTypesXform(), chunks);
+  return {
+    overrides: new Map(
+      Object.entries(parsed?.overrides ?? {}).map(([name, type]) => [name.toLowerCase(), type])
+    ),
+    defaults: parsed?.defaults ?? {}
+  };
+}
 
 // ============================================================================
 // Types
@@ -138,6 +297,7 @@ export interface WorkbookRelationship {
   Id: string;
   Target: string;
   Type?: string;
+  TargetMode?: string;
 }
 
 export interface SheetMetadata {
@@ -185,10 +345,32 @@ export type ParseEvent<TWorksheetReader, THyperlinkReader> =
   | WorksheetReadyEvent<TWorksheetReader>
   | HyperlinksEvent<THyperlinkReader>;
 
-export interface WaitingWorksheetEntry {
+interface WaitingWorksheetEntry {
   eventType: "waiting-worksheet";
-  sheetNo: string;
+  /** The worksheet's part name (`canonicalPartName`), which is what the workbook's relationships bind a `<sheet>` to. */
+  part: string;
+  /** Which container's records the sheet holds — told by the walk, not by the part's extension. */
+  isXlsb: boolean;
   entry: ZipEntry;
+}
+
+/**
+ * What a spooled part is recorded as, on either platform: its part name, and whether it holds binary records — told
+ * when it becomes a waiting sheet, for a part held before the walk could tell what it was.
+ */
+export interface StoredPart {
+  part: string;
+  isXlsb: boolean;
+  /** Where in the package the part arrived, counted by the walk: what a waiting sheet is handed out in the order of. */
+  arrival: number;
+  /** Release the spool. Idempotent. */
+  cleanup(): Promise<void>;
+}
+
+/** A sheet the walk held before it could tell it, which now waits for what it needs in the spool it is in. */
+interface HeldWorksheetEntry<TStored> {
+  eventType: "held-worksheet";
+  stored: TStored;
 }
 
 /** What a streaming workbook reader accepts (all platforms). */
@@ -241,10 +423,11 @@ export interface WorkbookReaderOptions {
   /**
    * Whether each part the reader reads is checked against the CRC-32 the package records for
    * it, failing the read on a mismatch with an `ExcelPackageError` (`reason: "damaged"`) whose
-   * `cause` is the archive's `ZipCrc32MismatchError`. A part it does not need — one it skips, as
-   * it skips `[Content_Types].xml`, or a sheet with `worksheets: "ignore"` — is passed over
-   * without being inflated, so damage there goes unseen; `Workbook.read` checks every part. Set
-   * `false` to read a damaged package as far as it goes.
+   * `cause` is the archive's `ZipCrc32MismatchError`. `[Content_Types].xml` and `_rels/.rels` are
+   * always read, since they tell what the other parts are. A part it does not need — a drawing, or
+   * a sheet with `worksheets: "ignore"` — is passed over without being inflated, so damage there
+   * goes unseen; `Workbook.read` checks every part. Set `false` to read a damaged package as far as
+   * it goes.
    * @default true
    */
   checkCrc32?: boolean;
@@ -326,7 +509,7 @@ function abandonPackage(
  * consumed before the archive can move to the next one, and a spooled sheet's file is deleted. Reading a part only
  * after moving past it never worked — the read stalled — so a reader whose part was released unread says so instead.
  */
-export interface HandedOutPart {
+interface HandedOutPart {
   readonly chunks: AsyncIterable<Uint8Array | string>;
   /**
    * Called when the caller asks for the next event. Says what is left: nothing, the whole part (never started), or
@@ -337,7 +520,7 @@ export interface HandedOutPart {
   drain(): Promise<void>;
 }
 
-export function handOut(source: AsyncIterable<Uint8Array | string>, what: string): HandedOutPart {
+function handOut(source: AsyncIterable<Uint8Array | string>, what: string): HandedOutPart {
   let state: "unread" | "reading" | "done" | "left" | "skipped" = "unread";
   const iterator = source[Symbol.asyncIterator]();
   async function* chunks(): AsyncGenerator<Uint8Array | string> {
@@ -459,7 +642,7 @@ export abstract class WorkbookReaderBase<
     hyperlinks?: Record<string, Hyperlink>;
     read?: () => Promise<void>;
   },
-  TWaitingWorksheet = unknown
+  TWaitingWorksheet extends StoredPart = StoredPart
 > extends EventEmitter {
   input: TInput;
   options: {
@@ -488,10 +671,27 @@ export abstract class WorkbookReaderBase<
   protected _checkCrc32: boolean | undefined;
   /** Running total of bytes buffered for waiting worksheets. */
   protected _totalBufferedBytes = 0;
+  /** How many parts the walk has spooled — see {@link _spool}. */
+  private _arrivals = 0;
 
   protected _hyperlinkReadersBySheetNo?: Record<string, THyperlinkReader>;
 
-  protected _workbookRelIdByTarget?: Record<string, string>;
+  /** What the workbook relates each part to it as, by the part's `partKey`, once its relationships are read. */
+  protected _workbookRelByPart?: ReadonlyMap<string, WorkbookRelatedPart>;
+  /** The package as an error names it: the file path the read was given, or `"<input>"`. */
+  protected _source = "<input>";
+  /** The package's part names, as the walk has met them. */
+  protected _partNames = packagePartNames();
+  /** `[Content_Types].xml`, once read: what tells a part's kind when its name is not the one Excel gives it. */
+  protected _contentTypes?: DeclaredContentTypes;
+  /** The workbook part: the one the package's relationships name, or its content type or its name says it is. */
+  protected _workbookPartName?: string;
+  /** Which container the workbook part is, once read. */
+  protected _workbookContainer?: "xlsx" | "xlsb";
+  /**
+   * `_rels/.rels`, once read: the main part it names (`name`), the only part a main content type can make the workbook.
+   */
+  protected _packageMain?: { readonly name?: string };
   /** The binary workbook part, once read. Its presence is a prerequisite for decoding a binary sheet. */
   protected _xlsbWorkbook?: {
     readonly sheets?: readonly { name: string; state?: string; relId?: string }[];
@@ -611,18 +811,104 @@ export abstract class WorkbookReaderBase<
   }
 
   // Subclass implements storage strategy
-  abstract _storeWaitingWorksheet(sheetNo: string, entry: ZipEntry): Promise<TWaitingWorksheet>;
-  abstract _processWaitingWorksheets(
-    waitingWorksheets: TWaitingWorksheet[]
-  ): AsyncIterableIterator<WorksheetReadyEvent<TWorksheetReader>>;
+  abstract _storeWaitingWorksheet(
+    part: string,
+    isXlsb: boolean,
+    arrival: number,
+    entry: ZipEntry
+  ): Promise<TWaitingWorksheet>;
+  /**
+   * Wait until a part `_storeWaitingWorksheet` spooled is all spooled: a part past `maxBufferedWorksheetBytes`, or one
+   * the package says is damaged, fails here.
+   */
+  abstract _storedWritten(stored: TWaitingWorksheet): Promise<void>;
+  /**
+   * The bytes of a spooled part, once {@link _storedWritten} has said it is all spooled — read back once, and released
+   * when the read ends or is returned. A read left part-way is released by whoever holds the part (`cleanup`).
+   */
+  abstract _storedChunks(stored: TWaitingWorksheet): AsyncIterable<Uint8Array>;
 
-  /** Release every stored worksheet that provides a `cleanup`, and wait until each is gone. */
+  /** Spool a part as it arrives, numbered by its arrival. */
+  private _spool(part: string, isXlsb: boolean, entry: ZipEntry): Promise<TWaitingWorksheet> {
+    return this._storeWaitingWorksheet(part, isXlsb, this._arrivals++, entry);
+  }
+
+  /**
+   * Read the sheets that waited for what they need, each from its spool, in the order they arrived in the package. A
+   * sheet held until the walk could tell it was a sheet joins them after sheets that came after it, so they are put
+   * back in that order first.
+   */
+  private async *_processWaitingWorksheets(
+    waitingWorksheets: TWaitingWorksheet[]
+  ): AsyncIterableIterator<WorksheetReadyEvent<TWorksheetReader>> {
+    waitingWorksheets.sort((a, b) => a.arrival - b.arrival);
+    for (const ws of waitingWorksheets) {
+      // Spooling the sheet read its part through, so a damaged part fails here — reported as every reader does.
+      await this._storedWritten(ws);
+      const part = handOut(
+        this._readPart(this._storedChunks(ws)),
+        `worksheet ${this._sheetNoOf(ws.part) ?? ws.part}`
+      );
+      try {
+        yield* ws.isXlsb
+          ? this._parseXlsbWorksheet(part.chunks, ws.part)
+          : this._parseWorksheet(part.chunks, ws.part);
+      } finally {
+        // The spool goes now, so a reader not yet read says so if it is read later rather than waiting forever.
+        part.finish();
+        await ws.cleanup();
+      }
+    }
+  }
+
+  /**
+   * `[Content_Types].xml`, read before the walk from an input that can be read anywhere — bytes here, a file too in
+   * Node — so no part waits for it, wherever the package puts it. `undefined` for a stream, which only the walk can
+   * read, and for input that is not a readable ZIP package: the walk reports what it is in its own terms.
+   */
+  protected async _contentTypesAhead(input: TInput): Promise<DeclaredContentTypes | undefined> {
+    const bytes =
+      input instanceof Uint8Array
+        ? input
+        : input instanceof ArrayBuffer
+          ? new Uint8Array(input)
+          : undefined;
+    if (bytes === undefined) {
+      return undefined;
+    }
+    // Loaded only for the input that reads ahead.
+    const { createBufferReader } = await import("@archive/io/random-access");
+    return this._contentTypesFrom(createBufferReader(bytes));
+  }
+
+  /**
+   * `[Content_Types].xml`, from a package that can be read anywhere: found through the central directory, and only it
+   * inflated. `undefined` for a package that cannot be read — what made it fail is met again by the walk, which
+   * reports it as every reader does.
+   */
+  protected async _contentTypesFrom(
+    reader: RandomAccessReader
+  ): Promise<DeclaredContentTypes | undefined> {
+    try {
+      const { RemoteZipReader } = await import("@archive/unzip/remote-zip-reader");
+      const zip = await RemoteZipReader.fromReader(reader, {
+        maxEntrySize: this._maxEntrySize,
+        ...(this._checkCrc32 === undefined ? {} : { checkCrc32: this._checkCrc32 })
+      });
+      const entry = zip
+        .getEntries()
+        .find(candidate => canonicalPartName(candidate.path) === OOXML_PATHS.contentTypes);
+      return entry === undefined
+        ? undefined
+        : await readContentTypes([await zip.extractEntry(entry)]);
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** Release every stored part, and wait until each is gone. */
   protected async _cleanupWaitingWorksheets(waitingWorksheets: TWaitingWorksheet[]): Promise<void> {
-    await Promise.all(
-      (waitingWorksheets as { cleanup?: () => Promise<void> }[]).map(async ws => {
-        await ws?.cleanup?.();
-      })
-    );
+    await Promise.all(waitingWorksheets.map(ws => ws.cleanup()));
   }
 
   // Unified implementations using passed-in classes
@@ -698,15 +984,22 @@ export abstract class WorkbookReaderBase<
       // wholesale left `worksheets` unset, and an unset `worksheets` reads no sheet.
       this.options = resolveReaderOptions(options);
     }
+    this._beginRead(input || this.input);
+    this._contentTypes = await this._contentTypesAhead(input || this.input);
     const stream = (this.stream = this._getStream(input || this.input));
     this._yieldPoint = createYieldBudget();
     const waitingWorksheets: TWaitingWorksheet[] = [];
+    // The parts the walk held until it could tell them — see `_hold`; released however the read ends.
+    const held: TWaitingWorksheet[] = [];
 
     try {
-      for await (const event of this._parseEntries(stream)) {
+      for await (const event of this._parseEntries(stream, held)) {
         if (event.eventType === "waiting-worksheet") {
-          const stored = await this._storeWaitingWorksheet(event.sheetNo, event.entry);
+          const stored = await this._spool(event.part, event.isXlsb, event.entry);
           waitingWorksheets.push(stored);
+        } else if (event.eventType === "held-worksheet") {
+          // Spooled already, while the walk could not tell what it was: it waits as it is, and is not spooled again.
+          waitingWorksheets.push(event.stored);
         } else {
           yield event as ParseEvent<TWorksheetReader, THyperlinkReader>;
         }
@@ -716,8 +1009,46 @@ export abstract class WorkbookReaderBase<
       // On every way out — the end, an error, or a consumer leaving early,
       // which returns the generator and runs no `catch` — so a sheet stored
       // but never replayed does not leave its spool behind.
-      await this._cleanupWaitingWorksheets(waitingWorksheets);
+      // A held part that became a waiting sheet is in both lists, and released once.
+      await this._cleanupWaitingWorksheets([...new Set([...waitingWorksheets, ...held])]);
     }
+  }
+
+  /**
+   * Forget what an earlier `parse()` read: every decision the walk makes — which part is the workbook, which a sheet,
+   * what a sheet is numbered — rests on what it has read of this package, and a second read of another one was told
+   * by the first one's relationships.
+   */
+  private _beginRead(input: TInput): void {
+    this._source = typeof input === "string" ? input : "<input>";
+    this.styles = new StylesXform();
+    this.styles.init();
+    this.sharedStrings = undefined;
+    this.workbookRels = undefined;
+    this.properties = undefined;
+    this.model = undefined;
+    this.hasDynamicArrayMetadata = false;
+    this.dynamicArrayCmIndices = undefined;
+    this._totalBufferedBytes = 0;
+    this._arrivals = 0;
+    this._hyperlinkReadersBySheetNo = undefined;
+    this._workbookRelByPart = undefined;
+    this._partNames = packagePartNames(this._source);
+    this._contentTypes = undefined;
+    this._workbookPartName = undefined;
+    this._workbookContainer = undefined;
+    this._packageMain = undefined;
+    this._xlsbWorkbook = undefined;
+    this._xlsbSharedStrings = undefined;
+    this._xlsbNumberFormats = undefined;
+    this._xlsbKeptFormatIds = undefined;
+    this._sheetByRelId = undefined;
+    this._themeParts = new Map();
+    this._stylesRead = false;
+    this._xlsbColors = undefined;
+    this._xlsbCellStyle = undefined;
+    this._entriesRead = false;
+    this._colors = undefined;
   }
 
   private _emitEntry(payload: EntryPayload): void {
@@ -726,17 +1057,42 @@ export abstract class WorkbookReaderBase<
     }
   }
 
-  private async _parseRels(entry: IterableStreamLike<Uint8Array | string>): Promise<void> {
+  private async _parseRels(
+    relsName: string,
+    entry: IterableStreamLike<Uint8Array | string>
+  ): Promise<void> {
     const xform = new RelationshipsXform();
     this.workbookRels = await parseXformStream(xform, this._readPart(this._iterate(entry)));
+    this._workbookPartName ??= ownerOfRelationshipsPart(relsName);
 
-    // Build fast lookup for worksheet relationship ids.
-    this._workbookRelIdByTarget = Object.create(null) as Record<string, string>;
+    // Keyed by the part a target resolves to, as the buffered reader binds a `<sheet>`: OPC allows a relative
+    // (`worksheets/sheet1.xml`), dotted (`./worksheets/sheet1.xml`) or absolute (`/xl/worksheets/sheet1.xml`) target,
+    // and a sheet is looked up by the path it was read from rather than one rebuilt from its number. By `partKey`:
+    // these are read before most of the parts they name, so a name only the entry spells — `DATA.xml` for `data.xml`
+    // — cannot be respelt yet, and part names compare case-insensitively.
+    const related = new Map<string, WorkbookRelatedPart>();
     for (const rel of this.workbookRels ?? []) {
-      if (rel?.Target && rel?.Id) {
-        this._workbookRelIdByTarget[rel.Target] = rel.Id;
+      const part = this._workbookTarget(rel);
+      if (part !== undefined) {
+        related.set(partKey(part), { id: rel.Id || undefined, type: rel.Type ?? "" });
       }
     }
+    // Each worksheet is read as the number in its name when it has Excel's (`sheet3.xml` → 3), else the next one none
+    // of those uses.
+    const sheets = [...related].filter(([, rel]) => rel.type === RelType.Worksheet);
+    const used = new Set(sheets.map(([part]) => ownSheetNo(part)));
+    let next = 0;
+    for (const [part, rel] of sheets) {
+      let number = ownSheetNo(part);
+      if (number === undefined) {
+        do {
+          next++;
+        } while (used.has(next));
+        number = next;
+      }
+      related.set(part, { ...rel, sheetNo: String(number) });
+    }
+    this._workbookRelByPart = related;
   }
 
   private async _parseWorkbook(entry: IterableStreamLike<Uint8Array | string>): Promise<void> {
@@ -1044,17 +1400,136 @@ export abstract class WorkbookReaderBase<
     for await (const chunk of this._readPart(this._iterate(entry))) {
       text += typeof chunk === "string" ? chunk : decoder.decode(chunk, { stream: true });
     }
-    this._themeParts.set(path.toLowerCase(), text + decoder.decode());
+    this._themeParts.set(partKey(path), text + decoder.decode());
   }
 
-  /** The path of the part the workbook relates to as `type`, or `undefined` when it relates to none. */
+  /** The part a workbook relationship names, resolved from where the workbook part is — `undefined` for an external one. */
+  private _workbookTarget(rel: WorkbookRelationship | undefined): string | undefined {
+    return rel?.Target
+      ? this._partNames.resolveTarget(
+          this._workbookPartName ?? OOXML_PATHS.xlWorkbook,
+          rel.Target,
+          rel.TargetMode
+        )
+      : undefined;
+  }
+
+  /** The key (`partKey`) of the part the workbook relates to as `type`, or `undefined` when it relates to none. */
   private _workbookPart(type: string): string | undefined {
-    const relationship = this.workbookRels?.find(
-      rel => rel.Type === type && (rel as { TargetMode?: string }).TargetMode !== "External"
+    const part = this._workbookTarget(
+      this.workbookRels?.find(rel => rel.Type === type && rel.TargetMode !== "External")
     );
-    return relationship === undefined
+    return part === undefined ? undefined : partKey(part);
+  }
+
+  /** A part's declared content type, or `undefined` before `[Content_Types].xml` has been read. */
+  private _contentTypeOf(name: string): string | undefined {
+    const types = this._contentTypes;
+    if (types === undefined) {
+      return undefined;
+    }
+    return (
+      types.overrides.get(partKey(name)) ??
+      types.defaults[name.slice(name.lastIndexOf(".") + 1).toLowerCase()]
+    );
+  }
+
+  /**
+   * The number a worksheet part is read as: the one in its name when it has Excel's, else the one the workbook's
+   * relationships give it — see {@link _parseRels}. `undefined` until they are read, and for a part they do not name.
+   */
+  private _sheetNoOf(name: string): string | undefined {
+    const own = ownSheetNo(name);
+    return own === undefined ? this._workbookRelByPart?.get(partKey(name))?.sheetNo : String(own);
+  }
+
+  /**
+   * What the walk is to do with the part named `name`: its kind, `undefined` for a part it does not read, or
+   * `"undecided"` for one whose kind it cannot tell yet.
+   *
+   * By name first, as Excel names the parts, and that is the whole story for a package Excel wrote. A part named
+   * otherwise is told by its declared content type, which is what OPC says a part's format is — and a worksheet's
+   * relationships, which carry its hyperlinks, by its owner. Only a part with a name Excel never gives waits until
+   * `[Content_Types].xml` has been read — which a read of bytes or a file has done before the walk — and a sheet's
+   * relationships until the workbook's say which sheet's they are. `final` asks for the answer once the walk is over,
+   * when what cannot be told is not read.
+   */
+  private _kindOf(name: string, final: boolean): StreamedPartKind | "undecided" | undefined {
+    const byName = streamedPartKindByName(name);
+    if (byName?.kind === "hyperlinks") {
+      if (this.options.hyperlinks === "ignore") {
+        // Not read whatever it turns out to be: drained as it arrives, rather than held to be told.
+        return byName;
+      }
+      // A sheet's relationships are its hyperlinks only if the sheet is the workbook's: a stale `sheet1.xml.rels` beside
+      // a sheet nothing binds would give its links to whichever sheet is read as number 1.
+      const owner = this._partNames.resolve(ownerOfRelationshipsPart(name) ?? "");
+      if (this.workbookRels === undefined) {
+        return final ? undefined : "undecided";
+      }
+      return this._workbookRelByPart?.get(partKey(owner))?.type === RelType.Worksheet
+        ? byName
+        : undefined;
+    }
+    if (byName !== undefined) {
+      return byName;
+    }
+    if (isRelationshipsPart(name)) {
+      const owner = this._partNames.resolve(ownerOfRelationshipsPart(name) ?? "");
+      if (owner !== "" && partKey(owner) === partKey(this._workbookPartName ?? "")) {
+        return { kind: "workbookRels" };
+      }
+      const ownerKind = owner === "" ? undefined : this._kindOf(owner, final);
+      if (ownerKind === "undecided") {
+        return ownerKind;
+      }
+      if (ownerKind?.kind === "workbook") {
+        return { kind: "workbookRels" };
+      }
+      if (ownerKind?.kind === "worksheet" && ownerKind.container === "xlsx") {
+        const sheetNo = this._sheetNoOf(owner);
+        return sheetNo !== undefined
+          ? { kind: "hyperlinks", sheetNo }
+          : final
+            ? undefined
+            : "undecided";
+      }
+      return undefined;
+    }
+    const contentType = this._contentTypeOf(name);
+    if (contentType !== undefined) {
+      const byType = streamedPartKindByContentType(contentType);
+      if (byType?.kind !== "workbook") {
+        return byType;
+      }
+      // A main content type makes a part the workbook only if the package's relationships name it, as the buffered
+      // reader finds it (`workbookPartOf`): Excel declares the binary one as the default for every `.bin`, so by type
+      // alone each binary part the stream did not know by name was read as the workbook.
+      if (this._packageMain !== undefined) {
+        return partKey(name) === partKey(this._packageMain.name ?? "") ? byType : undefined;
+      }
+      return final ? undefined : "undecided";
+    }
+    // The relationships tell as surely: the package's name the workbook part, and the workbook's every other part this
+    // reader reads. Once they are read, a part they do not name is not one of those, whatever it is called. Only the
+    // workbook part's container needs its content type, which it is held for.
+    if (partKey(name) === partKey(this._workbookPartName ?? "")) {
+      return final ? undefined : "undecided";
+    }
+    if (this.workbookRels !== undefined) {
+      const type = this._workbookRelByPart?.get(partKey(name))?.type;
+      const related = type === undefined ? undefined : RELATED_KIND.get(type);
+      if (related === undefined) {
+        return undefined;
+      }
+      const container = this._workbookContainer;
+      return container !== undefined ? related(container) : final ? undefined : "undecided";
+    }
+    // Before either is read, a part Excel names as a kind this reader does not read — a drawing, a chart, a macro
+    // project, a medium — is not read, and need not wait to be told so.
+    return final || this._contentTypes !== undefined || isExcelPartName(name)
       ? undefined
-      : resolveRelTarget("xl/", relationship.Target).toLowerCase();
+      : "undecided";
   }
 
   /**
@@ -1126,12 +1601,13 @@ export abstract class WorkbookReaderBase<
    * it grows with the workbook's sheets and defined names, and is not always small.
    */
   protected async _parseXlsbWorkbook(
-    entry: IterableStreamLike<Uint8Array | string>
+    entry: IterableStreamLike<Uint8Array | string>,
+    part: string
   ): Promise<void> {
     this._emitEntry({ type: "workbook" });
     const { createWorkbookPartReader } = await import("@excel/xlsb/read/parts");
-    const reader = createWorkbookPartReader(XLSB_PATHS.workbook);
-    await this._readXlsbRecords(entry, XLSB_PATHS.workbook, record => reader.add(record));
+    const reader = createWorkbookPartReader(part);
+    await this._readXlsbRecords(entry, part, record => reader.add(record));
     this._xlsbWorkbook = (await runStepsPaced(reader.finish(), this._yieldPoint)) as never;
   }
 
@@ -1143,24 +1619,28 @@ export abstract class WorkbookReaderBase<
    * rather than by cells — the same position the XML streaming reader is in.
    */
   protected async _parseXlsbSharedStrings(
-    entry: IterableStreamLike<Uint8Array | string>
+    entry: IterableStreamLike<Uint8Array | string>,
+    part: string
   ): Promise<void> {
     const { createSharedStringsReader } = await import("@excel/xlsb/read/parts");
-    const reader = createSharedStringsReader(XLSB_PATHS.sharedStrings);
-    await this._readXlsbRecords(entry, XLSB_PATHS.sharedStrings, record => reader.add(record));
+    const reader = createSharedStringsReader(part);
+    await this._readXlsbRecords(entry, part, record => reader.add(record));
     this._xlsbSharedStrings = reader.finish().texts;
   }
 
   /** The style table, for the number formats that turn a serial into a date. */
-  protected async _parseXlsbStyles(entry: IterableStreamLike<Uint8Array | string>): Promise<void> {
+  protected async _parseXlsbStyles(
+    entry: IterableStreamLike<Uint8Array | string>,
+    part: string
+  ): Promise<void> {
     // Load-bearing, despite rolldown reporting `INEFFECTIVE_DYNAMIC_IMPORT`: the streaming *writer*
     // imports this module statically (its `StreamedXlsbWorksheet` is built in a synchronous
     // constructor, so it has no choice), which is why the module cannot move into a chunk of its
     // own. It is still absent from a reader-only bundle — measured on
     // `console.log(Stream.WorkbookReader)` — and that is the consumer this protects.
     const { createStylesReader } = await import("@excel/xlsb/styles");
-    const reader = createStylesReader(XLSB_PATHS.styles);
-    await this._readXlsbRecords(entry, XLSB_PATHS.styles, record => reader.add(record));
+    const reader = createStylesReader(part);
+    await this._readXlsbRecords(entry, part, record => reader.add(record));
     const table = reader.finish();
     this._xlsbNumberFormats = table.numberFormats;
     this._xlsbKeptFormatIds = table.numberFormatIds;
@@ -1213,8 +1693,23 @@ export abstract class WorkbookReaderBase<
    */
   protected *_parseXlsbWorksheet(
     iterator: AsyncIterable<unknown>,
-    sheetNo: string
+    part: string
   ): IterableIterator<WorksheetReadyEvent<TWorksheetReader>> {
+    // **By relationship, not by position.** `sheets[n - 1]` looks right and is wrong: a package numbers its worksheet
+    // parts independently of the bundle, so a workbook with a chartsheet among its sheets has a hole in the worksheet
+    // numbering and every sheet after it takes the previous one's name. The buffered reader carries the same warning
+    // for the same file — `any_sheets.xlsb` is where it was found.
+    const bound = this._worksheetBinding(part);
+    const declared =
+      bound === undefined
+        ? undefined
+        : this._xlsbWorkbook?.sheets?.find(sheet => sheet.relId === bound.relId);
+    if (bound === undefined || declared === undefined) {
+      // No `<sheet>` of the workbook's binds the part, so it is no sheet of the workbook — the buffered reader drops it
+      // for the same reason, and Excel does not show it. Left unread, it is drained as any part not asked for is.
+      return;
+    }
+    const { sheetNo } = bound;
     this._emitEntry({ type: "worksheet", id: sheetNo });
     const sheetNoNumber = parseInt(sheetNo, 10);
     const reader = new XlsbWorksheetReader({
@@ -1233,31 +1728,29 @@ export abstract class WorkbookReaderBase<
         ? {}
         : { date1904: this._xlsbWorkbook.date1904 }),
       ...(this._xlsbCellStyle === undefined ? {} : { cellStyle: this._xlsbCellStyle }),
-      part: `xl/worksheets/sheet${sheetNo}.bin`
+      // As the package spells it, for an error to name what is in the file.
+      part: this._partNames.declaredName(part)
     };
     (reader as { sheetNo?: number }).sheetNo = sheetNoNumber;
-    // **By relationship, not by position.** `sheets[n - 1]` looks right and is wrong: a package numbers its worksheet
-    // parts independently of the bundle, so a workbook with a chartsheet among its sheets has a hole in the worksheet
-    // numbering and every sheet after it takes the previous one's name. The buffered reader carries the same warning
-    // for the same file — `any_sheets.xlsb` is where it was found.
-    const relId = this._workbookRelIdByTarget?.[`worksheets/sheet${sheetNo}.bin`];
-    const declared =
-      relId === undefined
-        ? undefined
-        : this._xlsbWorkbook?.sheets?.find(sheet => sheet.relId === relId);
-    if (declared !== undefined) {
-      reader.name = declared.name;
-      if (declared.state !== undefined) {
-        reader.state = declared.state as never;
-      }
+    reader.name = declared.name;
+    if (declared.state !== undefined) {
+      reader.state = declared.state as never;
     }
     yield { eventType: "worksheet", value: reader as unknown as TWorksheetReader };
   }
 
   protected *_parseWorksheet(
     iterator: AsyncIterable<unknown>,
-    sheetNo: string
+    part: string
   ): IterableIterator<WorksheetReadyEvent<TWorksheetReader>> {
+    const bound = this._worksheetBinding(part);
+    const matchingSheet = bound === undefined ? undefined : this._sheetByRelId?.[bound.relId];
+    if (bound === undefined || matchingSheet === undefined) {
+      // No `<sheet>` of the workbook's binds the part, so it is no sheet of the workbook — the buffered reader drops it
+      // for the same reason, and Excel does not show it. Left unread, it is drained as any part not asked for is.
+      return;
+    }
+    const { sheetNo } = bound;
     this._emitEntry({ type: "worksheet", id: sheetNo });
     const sheetNoNumber = parseInt(sheetNo, 10);
     const worksheetReader = this._createWorksheetReader({
@@ -1266,20 +1759,29 @@ export abstract class WorkbookReaderBase<
       options: this.options as InternalWorksheetOptions
     });
 
-    // Preserve original sheet index from the zip path. `worksheetReader.id` may be remapped
-    // later using workbook metadata.
+    // The number the part is read as — see `_sheetNoOf`. `worksheetReader.id` is the workbook's own.
     (worksheetReader as { sheetNo?: number }).sheetNo = sheetNoNumber;
+    // As the package spells it, for an error to name what is in the file.
+    (worksheetReader as { part?: string }).part = this._partNames.declaredName(part);
+    worksheetReader.id = matchingSheet.id;
+    worksheetReader.name = matchingSheet.name;
+    worksheetReader.state = matchingSheet.state;
+    yield { eventType: "worksheet", value: worksheetReader };
+  }
 
-    const relId = this._workbookRelIdByTarget?.[worksheetRelTarget(sheetNo)];
-    const matchingSheet = relId ? this._sheetByRelId?.[relId] : undefined;
-    if (matchingSheet) {
-      worksheetReader.id = matchingSheet.id;
-      worksheetReader.name = matchingSheet.name;
-      worksheetReader.state = matchingSheet.state;
-    }
-    if (this.options.worksheets === "emit") {
-      yield { eventType: "worksheet", value: worksheetReader };
-    }
+  /**
+   * The relationship the workbook binds `part` to a `<sheet>` by, and the number the part is read as — `undefined`
+   * unless the workbook relates to it as a worksheet: a part related as a chartsheet, or as anything else, is no
+   * worksheet whatever its content type, as the buffered reader reads it.
+   */
+  private _worksheetBinding(
+    part: string
+  ): { readonly relId: string; readonly sheetNo: string } | undefined {
+    const rel = this._workbookRelByPart?.get(partKey(part));
+    const sheetNo = this._sheetNoOf(part);
+    return rel?.type === RelType.Worksheet && rel.id !== undefined && sheetNo !== undefined
+      ? { relId: rel.id, sheetNo }
+      : undefined;
   }
 
   protected async *_parseHyperlinks(
@@ -1311,9 +1813,239 @@ export abstract class WorkbookReaderBase<
     }
   }
 
-  protected async *_parseEntries(
-    source: Readable
+  /** Read a part the walk has met as `kind` — or, with `undefined`, pass over it. */
+  private async *_readEntry(
+    entry: ZipEntry,
+    name: string,
+    kind: StreamedPartKind | undefined
   ): AsyncIterableIterator<ParseEvent<TWorksheetReader, THyperlinkReader> | WaitingWorksheetEntry> {
+    if (kind === undefined || !this._reads(kind)) {
+      entry.autodrain();
+      return;
+    }
+    const bounded = (): Transform => boundedPart(entry, this._maxEntrySize);
+    switch (kind.kind) {
+      case "contentTypes":
+        this._contentTypes = await readContentTypes(this._readPart(this._iterate(bounded())));
+        return;
+      case "packageRels": {
+        // What the package's main part is called: the workbook's relationships resolve from it.
+        const relationships = await parseXformStream(
+          new RelationshipsXform(),
+          this._readPart(this._iterate(bounded()))
+        );
+        const main = (relationships as WorkbookRelationship[] | undefined)?.find(
+          rel => rel.Type === RelType.OfficeDocument
+        );
+        const mainName =
+          main?.Target === undefined
+            ? undefined
+            : this._partNames.resolveTarget("", main.Target, main.TargetMode);
+        this._packageMain = { name: mainName };
+        this._workbookPartName ??= mainName;
+        return;
+      }
+      case "workbookRels":
+        await this._parseRels(name, bounded());
+        return;
+      case "workbook":
+        this._workbookPartName = name;
+        this._workbookContainer = kind.container;
+        await (kind.container === "xlsb"
+          ? this._parseXlsbWorkbook(bounded(), this._partNames.declaredName(name))
+          : this._parseWorkbook(bounded()));
+        return;
+      case "sharedStrings":
+        if (kind.container === "xlsb") {
+          await this._parseXlsbSharedStrings(bounded(), this._partNames.declaredName(name));
+          return;
+        }
+        for await (const item of this._parseSharedStrings(bounded())) {
+          yield { eventType: "shared-strings", value: item };
+        }
+        return;
+      case "styles":
+        await (kind.container === "xlsb"
+          ? this._parseXlsbStyles(bounded(), this._partNames.declaredName(name))
+          : this._parseStyles(bounded()));
+        return;
+      case "metadata":
+        await this._parseMetadata(bounded());
+        return;
+      case "theme":
+        await this._parseTheme(name, bounded());
+        return;
+      case "worksheet": {
+        // One that is handed out is drained once the caller moves past it — see `handOut`.
+        if (!this._worksheetReady(kind.container)) {
+          yield {
+            eventType: "waiting-worksheet",
+            part: name,
+            isXlsb: kind.container === "xlsb",
+            entry
+          };
+          return;
+        }
+        const part = handOut(
+          this._readPart(this._iterate(entry)),
+          `worksheet ${this._sheetNoOf(name) ?? name}`
+        );
+        yield* kind.container === "xlsb"
+          ? this._parseXlsbWorksheet(part.chunks, name)
+          : this._parseWorksheet(part.chunks, name);
+        await releasePart(entry, part, false);
+        return;
+      }
+      case "hyperlinks": {
+        const part = handOut(
+          this._readPart(this._iterate(bounded())),
+          `the hyperlinks of sheet ${kind.sheetNo}`
+        );
+        yield* this._parseHyperlinks(part.chunks, kind.sheetNo);
+        await releasePart(entry, part, true);
+        return;
+      }
+    }
+  }
+
+  /**
+   * Whether this read reads a part of `kind` at all, by its options: one it does not is drained as it arrives, and
+   * released unread if it was held.
+   */
+  private _reads(kind: StreamedPartKind): boolean {
+    switch (kind.kind) {
+      case "contentTypes":
+        // Read ahead, before the walk — see `_contentTypesAhead`.
+        return this._contentTypes === undefined;
+      case "theme":
+        return this.options.styles === "cache";
+      case "worksheet":
+        return this.options.worksheets === "emit";
+      case "hyperlinks":
+        return this.options.hyperlinks !== "ignore";
+      default:
+        return true;
+    }
+  }
+
+  /**
+   * Whether a worksheet of `container` can be read as it arrives, or has to wait. The same prerequisites for both
+   * containers. A binary cell record holds an index into the shared-string table rather than a string, so a sheet that
+   * arrives first has to be spooled and come back later; an XML sheet waits for the shared strings only when they are
+   * cached. Both wait for the workbook's relationships and its part, which are what bind the sheet to its `<sheet>` —
+   * its name and state; a sheet read before them streamed as `SheetN`. With `styles: "cache"` the formatting too: Excel
+   * writes the styles part after the sheets, and a sheet read first handed out every cell with no style — dates as
+   * serial numbers.
+   */
+  private _worksheetReady(container: "xlsx" | "xlsb"): boolean {
+    return container === "xlsb"
+      ? !!this.workbookRels &&
+          this._xlsbSharedStrings !== undefined &&
+          !!this._xlsbWorkbook &&
+          this._formattingRead()
+      : !!this.workbookRels &&
+          !!this.model &&
+          (this.options.sharedStrings !== "cache" || !!this.sharedStrings) &&
+          this._formattingRead();
+  }
+
+  /**
+   * Keep a part the walk cannot tell the kind of yet, to read once it can — spooled as a sheet that arrives before
+   * what it needs is: to a file in Node, in memory in a browser, within `maxBufferedWorksheetBytes`. Two kinds of part
+   * come here, both from a stream read: one named as Excel never names a part, whose content types come after it (a
+   * read of bytes or a file reads them first — `_contentTypesAhead`); and, with hyperlinks read, a sheet's
+   * relationships ahead of the workbook's, which say whether the sheet is the workbook's.
+   */
+  private async _hold(
+    entry: ZipEntry,
+    name: string,
+    held: TWaitingWorksheet[]
+  ): Promise<HeldEntry<TWaitingWorksheet>> {
+    const stored = await this._spool(name, false, entry);
+    held.push(stored);
+    return { path: entry.path, stored };
+  }
+
+  /**
+   * Read the held parts that can be told now — each read telling more, as the workbook's relationships say which sheet
+   * a sheet's relationships belong to — and return those that cannot. With `final`, what is left once nothing more can
+   * be told is read as what it is once every part is reached.
+   */
+  private async *_readHeld(
+    held: HeldEntry<TWaitingWorksheet>[],
+    final: boolean,
+    track: (replayed: ZipEntry) => void
+  ): AsyncGenerator<
+    | ParseEvent<TWorksheetReader, THyperlinkReader>
+    | WaitingWorksheetEntry
+    | HeldWorksheetEntry<TWaitingWorksheet>,
+    HeldEntry<TWaitingWorksheet>[]
+  > {
+    let waiting = held;
+    for (let told = true; told && waiting.length > 0;) {
+      told = false;
+      const still: HeldEntry<TWaitingWorksheet>[] = [];
+      for (const entry of waiting) {
+        const kind = this._kindOf(entry.stored.part, false);
+        if (kind === "undecided") {
+          still.push(entry);
+          continue;
+        }
+        told = true;
+        yield* this._readHeldEntry(entry, kind, track);
+      }
+      waiting = still;
+    }
+    if (!final) {
+      return waiting;
+    }
+    for (const entry of waiting) {
+      yield* this._readHeldEntry(
+        entry,
+        this._kindOf(entry.stored.part, true) as StreamedPartKind | undefined,
+        track
+      );
+    }
+    return [];
+  }
+
+  /** Read a held part as `kind`: from its spool, or — a part the read does not read — released unread. */
+  private async *_readHeldEntry(
+    entry: HeldEntry<TWaitingWorksheet>,
+    kind: StreamedPartKind | undefined,
+    track: (replayed: ZipEntry) => void
+  ): AsyncGenerator<
+    | ParseEvent<TWorksheetReader, THyperlinkReader>
+    | WaitingWorksheetEntry
+    | HeldWorksheetEntry<TWaitingWorksheet>
+  > {
+    // A part that failed to spool fails the read here, as a sheet that did does.
+    await this._storedWritten(entry.stored);
+    if (kind === undefined || !this._reads(kind)) {
+      await entry.stored.cleanup();
+      return;
+    }
+    if (kind.kind === "worksheet" && !this._worksheetReady(kind.container)) {
+      // A sheet that still waits for what it needs waits in the spool it is in, counted once.
+      entry.stored.isXlsb = kind.container === "xlsb";
+      yield { eventType: "held-worksheet", stored: entry.stored };
+      return;
+    }
+    const replayed = replayEntry(entry.path, this._storedChunks(entry.stored), () =>
+      entry.stored.cleanup()
+    );
+    track(replayed);
+    yield* this._readEntry(replayed, entry.stored.part, kind);
+  }
+
+  protected async *_parseEntries(
+    source: Readable,
+    spools: TWaitingWorksheet[]
+  ): AsyncIterableIterator<
+    | ParseEvent<TWorksheetReader, THyperlinkReader>
+    | WaitingWorksheetEntry
+    | HeldWorksheetEntry<TWaitingWorksheet>
+  > {
     // An OLE compound file — an encrypted workbook, a legacy .xls — never reaches the ZIP parser: it is reported as
     // what it is (`ExcelEncryptedError`) rather than as a ZIP without a central directory.
     // An encrypted workbook is collected, decrypted with `options.password`, and its package parsed.
@@ -1361,142 +2093,36 @@ export abstract class WorkbookReaderBase<
     });
     stream.pipe(zip);
 
-    const emitWorksheets = this.options.worksheets === "emit";
+    const partNames = this._partNames;
+    // Parts met before what tells their kind: held, and read once the walk has been told — see `_kindOf`.
+    let held: HeldEntry<TWaitingWorksheet>[] = [];
     let current: ZipEntry | undefined;
     let completed = false;
     try {
       for await (const entry of this._iterate(zip)) {
         current = entry;
-        let sheetNo;
-        const normalizedPath = normalizeZipPath(entry.path);
-
-        switch (normalizedPath) {
-          case OOXML_PATHS.rootRels:
-            break;
-          case OOXML_PATHS.xlWorkbookRels:
-            await this._parseRels(boundedPart(entry, this._maxEntrySize));
-            break;
-          case OOXML_PATHS.xlWorkbook:
-            await this._parseWorkbook(boundedPart(entry, this._maxEntrySize));
-            break;
-          case OOXML_PATHS.xlSharedStrings:
-            for await (const item of this._parseSharedStrings(
-              boundedPart(entry, this._maxEntrySize)
-            )) {
-              yield { eventType: "shared-strings", value: item };
-            }
-            break;
-          case OOXML_PATHS.xlStyles:
-            await this._parseStyles(boundedPart(entry, this._maxEntrySize));
-            break;
-          case OOXML_PATHS.xlMetadata:
-            await this._parseMetadata(boundedPart(entry, this._maxEntrySize));
-            break;
-          // **The binary package's three prerequisite parts.**
-          //
-          // Handled beside their XML counterparts rather than in a separate reader, because the thing that differs is
-          // how a part is decoded and not how the package is walked: the ZIP iteration, the relationship resolution and
-          // the `waiting-worksheet` spooling that copes with shared strings arriving *after* a sheet are all the same
-          // problem in both containers, and were already solved here for one of them.
-          default:
-            if (normalizedPath.toLowerCase() === "xl/_rels/workbook.bin.rels") {
-              await this._parseRels(boundedPart(entry, this._maxEntrySize));
-              continue;
-            }
-
-            if (
-              this.options.styles === "cache" &&
-              /^xl\/theme\/[^/]+\.xml$/i.test(normalizedPath)
-            ) {
-              await this._parseTheme(normalizedPath, boundedPart(entry, this._maxEntrySize));
-              continue;
-            }
-
-            switch (xlsbPartKind(normalizedPath)) {
-              case "workbook":
-                await this._parseXlsbWorkbook(boundedPart(entry, this._maxEntrySize));
-                continue;
-              case "sharedStrings":
-                await this._parseXlsbSharedStrings(boundedPart(entry, this._maxEntrySize));
-                continue;
-              case "styles":
-                await this._parseXlsbStyles(boundedPart(entry, this._maxEntrySize));
-                continue;
-              default:
-                break;
-            }
-
-            // A part the caller has not asked for is not opened at all: it falls through to `autodrain`. One that
-            // is handed out is drained once the caller moves past it — see `handOut`.
-            sheetNo = emitWorksheets ? getXlsbWorksheetNo(normalizedPath)?.toString() : undefined;
-            if (sheetNo) {
-              // The same prerequisite test the XML branch makes, for the same reason: a cell record holds an index into
-              // the shared-string table rather than a string, so a sheet that arrives first has to be spooled and come
-              // back later. `_storeWaitingWorksheet` is shared.
-              if (
-                this._xlsbSharedStrings !== undefined &&
-                !!this._xlsbWorkbook &&
-                this._formattingRead()
-              ) {
-                const part = handOut(this._readPart(this._iterate(entry)), `worksheet ${sheetNo}`);
-                yield* this._parseXlsbWorksheet(part.chunks, sheetNo);
-                await releasePart(entry, part, false);
-                continue;
-              }
-              yield { eventType: "waiting-worksheet", sheetNo, entry };
-              continue;
-            }
-
-            sheetNo = emitWorksheets
-              ? getWorksheetNoFromWorksheetPath(normalizedPath)?.toString()
-              : undefined;
-            if (sheetNo) {
-              // Performance: only wait for sharedStrings when they are actually needed.
-              // Also require workbook.xml to be parsed so worksheet name, id, and state
-              // can be resolved from workbook metadata before the worksheet event fires.
-              // With `styles: "cache"` the formatting too: Excel writes the styles part after the sheets, and a sheet
-              // read first handed out every cell with no style — dates as serial numbers.
-              const hasPrerequisites =
-                !!this.workbookRels &&
-                !!this.model &&
-                (this.options.sharedStrings !== "cache" || !!this.sharedStrings) &&
-                this._formattingRead();
-              if (hasPrerequisites) {
-                const part = handOut(this._readPart(this._iterate(entry)), `worksheet ${sheetNo}`);
-                yield* this._parseWorksheet(part.chunks, sheetNo);
-                await releasePart(entry, part, false);
-                continue;
-              } else {
-                yield { eventType: "waiting-worksheet", sheetNo, entry };
-                continue;
-              }
-            }
-
-            sheetNo = getWorksheetNoFromWorksheetRelsPath(normalizedPath)?.toString();
-            if (
-              sheetNo &&
-              (this.options.hyperlinks === "cache" || this.options.hyperlinks === "emit")
-            ) {
-              const source = boundedPart(entry, this._maxEntrySize);
-              const part = handOut(
-                this._readPart(this._iterate(source)),
-                `the hyperlinks of sheet ${sheetNo}`
-              );
-              yield* this._parseHyperlinks(part.chunks, sheetNo);
-              await releasePart(entry, part, true);
-              continue;
-            }
-            break;
+        const name = partNames.add(entry.path);
+        const kind = this._kindOf(name, false);
+        if (kind === "undecided") {
+          held.push(await this._hold(entry, name, spools));
+          continue;
         }
-        entry.autodrain();
+        yield* this._readEntry(entry, name, kind);
+        if (held.length > 0 && kind !== undefined && TELLING_KINDS.has(kind.kind)) {
+          // What this part told may tell a held part, which is read now, in the walk, rather than after it: a sheet's
+          // hyperlinks held for the workbook's relationships are wanted before the sheet they belong to is read.
+          held = yield* this._readHeld(held, false, replayed => (current = replayed));
+        }
       }
+      // What is still held once every part is reached is read as what it is by then.
+      yield* this._readHeld(held, true, replayed => (current = replayed));
       completed = true;
       this._entriesRead = true;
       // Sheets are spooled until the workbook part names them, so none has been handed out yet: a package that never
       // delivered one is not a workbook, as `Workbook.read` reports it, rather than a read that ends with nothing.
       if (!this.model && !this._xlsbWorkbook) {
         throw new ExcelPackageError(
-          "<input>",
+          this._source,
           "not-a-workbook",
           `the package has neither ${OOXML_PATHS.xlWorkbook} nor ${XLSB_PATHS.workbook}, so it is not a workbook — it ` +
             `may be another kind of Office document (a .docx or .pptx), or a workbook that lost its workbook part`
@@ -1504,7 +2130,8 @@ export abstract class WorkbookReaderBase<
       }
     } catch (error) {
       // The part boundary: a position the part's content puts outside the grid is the part's `XlsxParseError`.
-      throw current === undefined ? error : xlsxPartError(error, normalizeZipPath(current.path));
+      // Named as the package spells it, for the caller to find in the file.
+      throw current === undefined ? error : xlsxPartError(error, current.path.replace(/^\/+/, ""));
     } finally {
       if (!completed) {
         abandonPackage(stream, zip, current);
@@ -1525,18 +2152,8 @@ export const WorkbookReaderOptionsSchema = {
 // Browser-compatible WorkbookReader (buffers waiting worksheets in memory)
 // ============================================================================
 
-interface WaitingWorksheet {
-  sheetNo: string;
+interface WaitingWorksheet extends StoredPart {
   data: Uint8Array[];
-  /**
-   * Whether the spooled bytes are BIFF12 rather than XML.
-   *
-   * **The Node variant recorded this and the browser one did not.** A worksheet is spooled when the ZIP delivers it
-   * before the workbook or shared strings it depends on, and the browser's replay called `_parseWorksheet`
-   * unconditionally — so a legally-ordered XLSB whose sheet comes first had its BIFF12 records handed to an XML parser.
-   * The Node path dispatches on exactly this field, which is why the two behaved differently on the same file.
-   */
-  isXlsb: boolean;
 }
 
 /**
@@ -1553,7 +2170,12 @@ class WorkbookReader extends WorkbookReaderBase<
     super(input, options, WorksheetReader, HyperlinkReader);
   }
 
-  async _storeWaitingWorksheet(sheetNo: string, entry: ZipEntry): Promise<WaitingWorksheet> {
+  async _storeWaitingWorksheet(
+    part: string,
+    isXlsb: boolean,
+    arrival: number,
+    entry: ZipEntry
+  ): Promise<WaitingWorksheet> {
     const chunks: Uint8Array[] = [];
     const encoder = new TextEncoder();
     for await (const chunk of this._iterate(entry)) {
@@ -1568,7 +2190,7 @@ class WorkbookReader extends WorkbookReaderBase<
       this._totalBufferedBytes += bytes.length;
       if (this._totalBufferedBytes > this._maxBufferedBytes) {
         throw new ExcelFileError(
-          "<ReadableStream>",
+          this._source,
           "read",
           `Buffered worksheet data exceeds limit of ${this._maxBufferedBytes} bytes. ` +
             "The XLSX file may be malicious (adversarial ZIP entry ordering) or too large " +
@@ -1577,22 +2199,24 @@ class WorkbookReader extends WorkbookReaderBase<
       }
       chunks.push(bytes);
     }
-    // `.bin` is the container's own marker, and it is the same test the Node variant applies.
-    return { sheetNo, data: chunks, isXlsb: /\.bin$/i.test(entry.path) };
+    return {
+      part,
+      data: chunks,
+      isXlsb,
+      arrival,
+      cleanup: async () => {
+        chunks.length = 0;
+      }
+    };
   }
 
-  async *_processWaitingWorksheets(
-    waitingWorksheets: WaitingWorksheet[]
-  ): AsyncIterableIterator<WorksheetReadyEvent<WorksheetReader>> {
-    for (const ws of waitingWorksheets) {
-      const part = handOut(this._readPart(ws.data), `worksheet ${ws.sheetNo}`);
-      yield* ws.isXlsb
-        ? this._parseXlsbWorksheet(part.chunks, ws.sheetNo)
-        : this._parseWorksheet(part.chunks, ws.sheetNo);
-      // Released as the Node variant's spool file is, so a sheet read out of order fails the same way on both.
-      part.finish();
-      ws.data.length = 0;
-    }
+  async _storedWritten(): Promise<void> {
+    // Held in memory as it is read, so a failure — the limit, a damaged part — failed the spooling itself.
+  }
+
+  async *_storedChunks(stored: WaitingWorksheet): AsyncIterable<Uint8Array> {
+    yield* stored.data;
+    stored.data.length = 0;
   }
 }
 

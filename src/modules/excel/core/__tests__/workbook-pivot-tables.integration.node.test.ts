@@ -2531,9 +2531,9 @@ describe("Workbook", () => {
       });
     });
 
-    describe("R9-B8: pivotCacheDefinitionRels parsing optimization", () => {
-      it("roundtrips correctly without parsing cache definition rels", async () => {
-        // Verify that skipping cache def rels parsing doesn't break roundtrip
+    describe("pivot cache definition relationships", () => {
+      it("pair each cache with its records, and roundtrip", async () => {
+        // A cache definition's relationships name its records part, which is how the reader pairs the two.
         const workbook = Workbook.create();
         const source = Workbook.addWorksheet(workbook, "Data");
         Row.addMany(source, TEST_DATA);
@@ -2546,10 +2546,9 @@ describe("Workbook", () => {
           metric: "sum"
         });
 
-        const filepath = testFilePath("r9-b8-rels-skip.test");
+        const filepath = testFilePath("pivot-cache-definition-rels.test");
         await Workbook.writeFile(workbook, filepath);
 
-        // Load (this will skip parsing cache def rels per R9-B8)
         const loaded = Workbook.create();
         await Workbook.readFile(loaded, filepath);
 

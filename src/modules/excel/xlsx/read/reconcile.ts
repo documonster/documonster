@@ -220,12 +220,15 @@ export async function reconcile(model: any, options?: XlsxOptions): Promise<void
       );
       throw xlsxPartError(error, path ?? worksheetPath(worksheet.sheetNo));
     }
-    // Attach any threaded comments that arrived in a separate
-    // `xl/threadedComments/threadedComment{N}.xml` part. The sheet
-    // index in that path maps to `worksheet.sheetNo`, not
-    // `worksheet.id` — Excel uses the package-relative file number,
-    // same as classic `xl/comments{N}.xml`.
-    const threaded = model.threadedCommentsByIndex?.[worksheet.sheetNo];
+    // Attach the threaded comments the sheet relates to. Excel numbers the part after the sheet's own part, but the
+    // relationship is what says whose they are — a package that numbers them otherwise gave one sheet another's, and
+    // a sheet relating to none has none.
+    const threadedRel = (model.worksheetRels[worksheet.sheetNo] as any[] | undefined)?.find(
+      rel => rel.Type === RelType.ThreadedComments && rel.TargetMode !== "External"
+    );
+    const threadedNo = numberIn(threadedRel?.Target, /threadedComment(\d+)\.xml$/);
+    const threaded =
+      threadedNo === undefined ? undefined : model.threadedCommentsByIndex?.[threadedNo];
     if (threaded) {
       worksheet.threadedComments = threaded;
     }
@@ -332,6 +335,8 @@ export async function reconcile(model: any, options?: XlsxOptions): Promise<void
   // drawings are untouched — this reconcile only moves bytes for
   // chart-overlay parts.
   reconcileChartUserShapes(model);
+  reconcileChartSidecars(model, model.chartRels, "chartStyles", "chartColors", "");
+  reconcileChartSidecars(model, model.chartExRels, "chartExStyles", "chartExColors", "Ex");
   reconcileMediaTargets(model, model.chartRels);
   reconcileMediaTargets(model, model.drawingRels);
 
@@ -392,6 +397,7 @@ export async function reconcile(model: any, options?: XlsxOptions): Promise<void
   delete model.vmlDrawings;
   delete model.ctrlProps;
   delete model.pivotTableRels;
+  delete model.pivotCacheDefinitionRels;
   delete model.metadata;
   // Internal-only scratch fields consumed by reconcileExternalLinks.
   delete model.externalReferences;
@@ -401,6 +407,54 @@ export async function reconcile(model: any, options?: XlsxOptions): Promise<void
   delete model.chartsheetsList;
   // A table the file names `T2` is stored as `_T2`; its formulas are read as naming it that way too.
   restateRenamedTableReferences(model);
+}
+
+/** The number in `target` that `pattern` captures, or `undefined`. */
+function numberIn(target: string | undefined, pattern: RegExp): number | undefined {
+  const match = target === undefined ? null : pattern.exec(target);
+  return match === null ? undefined : parseInt(match[1]!, 10);
+}
+
+/**
+ * Key each chart's style and colour parts by the chart, as the workbook model keys them.
+ *
+ * The reader keys them by their own number, and the model pairs a chart with the style of the same number. Excel
+ * numbers them so, but the chart's relationships are what say which is whose: a package numbering them otherwise gave
+ * one chart another's style. A chart with no such relationship keeps the part of its own number, as before.
+ */
+function reconcileChartSidecars(
+  model: any,
+  relsMap: Record<string, { Type?: string; Target?: string }[]> | undefined,
+  stylesKey: string,
+  colorsKey: string,
+  suffix: "" | "Ex"
+): void {
+  for (const [key, type, stem] of [
+    [stylesKey, RelType.ChartStyle, "style"],
+    [colorsKey, RelType.ChartColors, "colors"]
+  ] as const) {
+    const byNumber = model[key] as Record<number, Uint8Array> | undefined;
+    if (byNumber === undefined || Object.keys(byNumber).length === 0) {
+      continue;
+    }
+    const byChart: Record<number, Uint8Array> = {};
+    const claimed = new Set<number>();
+    const named = new RegExp(`${stem}${suffix}(\\d+)\\.xml$`);
+    for (const [chart, rels] of Object.entries(relsMap ?? {})) {
+      const rel = rels?.find(candidate => candidate.Type === type);
+      const number = numberIn(rel?.Target, named);
+      if (number !== undefined && byNumber[number] !== undefined) {
+        byChart[Number(chart)] = byNumber[number];
+        claimed.add(number);
+      }
+    }
+    for (const [number, bytes] of Object.entries(byNumber)) {
+      if (byChart[Number(number)] === undefined && !claimed.has(Number(number))) {
+        byChart[Number(number)] = bytes;
+      }
+    }
+    model[key] = byChart;
+  }
 }
 
 /**
@@ -614,7 +668,13 @@ function reconcilePivotTables(model: any): void {
   Object.entries(model.pivotCacheDefinitions || {}).forEach(([name, definition]: [string, any]) => {
     const cacheId = definitionToCacheId.get(name);
     if (cacheId !== undefined) {
-      const recordsName = name.replace("Definition", "Records");
+      // The definition's relationship names its records; the shared number is only Excel's habit.
+      const recordsRel = (
+        model.pivotCacheDefinitionRels?.[name] as { Type?: string; Target?: string }[] | undefined
+      )?.find(rel => rel.Type === RelType.PivotCacheRecords);
+      const recordsName =
+        /(pivotCacheRecords\d+)\.xml$/.exec(recordsRel?.Target ?? "")?.[1] ??
+        name.replace("Definition", "Records");
       cacheMap.set(cacheId, {
         definition,
         records: model.pivotCacheRecords?.[recordsName],

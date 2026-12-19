@@ -4,20 +4,25 @@
  * Extends base with file path support and temp file storage for large files.
  */
 
+import { open, stat } from "node:fs/promises";
+import { Transform, Writable } from "node:stream";
+import { pipeline } from "node:stream/promises";
 import { join, resolve } from "path";
 
+import type { RandomAccessReader } from "@archive/io/random-access";
 import type { ZipEntry } from "@archive/unzip/stream";
+import { ExcelFileError } from "@excel/errors";
 import { HyperlinkReader } from "@excel/stream/hyperlink-reader";
 import type {
   WorkbookReaderInput as CrossPlatformInput,
+  DeclaredContentTypes,
   ParseEvent,
-  WorkbookReaderOptions,
-  WorksheetReadyEvent
+  StoredPart,
+  WorkbookReaderOptions
 } from "@excel/stream/workbook-reader.browser";
 import {
   WorkbookReaderBase,
-  WorkbookReaderOptionsSchema,
-  handOut
+  WorkbookReaderOptionsSchema
 } from "@excel/stream/workbook-reader.browser";
 import { WorksheetReader } from "@excel/stream/worksheet-reader";
 import { containerReadError } from "@excel/utils/container-errors";
@@ -46,21 +51,12 @@ export type {
 /** What the Node streaming reader accepts — adds a file path. */
 export type WorkbookReaderInput = string | CrossPlatformInput;
 
-interface WaitingWorksheet {
-  sheetNo: string;
+interface WaitingWorksheet extends StoredPart {
+  /** The spool file. */
   path: string;
-  /** Close the spool's streams, then remove its directory. Idempotent: every call shares one promise. */
-  cleanup: () => Promise<void>;
+  /** The stream reading the spool back, once it is: closed by {@link StoredPart.cleanup} before the file goes. */
+  reader?: ReturnType<typeof createReadStream>;
   writePromise: Promise<void>;
-  /**
-   * Whether the spooled entry is a binary sheet.
-   *
-   * **Recorded when the entry is stored, not guessed when it is replayed.** A deferred sheet is replayed from a
-   * temporary file whose name this code chose, so by then the only evidence of which container it came from is what
-   * was written down here — and replaying a `.bin` sheet through the XML parser fails with
-   * `The encoded data was not valid for encoding utf-8`, which names the symptom and not the cause.
-   */
-  isXlsb: boolean;
 }
 
 /**
@@ -77,6 +73,50 @@ class WorkbookReader extends WorkbookReaderBase<
   constructor(input: WorkbookReaderInput, options: WorkbookReaderOptions = {}) {
     super(input as CrossPlatformInput, options, WorksheetReader, HyperlinkReader);
     this.input = input as WorkbookReaderInput;
+  }
+
+  /**
+   * A file is read anywhere as bytes are, so its `[Content_Types].xml` is read from where the package puts it before
+   * the walk — through the central directory, inflating that part alone.
+   */
+  protected override async _contentTypesAhead(
+    input: WorkbookReaderInput
+  ): Promise<DeclaredContentTypes | undefined> {
+    if (typeof input !== "string") {
+      return super._contentTypesAhead(input as CrossPlatformInput);
+    }
+    let file: Awaited<ReturnType<typeof open>> | undefined;
+    try {
+      // Asked of the path, before anything opens it: a FIFO, a socket, `/dev/fd/N` is read once, from the start, by the
+      // walk — opening it here and closing it again left its writer with nobody to write to, and the walk waiting.
+      const stats = await stat(input);
+      if (!stats.isFile()) {
+        return undefined;
+      }
+      file = await open(input, "r");
+      const handle = file;
+      const reader: RandomAccessReader = {
+        size: stats.size,
+        async read(start, end) {
+          const out = new Uint8Array(end - start);
+          let at = 0;
+          while (at < out.length) {
+            const { bytesRead } = await handle.read(out, at, out.length - at, start + at);
+            if (bytesRead === 0) {
+              break;
+            }
+            at += bytesRead;
+          }
+          return out.subarray(0, at);
+        }
+      };
+      return await this._contentTypesFrom(reader);
+    } catch {
+      // A file the system refuses is met again by the walk, which reports it as every reader does.
+      return undefined;
+    } finally {
+      await file?.close();
+    }
   }
 
   _getStream(input: WorkbookReaderInput): Readable {
@@ -112,99 +152,155 @@ class WorkbookReader extends WorkbookReaderBase<
     }
   }
 
-  async _storeWaitingWorksheet(sheetNo: string, entry: ZipEntry): Promise<WaitingWorksheet> {
-    const tmpDir = createTempDirSync("documonster-");
-    // The extension carries which decoder to replay through, and the spool file is named to match the source so that
-    // a leftover temporary file is self-describing rather than a lie.
-    const isXlsb = /\.bin$/i.test(entry.path);
-    const filePath = join(tmpDir, `sheet${sheetNo}.${isXlsb ? "bin" : "xml"}`);
+  async _storeWaitingWorksheet(
+    part: string,
+    isXlsb: boolean,
+    arrival: number,
+    entry: ZipEntry
+  ): Promise<WaitingWorksheet> {
+    let tmpDir: string | undefined;
+    let spool: SpoolFile;
+    try {
+      tmpDir = createTempDirSync("documonster-");
+      spool = spoolFile(join(tmpDir, "part"), this._source);
+    } catch (error) {
+      if (tmpDir !== undefined) {
+        await remove(tmpDir);
+      }
+      throw spoolError(this._source, error);
+    }
+    const directory = tmpDir;
     const maxBytes = this._maxBufferedBytes;
-    const tempStream = createWriteStream(filePath);
 
-    // The file goes only once nothing has it open: removing a directory with
-    // an open file fails on Windows and leaves it behind.
-    let removed: Promise<void> | undefined;
-    const cleanup = (): Promise<void> =>
-      (removed ??= releaseFile(tempStream).then(() => remove(tmpDir)));
-
-    const writePromise = new Promise<void>((resolve, reject) => {
-      tempStream.on("error", reject);
-      tempStream.on("finish", resolve);
-
-      // Track bytes written to detect oversized waiting worksheets.
-      // Use an arrow function to capture `this` for cross-sheet accumulation.
-      const originalWrite = tempStream.write.bind(tempStream);
-      // `tempStream.write` has several overloads (chunk[, encoding][, callback]);
-      // the trailing args are forwarded verbatim, so they keep the EventEmitter-
-      // style `any[]` shape that the underlying overloads expect.
-      const trackWrite = (chunk: string | Uint8Array, ...args: any[]): boolean => {
-        const size = chunk instanceof Uint8Array ? chunk.length : Buffer.byteLength(chunk);
-        this._totalBufferedBytes += size;
-        if (this._totalBufferedBytes > maxBytes) {
-          const err = new Error(
-            `Buffered worksheet temp data exceeds limit of ${maxBytes} bytes. ` +
-              "The XLSX file may be malicious (adversarial ZIP entry ordering) or too large " +
-              "for streaming. Increase maxBufferedWorksheetBytes if this is expected."
+    // One pipeline, so either end failing ends both: the part, which the walk is waiting to move past, and the file. A
+    // part past the limit, or a file the system refuses to write, used to stop the file and leave the part half-read —
+    // and the walk waiting for it forever.
+    const writePromise = pipeline(
+      entry,
+      new Transform({
+        transform: (chunk: Uint8Array, _encoding, callback) => {
+          this._totalBufferedBytes += chunk.length;
+          callback(
+            this._totalBufferedBytes > maxBytes
+              ? // The error the browser variant reports for the same limit, so a caller tests for one class on both.
+                new ExcelFileError(
+                  this._source,
+                  "read",
+                  `Buffered worksheet data exceeds limit of ${maxBytes} bytes. ` +
+                    "The XLSX file may be malicious (adversarial ZIP entry ordering) or too large " +
+                    "for streaming. Increase maxBufferedWorksheetBytes if this is expected."
+                )
+              : null,
+            chunk
           );
-          tempStream.destroy(err);
-          reject(err);
-          return false;
         }
-        return originalWrite(chunk, ...args);
-      };
-      tempStream.write = trackWrite as typeof tempStream.write;
-
-      // Forward source errors to the temp file stream so:
-      //   - the file write doesn't silently leak when zip parsing fails
-      //   - `writePromise` rejects with the original cause instead of hanging
-      // Without this, an `error` on `entry` (e.g. zip corruption / decryption
-      // failure) becomes an uncaught exception in Node ≥ 16.
-      entry.on("error", err => {
-        tempStream.destroy(err);
-        reject(err);
-      });
-
-      entry.pipe(tempStream);
-    });
+      }),
+      spool.stream
+    );
     // Awaited when the sheet is replayed; a sheet never replayed (the reader
     // left early, or failed first) must not turn its failure into an
     // unhandled rejection.
     writePromise.catch(() => {});
 
-    return { sheetNo, path: filePath, cleanup, writePromise, isXlsb };
+    // The file goes only once nothing has it open: removing a directory with
+    // an open file fails on Windows and leaves it behind.
+    let removed: Promise<void> | undefined;
+    const stored: WaitingWorksheet = {
+      part,
+      isXlsb,
+      arrival,
+      path: spool.path,
+      writePromise,
+      cleanup: () =>
+        (removed ??= Promise.all(
+          [spool.file, stored.reader].map(stream =>
+            stream === undefined ? Promise.resolve() : releaseFile(stream)
+          )
+        ).then(() => remove(directory)))
+    };
+    return stored;
   }
 
-  async *_processWaitingWorksheets(
-    waitingWorksheets: WaitingWorksheet[]
-  ): AsyncIterableIterator<WorksheetReadyEvent<WorksheetReader>> {
-    for (const ws of waitingWorksheets) {
-      // Spooling the sheet read its part through, so a damaged part fails here — reported as every reader does.
-      try {
-        await ws.writePromise;
-      } catch (error) {
-        throw containerReadError(error, undefined, undefined, this._sniffer?.leading);
-      }
-      const fileStream = createReadStream(ws.path);
-      const part = handOut(
-        this._readPart(iterateStream<Uint8Array>(fileStream)),
-        `worksheet ${ws.sheetNo}`
-      );
-      try {
-        yield* ws.isXlsb
-          ? this._parseXlsbWorksheet(part.chunks, ws.sheetNo)
-          : this._parseWorksheet(part.chunks, ws.sheetNo);
-      } finally {
-        // The file goes away now, so a reader not yet read must say so if it is read later rather than wait forever.
-        part.finish();
-        // Remove the file only once the stream has let go of it. The open is
-        // asynchronous and may still be pending when a consumer stops early;
-        // removing first fails it with ENOENT on a stream nobody listens to
-        // any more (every time on Bun, by luck not on Node).
-        await releaseFile(fileStream);
-        await ws.cleanup();
-      }
+  async _storedWritten(stored: WaitingWorksheet): Promise<void> {
+    // Spooling read the part through, so a damaged part — or one past the limit — fails here, as every reader reports it.
+    try {
+      await stored.writePromise;
+    } catch (error) {
+      throw containerReadError(error, undefined, undefined, this._sniffer?.leading);
     }
   }
+
+  async *_storedChunks(stored: WaitingWorksheet): AsyncIterable<Uint8Array> {
+    try {
+      // Only the file is opened and read here, so whatever fails is the system refusing it — whether it refuses the
+      // stream as it is made or once it is read.
+      yield* iterateStream<Uint8Array>((stored.reader = createReadStream(stored.path)));
+    } catch (error) {
+      throw spoolError(this._source, error);
+    } finally {
+      await stored.cleanup();
+    }
+  }
+}
+
+/** A temporary file a part is spooled to: the stream to write it through, and the file stream underneath. */
+interface SpoolFile {
+  readonly path: string;
+  /** What the part is written through: the file's own failures come out of it as `ExcelFileError`s. */
+  readonly stream: Writable;
+  readonly file: ReturnType<typeof createWriteStream>;
+}
+
+/** The read's failure for a temporary file the system refused: the module's error, with the system's as the cause. */
+function spoolError(source: string, error: unknown): ExcelFileError {
+  return new ExcelFileError(
+    source,
+    "read",
+    `a part that arrived before what it needs could not be kept in a temporary file: ${
+      error instanceof Error ? error.message : String(error)
+    }`,
+    { cause: error }
+  );
+}
+
+/**
+ * A temporary file to spool a part to, written through a stream that fails as the read does: whatever the system
+ * refuses — the file, a write, the close — fails it as {@link spoolError}, so the part it is piped from, and the walk
+ * waiting on that part, fail with the module's error rather than the system's.
+ */
+function spoolFile(path: string, source: string): SpoolFile {
+  const file = createWriteStream(path);
+  // An `open` refused fails every write after it, and the close after a failed write fails too: the first failure is
+  // the one to report.
+  let failed: unknown;
+  file.on("error", error => {
+    failed ??= error;
+  });
+  const refused = (error: Error | null | undefined): ExcelFileError | null =>
+    error ? spoolError(source, failed ?? error) : null;
+  const stream = new Writable({
+    write(chunk: Uint8Array, _encoding, callback) {
+      file.write(chunk, error => callback(refused(error)));
+    },
+    // Written once the file is closed, not when its last byte is: a file the system fails to close — a full disk
+    // reported on flush, an I/O error — has not been kept, and reading it back would read what was lost.
+    final(callback) {
+      let settled = false;
+      const settle = (error: unknown): void => {
+        if (!settled) {
+          settled = true;
+          callback(error === undefined ? null : spoolError(source, failed ?? error));
+        }
+      };
+      file.once("error", settle);
+      file.once("close", () => settle(failed));
+      file.end();
+    },
+    destroy(error, callback) {
+      releaseFile(file).then(() => callback(error), callback);
+    }
+  });
+  return { path, stream, file };
 }
 
 /**

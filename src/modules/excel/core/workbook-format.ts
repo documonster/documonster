@@ -113,7 +113,8 @@ export function detectFormat(
   if (!bytes) {
     return "xlsx";
   }
-  if (isXlsbPackage(bytes, containerReadLimits(zip).maxEntries)) {
+  const { maxEntries, maxEntrySize } = containerReadLimits(zip);
+  if (isXlsbPackage(bytes, { maxEntries, maxEntrySize })) {
     return "xlsb";
   }
   return isXlsWorkbook(bytes) || sniffTextWorkbook(bytes) !== undefined ? "xls" : "xlsx";

@@ -13,6 +13,11 @@ import { isArrayBufferLike } from "@excel/core/workbook-format";
 import type { Workbook } from "@excel/core/workbook.browser";
 import { ExcelFileError, ExcelPackageError, XlsxParseError } from "@excel/errors";
 import { containerReadError, containerReadLimits } from "@excel/utils/container-errors";
+import {
+  contentTypeLookup,
+  conventionalNames,
+  workbookPartOf
+} from "@excel/utils/conventional-part-names";
 import { xlsxPartError } from "@excel/utils/file-content-errors";
 import {
   chartsheetPath,
@@ -47,14 +52,19 @@ import {
   getWorksheetNoFromWorksheetPath,
   getWorksheetNoFromWorksheetRelsPath,
   isBinaryEntryPath,
-  normalizeZipPath,
   OOXML_PATHS,
   worksheetPath
 } from "@excel/utils/ooxml-paths";
+import { packagePartNames } from "@excel/utils/package-part-names";
+import type { PackagePartNames } from "@excel/utils/package-part-names";
 import { partText } from "@excel/utils/part-decoder";
 import { snapshotChartModel } from "@excel/xlsx/chart-snapshot";
 import type { OpaqueDrop, OpaquePart, OpaqueRelationship } from "@excel/xlsx/opaque-parts";
-import { isRelationshipsPart, ownerOfRelationshipsPart } from "@excel/xlsx/opaque-parts";
+import {
+  isRelationshipsPart,
+  ownerOfRelationshipsPart,
+  relationshipsPathFor
+} from "@excel/xlsx/opaque-parts";
 import type { ExternalLinkRelsEntry } from "@excel/xlsx/read/reconcile";
 import { reconcile } from "@excel/xlsx/read/reconcile";
 import type { XlsxOptions, XlsxReadOptions, ZipEntryLike } from "@excel/xlsx/types";
@@ -205,23 +215,14 @@ export async function readXlsxBytesInto(
     throw containerReadError(error, undefined, undefined, buffer);
   }
   // A folder entry is not a part (OPC §9.1.1.1), whether its name ends in "/" or
-  // only its attributes say so.
-  const folders = new Set(
-    parser
-      .getEntries()
-      .filter(e => e.type === "directory")
-      .map(e => e.path)
-  );
+  // only its attributes say so. Listed from the archive's entries rather than from the extracted map, which keeps one
+  // of two entries of the same name and would hide that the package holds both.
+  const entries = parser
+    .getEntries()
+    .filter(e => e.type !== "directory")
+    .map(e => ({ name: e.path, data: filesMap.get(e.path)! }));
 
-  // Convert Map to Record for readXlsxFilesInto
-  const allFiles: Record<string, Uint8Array> = {};
-  for (const [path, content] of filesMap) {
-    if (!folders.has(path)) {
-      allFiles[path] = content;
-    }
-  }
-
-  return readXlsxFilesInto(workbook, allFiles, options);
+  return readXlsxFilesInto(workbook, entries, options);
 }
 
 /**
@@ -272,6 +273,14 @@ function createEmptyModel(): any {
     // Contains the actual Target path (e.g. "测试.xlsx", "file:///...")
     // and TargetMode ("External" / "Internal").
     externalLinkRelsByIndex: {} as Record<number, ExternalLinkRelsEntry[]>,
+    // The package's part names, and every `.rels` part parsed with the part that declares it: a target is respelt as
+    // the part it names once every entry has been met — see `settlePartReferences`.
+    partNames: packagePartNames(),
+    relationshipParts: [] as { source: string; relationships: RelationshipModel[] | undefined }[],
+    // The bytes of every `.rels` part whose owner the walk did not recognize, by owner: read again under the owner's
+    // conventional name when a relationship says what it is — see `readUnrecognizedParts`.
+    unrecognizedRelationships: new Map<string, Uint8Array>(),
+    pivotCacheDefinitionRels: {} as Record<string, RelationshipModel[] | undefined>,
     // Chartsheets keyed by sheet number
     chartsheets: {} as Record<number, any>,
     chartsheetRels: {} as Record<number, any[]>,
@@ -480,8 +489,6 @@ export async function readXlsxEntriesInto(
   options?: XlsxOptions
 ): Promise<Workbook> {
   const model: any = createEmptyModel();
-  let sawBinaryWorkbook = false;
-  let sawXmlWorkbook = false;
 
   for await (const entry of entries) {
     let drained = false;
@@ -498,12 +505,18 @@ export async function readXlsxEntriesInto(
       continue;
     }
 
-    const entryName = normalizeZipPath(entry.name);
-    sawBinaryWorkbook ||= entryName === "xl/workbook.bin";
-    sawXmlWorkbook ||= entryName === OOXML_PATHS.xlWorkbook;
+    const entryName = model.partNames.add(entry.name);
     let failure: { error: unknown } | undefined;
     try {
-      if (!(await processEntry(streamedPart(entry.stream), model, entryName, options))) {
+      if (
+        !(await processEntry(
+          streamedPart(entry.stream),
+          model,
+          entryName,
+          options,
+          model.partNames.declaredName(entryName)
+        ))
+      ) {
         // Important for true streaming parsers: always consume unknown entries
         await drainEntry();
       }
@@ -525,7 +538,7 @@ export async function readXlsxEntriesInto(
     }
   }
 
-  assertWorkbookPart(sawBinaryWorkbook, sawXmlWorkbook);
+  assertXlsxWorkbook(model);
   await assembleWorkbook(workbook, model, options);
   return workbook;
 }
@@ -539,20 +552,134 @@ async function assembleWorkbook(
   model: any,
   options?: XlsxOptions
 ): Promise<void> {
+  const partNames = model.partNames as PackagePartNames;
+  await readUnrecognizedParts(model, options);
+  settlePartReferences(model);
   try {
     await reconcile(model, options);
   } catch (error) {
-    throw xlsxPartError(error, OOXML_PATHS.xlWorkbook);
+    throw xlsxPartError(
+      underDeclaredName(error, partNames),
+      partNames.declaredName(OOXML_PATHS.xlWorkbook)
+    );
   }
   loadWorkbookModel(workbook, model, {
     sheetError: (error, sheet) =>
       xlsxPartError(
         error,
         typeof (sheet as unknown as { sheetNo?: unknown }).sheetNo === "number"
-          ? worksheetPath((sheet as unknown as { sheetNo: number }).sheetNo)
+          ? partNames.declaredName(worksheetPath((sheet as unknown as { sheetNo: number }).sheetNo))
           : `worksheet "${sheet.name}"`
       )
   });
+}
+
+/**
+ * `error`, naming a part read under a name of Excel's (`readUnrecognizedParts`) or spelt as the package does not spell
+ * it by the name the package gave it: an error naming a name the reader chose would send the caller looking for a part
+ * the file does not have.
+ */
+function underDeclaredName(error: unknown, partNames: PackagePartNames): unknown {
+  return error instanceof XlsxParseError
+    ? renamedPartError(error, error.context, partNames.declaredName(error.context))
+    : error;
+}
+
+/** `error`, when it is the part `read`'s parse error, as the part `declared`'s — the name the package gave it. */
+function renamedPartError(error: unknown, read: string, declared: string): unknown {
+  if (!(error instanceof XlsxParseError) || error.context !== read || declared === read) {
+    return error;
+  }
+  const detail = error.message.startsWith(`${read}: `)
+    ? error.message.slice(read.length + 2)
+    : error.message;
+  return new XlsxParseError(declared, `${declared}: ${detail}`, { cause: error });
+}
+
+/** A part's declared content type, by its part name: its `Override`, else the `Default` for its extension. */
+function contentTypesOf(model: any): (part: string) => string | undefined {
+  const partNames = model.partNames as PackagePartNames;
+  const defaults = model.opaqueContentTypeDefaults as Record<string, string>;
+  const declared = new Map(
+    [...(model.opaqueContentTypeOverrides as Map<string, string>)].map(([name, contentType]) => [
+      partNames.resolve(name),
+      contentType
+    ])
+  );
+  return contentTypeLookup(declared, defaults);
+}
+
+/**
+ * Refuse a package that is no XLSX workbook — see {@link assertWorkbookPart} — by the part its `officeDocument`
+ * relationship names and the content type it declares, else by the names the containers give their workbook part.
+ */
+function assertXlsxWorkbook(model: any): void {
+  const partNames = model.partNames as PackagePartNames;
+  const main = workbookPartOf(model.relationshipParts, partNames, contentTypesOf(model));
+  assertWorkbookPart(
+    main?.container === "xlsb" || (main === undefined && partNames.has("xl/workbook.bin")),
+    main?.container === "xlsx" || (main === undefined && partNames.has(OOXML_PATHS.xlWorkbook))
+  );
+}
+
+/**
+ * Read every part the walk kept as opaque bytes but a relationship identifies as one this reader models, under the
+ * name Excel would have given it — see `utils/conventional-part-names.ts` — with its own relationships.
+ *
+ * After the walk, because a ZIP imposes no order: the relationship that says what a part is may come after the part.
+ * Both readers keep an unrecognized part's bytes for preservation anyway, so reading it here costs nothing extra.
+ */
+async function readUnrecognizedParts(model: any, options?: XlsxOptions): Promise<void> {
+  const partNames = model.partNames as PackagePartNames;
+  const unknown = model.opaqueUnknownEntries as Map<string, Uint8Array>;
+  if (unknown.size === 0) {
+    // Every part was recognised by its name: nothing to tell by its relationships.
+    return;
+  }
+  const renames = conventionalNames(model.relationshipParts, partNames, "xlsx", {
+    contentTypeOf: contentTypesOf(model),
+    isCandidate: part => unknown.has(part)
+  });
+  if (renames.length === 0) {
+    return;
+  }
+  // Each renamed part's relationships were read as an opaque part's; they are read again as its own, by its new name.
+  // Found by owner once, and the opaque reading of them dropped in one pass, rather than per part.
+  const relationshipsOf = new Map(
+    [...(model.unrecognizedRelationships as Map<string, Uint8Array>)].map(([owner, bytes]) => [
+      partNames.resolve(owner),
+      bytes
+    ])
+  );
+  const moving = new Set(
+    renames.filter(([part]) => relationshipsOf.has(part)).map(([part]) => part)
+  );
+  model.relationshipParts = (model.relationshipParts as { source: string }[]).filter(
+    declared => !moving.has(partNames.resolve(declared.source))
+  );
+  for (const [part, name] of renames) {
+    const bytes = unknown.get(part)!;
+    unknown.delete(part);
+    partNames.rename(part, name);
+    await processEntry(
+      bufferedPart(name, bytes),
+      model,
+      name,
+      options,
+      partNames.declaredName(name)
+    );
+    const relationships = relationshipsOf.get(part);
+    if (relationships !== undefined) {
+      const relsName = relationshipsPathFor(name);
+      await processEntry(
+        bufferedPart(relsName, relationships),
+        model,
+        relsName,
+        options,
+        relationshipsPathFor(partNames.declaredName(name))
+      );
+    }
+  }
 }
 
 /**
@@ -570,8 +697,52 @@ async function assembleWorkbook(
 async function parseRelsPart(part: XlsxPart, model: any, source: string): Promise<any> {
   const xform = new RelationshipsXform();
   const relationships = await parseXformStream(xform, part.stream);
-  recordOpaqueRelationships(model, source, relationships);
+  model.relationshipParts.push({ source, relationships });
   return relationships;
+}
+
+/**
+ * Respell every reference to a part as the name of the entry it names, once the whole package has been met.
+ *
+ * Part names compare case-insensitively, so `Target="Worksheets/Sheet1.xml"` names the entry `xl/worksheets/sheet1.xml`
+ * and a content-type override for `/XL/VBAPROJECT.BIN` declares `xl/vbaProject.bin`. Everything after the read —
+ * `reconcile`, the xforms, the opaque-part policy — compares names exactly, so they are made to agree here, in one
+ * place, rather than at each of the comparisons: the workbook's binding of a `<sheet>` to its part used to miss such a
+ * target and drop the whole sheet. A target is rewritten only when its spelling differs, and keeps its form (relative
+ * or absolute).
+ *
+ * Run after the walk because a ZIP imposes no order: a `.rels` part may precede the parts it names. The relationships
+ * are registered for the opaque-part policy here too, for the same reason — by the declaring part's own name.
+ */
+function settlePartReferences(model: any): void {
+  const partNames = model.partNames as PackagePartNames;
+  for (const { source, relationships } of model.relationshipParts as {
+    source: string;
+    relationships: RelationshipModel[] | undefined;
+  }[]) {
+    for (const relationship of relationships ?? []) {
+      if (relationship.Target !== undefined) {
+        relationship.Target = partNames.respellTarget(
+          source,
+          relationship.Target,
+          relationship.TargetMode
+        );
+      }
+    }
+    recordOpaqueRelationships(model, partNames.resolve(source), relationships);
+  }
+  delete model.relationshipParts;
+  delete model.unrecognizedRelationships;
+  model.opaqueContentTypeOverrides = new Map(
+    [...(model.opaqueContentTypeOverrides as Map<string, string>)].map(([path, contentType]) => [
+      partNames.resolve(path),
+      contentType
+    ])
+  );
+  // The workbook part's declared type is what tells a template or a macro-enabled workbook from a plain one; when the
+  // part was read under its conventional name, its declaration is under the name the package gave it.
+  model.workbookContentType ??= model.opaqueContentTypeOverrides.get(OOXML_PATHS.xlWorkbook);
+  delete model.partNames;
 }
 
 function parseWorkbookPart(part: XlsxPart): Promise<any> {
@@ -839,28 +1010,33 @@ async function processChartRelsEntry(
 
 async function readXlsxFilesInto(
   workbook: Workbook,
-  zipData: Record<string, Uint8Array>,
+  entries: readonly { readonly name: string; readonly data: Uint8Array }[],
   options?: XlsxReadOptions
 ): Promise<Workbook> {
   workbook.sourceFilePath = undefined;
   const model: any = createEmptyModel();
 
-  const entries = Object.keys(zipData).map(name => ({
-    name,
-    dir: name.endsWith("/"),
-    data: zipData[name]
-  }));
-
-  assertWorkbookPart(
-    entries.some(entry => normalizeZipPath(entry.name) === "xl/workbook.bin"),
-    entries.some(entry => normalizeZipPath(entry.name) === OOXML_PATHS.xlWorkbook)
-  );
-
-  for (const entry of entries) {
-    if (!entry.dir) {
-      const entryName = normalizeZipPath(entry.name);
-      await processEntry(bufferedPart(entryName, entry.data), model, entryName, options);
-    }
+  const named = entries
+    .filter(entry => !entry.name.endsWith("/"))
+    .map(entry => ({ ...entry, name: model.partNames.add(entry.name) }));
+  // The package's own declarations first: they say whether it is an XLSX workbook at all, which is what a caller is told
+  // about a `.docx` or an XLSB — not what the first of its parts that fails to read as a workbook's said.
+  const isDeclaration = (name: string): boolean =>
+    name === OOXML_PATHS.contentTypes || name === OOXML_PATHS.rootRels;
+  const read = (entry: { name: string; data: Uint8Array }): Promise<boolean> =>
+    processEntry(
+      bufferedPart(entry.name, entry.data),
+      model,
+      entry.name,
+      options,
+      model.partNames.declaredName(entry.name)
+    );
+  for (const entry of named.filter(entry => isDeclaration(entry.name))) {
+    await read(entry);
+  }
+  assertXlsxWorkbook(model);
+  for (const entry of named.filter(entry => !isDeclaration(entry.name))) {
+    await read(entry);
   }
 
   await assembleWorkbook(workbook, model, options);
@@ -875,7 +1051,9 @@ async function processEntry(
   part: XlsxPart,
   model: any,
   entryName: string,
-  options?: XlsxOptions
+  options?: XlsxOptions,
+  /** The name the package gave the part, when it is read under another — for the error that names it. */
+  declaredName = entryName
 ): Promise<boolean> {
   // The part boundary: a position the part's content puts outside the grid is the part's `XlsxParseError`.
   try {
@@ -884,7 +1062,7 @@ async function processEntry(
       (await processDefaultEntry(part, model, entryName))
     );
   } catch (error) {
-    throw xlsxPartError(error, entryName);
+    throw xlsxPartError(renamedPartError(error, entryName, declaredName), declaredName);
   }
 }
 
@@ -1014,11 +1192,14 @@ async function processDefaultEntry(
     return true;
   }
 
-  // R9-B8: Skip parsing pivotCacheDefinition .rels files — they are never used
-  // during reconciliation and were just deleted at cleanup. The cache definition's
-  // r:id attribute (preserved in ParsedCacheDefinition.rId) is sufficient.
+  // A cache definition's relationships name its records part, which is how the two are paired.
   const pivotCacheDefinitionRelsName = getPivotCacheDefinitionNameFromRelsPath(entryName);
   if (pivotCacheDefinitionRelsName) {
+    model.pivotCacheDefinitionRels[pivotCacheDefinitionRelsName] = await parseRelsPart(
+      part,
+      model,
+      `xl/pivotCache/${pivotCacheDefinitionRelsName}.xml`
+    );
     return true;
   }
 
@@ -1159,7 +1340,9 @@ async function processDefaultEntry(
   if (isRelationshipsPart(entryName)) {
     const owner = ownerOfRelationshipsPart(entryName);
     if (owner !== undefined) {
-      await parseRelsPart(part, model, owner);
+      const bytes = await part.bytes();
+      model.unrecognizedRelationships.set(owner, bytes);
+      await parseRelsPart(bufferedPart(entryName, bytes), model, owner);
     }
     // Handled as relationships, not as bytes: a preserved part's `.rels` is
     // re-emitted from its parsed `relationships` so that a relationship

@@ -104,11 +104,8 @@ describe("a streamed XLSX read holds the container limits", () => {
     const { Archive } = await import("@archive/index");
     const parts = await Archive.unpackZip(await sample("xlsx"));
     const entries: [string, Uint8Array][] = [...parts].map(([name, entry]) => [name, entry.data]);
-    // A part the reader passes over without parsing: drained, and its bytes still count.
-    entries.push([
-      "xl/pivotCache/_rels/pivotCacheDefinition1.xml.rels",
-      new Uint8Array(100_000).fill(32)
-    ]);
+    // A part the reader does not parse: kept as it is, and its bytes still count.
+    entries.push(["xl/printerSettings/printerSettings1.bin", new Uint8Array(100_000).fill(32)]);
     const bytes = Archive.packZipSync(entries, { level: 9 });
     expectLimit(
       await failure(() => Workbook.read(bytes, { zip: { maxEntrySize: 20_000 } })),

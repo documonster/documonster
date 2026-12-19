@@ -21,6 +21,7 @@ import { RelType } from "@word/constants";
 import { mediaTypeForExtension } from "@word/core/image-media";
 import { getFileExt, getFileName } from "@word/core/opc-paths";
 import { rebindRelationshipIds } from "@word/core/relationship-ids";
+import type { PackageParts } from "@word/reader/package-parts";
 import { resolvePartPath } from "@word/reader/parse-utils";
 import type { ParsedRelationship } from "@word/reader/reader-context";
 import type { ImageDef, ImageMediaType } from "@word/types";
@@ -50,13 +51,14 @@ export interface ImageTable {
 }
 
 /**
- * @param entries - The package's parts.
+ * @param entries - The package's parts. A medium is known by the name its entry has, however a relationship spells
+ *   it: two spellings of one part are one image.
  * @param allRelationshipIds - Every relationship id any `.rels` in the
  *   package declares; a fresh key avoids all of them.
  * @param consumed - Receives the path of every media part the table takes.
  */
 export function createImageTable(
-  entries: ReadonlyMap<string, Uint8Array>,
+  entries: PackageParts,
   allRelationshipIds: ReadonlySet<string>,
   consumed: Set<string>,
   declaredContentType: (path: string) => string | undefined
@@ -86,7 +88,7 @@ export function createImageTable(
     if (rel.type !== RelType.Image || rel.targetMode === "External") {
       return undefined;
     }
-    const path = resolvePartPath(partPath, rel.target);
+    const path = entries.nameOf(resolvePartPath(partPath, rel.target));
     const data = entries.get(path);
     return data ? [path, data] : undefined;
   }

@@ -51,7 +51,7 @@ import { unzipZip } from "@archive/read-archive";
 import { asPlainBytes } from "@utils/binary";
 import type { SchemaMatches } from "@utils/schema";
 import { xmlEncodeAttr } from "@utils/xml-encode";
-import { PartPath } from "@word/constants";
+import { PartPath, RelType } from "@word/constants";
 import { isFlatOpc } from "@word/convert/flat-opc";
 import {
   checkArray,
@@ -63,9 +63,15 @@ import {
   packageOptionsShape
 } from "@word/core/argument-checks";
 import { utf8Decoder, utf8Encoder } from "@word/core/internal-utils";
+import { getPartRelsPath, resolvePartPath } from "@word/core/opc-paths";
 import { checkSchema, w } from "@word/core/option-schema";
 import { walkBlocks } from "@word/core/walker";
-import { DocxParseError, DocxUnsupportedFeatureError, DocxWriteError } from "@word/errors";
+import {
+  DocxLimitExceededError,
+  DocxParseError,
+  DocxUnsupportedFeatureError,
+  DocxWriteError
+} from "@word/errors";
 import { checkReadOptions } from "@word/reader/docx-reader";
 import type { ReadDocxOptions } from "@word/reader/docx-reader";
 import {
@@ -74,8 +80,11 @@ import {
   flatOpcEntries,
   readOptionsShape
 } from "@word/reader/package-limits";
+import { addPartName, PackageParts, PartNameSet, partNameKey } from "@word/reader/package-parts";
 import { packageReadError } from "@word/reader/package-read-error";
 import { asPartLimitError } from "@word/reader/part-xml";
+import { parseRelationships } from "@word/reader/reader-context";
+import type { ParsedRelationship } from "@word/reader/reader-context";
 import { decryptIfEncrypted } from "@word/security/package-encryption";
 import type { DocxSecurityPolicy } from "@word/security/policy";
 import type { BodyContent, DocxDocument, Paragraph, Table } from "@word/types";
@@ -208,13 +217,17 @@ export async function editDocxIncremental(
   // Read all entries from the original ZIP. Some third-party ZIP writers emit
   // entry paths with a leading "/" — strip it so lookups by canonical path
   // (e.g. "word/document.xml") match consistently with the rest of the
-  // codebase (see readDocxPart below).
-  const parts = new Map<string, Uint8Array>();
+  // codebase (see readDocxPart below). Part names compare case-insensitively,
+  // so a part keeps the name the package gave it whatever case an edit names it in.
+  const parts = new PackageParts();
+  // `readPackageEntries` has refused a second part of one name.
   await readPackageEntries(bytes, options, policy, async (path, entry) => {
     parts.set(path, await entry.bytes());
-    return false;
   });
-  const originalPaths = new Set(parts.keys());
+  const originalPaths = new PartNameSet(parts.keys());
+  // What the story parts are is read from the relationships as they stand when an edit needs them: an edit before
+  // may have related a part, or replaced the relationships.
+  const stories = (): StoryParts => storyParts(parts, policy.maxXmlDepth);
 
   // Apply edits. The comments the replaced story parts anchored are noted
   // first: those this edit leaves without an anchor are removed below.
@@ -226,7 +239,7 @@ export async function editDocxIncremental(
       edit.type === "replaceFooter"
     ) {
       const replaced = parts.get(
-        edit.type === "replaceBody" ? PartPath.Document : edit.path.replace(/^\/+/, "")
+        edit.type === "replaceBody" ? stories().document : edit.path.replace(/^\/+/, "")
       );
       if (replaced) {
         collectCommentAnchors(utf8Decoder.decode(replaced), replacedAnchors);
@@ -248,10 +261,11 @@ export async function editDocxIncremental(
         // Reject new external references for the same reason as
         // replaceHeader/Footer: this editor doesn't rewrite document.xml.rels.
         assertNoExternalReferences(edit.body, "body");
-        const original = parts.get(PartPath.Document);
-        const reserved = reservedBookmarkIds(parts, PartPath.Document);
+        const current = stories();
+        const original = parts.get(current.document);
+        const reserved = reservedBookmarkIds(parts, current, current.document);
         parts.set(
-          PartPath.Document,
+          current.document,
           original
             ? replaceBodyChildrenInDocumentXml(original, edit.body, reserved)
             : renderBodyOnly(edit.body, reserved)
@@ -262,14 +276,17 @@ export async function editDocxIncremental(
       case "replaceFooter": {
         const path = edit.path.replace(/^\/+/, "");
         const kind = edit.type === "replaceHeader" ? "header" : "footer";
-        parts.set(path, renderHeaderFooter(kind, edit.children, reservedBookmarkIds(parts, path)));
+        parts.set(
+          path,
+          renderHeaderFooter(kind, edit.children, reservedBookmarkIds(parts, stories(), path))
+        );
         break;
       }
     }
   }
 
   if (replacedAnchors.size > 0) {
-    dropOrphanedComments(parts, replacedAnchors);
+    dropOrphanedComments(parts, stories(), replacedAnchors);
   }
 
   typeNewParts(parts, originalPaths, policy.maxXmlDepth);
@@ -302,7 +319,6 @@ export async function listDocxParts(
   const paths: string[] = [];
   await readPackageEntries(bytes, options, policy, path => {
     paths.push(path);
-    return false;
   });
   return paths;
 }
@@ -326,14 +342,15 @@ export async function readDocxPart(
   const policy = checkReadOptions(options, where);
   // A part name is written with a leading "/" in `[Content_Types].xml` and
   // without one as a ZIP entry; either names the same part.
-  const wanted = path.replace(/^\/+/, "");
+  // Part names compare case-insensitively.
+  const wanted = partNameKey(path.replace(/^\/+/, ""));
   let found: Uint8Array | undefined;
   await readPackageEntries(bytes, options, policy, async (entryPath, entry) => {
-    if (entryPath !== wanted) {
-      return false;
+    // The walk goes on past the part, to the end of the directory: a package holding a second part of its name is
+    // refused, as `Document.read` refuses it, rather than answered with whichever came first.
+    if (partNameKey(entryPath) === wanted) {
+      found = await entry.bytes();
     }
-    found = await entry.bytes();
-    return true;
   });
   return found && asPlainBytes(found);
 }
@@ -344,7 +361,7 @@ function checkPackageBytes(buffer: unknown, where: string): Uint8Array {
 
 /**
  * Visit every part of the package — folder entries skipped, a leading "/"
- * some ZIP writers emit stripped — until `visit` returns `true`, reading it as
+ * some ZIP writers emit stripped — reading it as
  * `Document.read` does: under the options' security policy, an encrypted file
  * decrypted with `password` (a `DocxEncryptedError` without one), a Flat OPC
  * file as the package it holds. Bytes that are not a package, or a damaged
@@ -352,21 +369,22 @@ function checkPackageBytes(buffer: unknown, where: string): Uint8Array {
  *
  * A part's size counts against the policy when its bytes are read, so
  * `listParts` decompresses nothing and `readPart` only the part it returns.
+ * A package holding two parts of one name, in any case, is refused as damaged.
  */
 async function readPackageEntries(
   input: Uint8Array,
   options: ReadDocxOptions | undefined,
   policy: Required<DocxSecurityPolicy>,
-  visit: (path: string, entry: { bytes(): Promise<Uint8Array> }) => boolean | Promise<boolean>
+  visit: (path: string, entry: { bytes(): Promise<Uint8Array> }) => void | Promise<void>
 ): Promise<void> {
   checkPackageSize(input, policy);
   const buffer = await decryptIfEncrypted(input, options?.password, policy.maxPackageSize);
+  const names = new Map<string, string>();
   try {
     if (isFlatOpc(buffer)) {
       for (const [path, data] of flatOpcEntries(buffer, policy)) {
-        if (await visit(path.replace(/^\/+/, ""), { bytes: async () => data })) {
-          return;
-        }
+        // Two parts of one name were refused as the document was parsed.
+        await visit(path.replace(/^\/+/, ""), { bytes: async () => data });
       }
       return;
     }
@@ -381,12 +399,11 @@ async function readPackageEntries(
       }
       budget.count();
       const path = entry.path.replace(/^\/+/, "");
+      addPartName(names, path);
       const charged = {
         bytes: (): Promise<Uint8Array> => budget.read(path, entry)
       };
-      if (await visit(path, charged)) {
-        return;
-      }
+      await visit(path, charged);
     }
   } catch (e) {
     throw packageReadError(e, buffer);
@@ -451,12 +468,15 @@ function isDirectoryEntry(entry: { readonly type: string; readonly path: string 
  * are the input's, not this edit's.
  */
 function typeNewParts(
-  parts: Map<string, Uint8Array>,
+  parts: PackageParts,
   originalPaths: ReadonlySet<string>,
   maxDepth: number
 ): void {
   const added = [...parts.keys()].filter(
-    path => !originalPaths.has(path) && path !== CONTENT_TYPES_PART && !path.endsWith(".rels")
+    path =>
+      !originalPaths.has(path) &&
+      path.toLowerCase() !== CONTENT_TYPES_PART.toLowerCase() &&
+      !/\.rels$/i.test(path)
   );
   for (const path of added) {
     assertValidPartName(path, "Package.edit");
@@ -619,8 +639,82 @@ const GENERIC_CONTENT_TYPE = "application/octet-stream";
 const CONTENT_TYPES_PART = "[Content_Types].xml";
 const MEDIA_PART = /(?:^|\/)media\/[^/]+$/;
 
-/** The parts whose content can carry bookmarks (story parts). */
-const STORY_PART = /^word\/(?:document|header\d*|footer\d*|footnotes|endnotes|comments)\.xml$/;
+/**
+ * The document's story parts — the parts whose content can carry bookmarks, revisions and comment anchors — told by the
+ * relationships that reach them: the package's main part, and the headers, footers, notes and comments it relates to,
+ * whatever they are called. A part nothing relates to is no part of the document, whatever it is called, and Word does
+ * not read it.
+ */
+interface StoryParts {
+  /** The main document part. */
+  readonly document: string;
+  /** Whether `name` is a story part, comments included. */
+  isStory(name: string): boolean;
+  /** Whether a comment can be anchored in the part `name`: every story part but the comments. */
+  isAnchor(name: string): boolean;
+  /** The comment parts, by the suffix of their relationship type. */
+  readonly comments: Record<keyof typeof COMMENT_PARTS, string>;
+}
+
+/** The relationships of `part`, parsed, with each internal target resolved to the part it names. */
+function relationshipsOf(
+  parts: PackageParts,
+  part: string,
+  maxDepth: number
+): { readonly type: string; readonly part: string }[] {
+  const data = parts.get(getPartRelsPath(part));
+  if (data === undefined) {
+    return [];
+  }
+  let relationships: ParsedRelationship[];
+  try {
+    relationships = parseRelationships(utf8Decoder.decode(data), maxDepth);
+  } catch (error) {
+    // A damaged relationships part relates nothing, as `Document.read` reads one: the main document and the comment
+    // parts are then found by their usual names, as it finds them, and no header, footer or note is a story part —
+    // `Document.read` finds those through the relationships alone. A resource limit is a verdict on the package, not a
+    // damaged part.
+    if (error instanceof DocxLimitExceededError) {
+      throw error;
+    }
+    return [];
+  }
+  return relationships
+    .filter(rel => rel.targetMode !== "External" && !/^[a-z][a-z0-9+.-]*:/i.test(rel.target))
+    .map(rel => ({ type: rel.type, part: parts.nameOf(resolvePartPath(part, rel.target)) }));
+}
+
+function storyParts(parts: PackageParts, maxDepth: number): StoryParts {
+  const document =
+    relationshipsOf(parts, "", maxDepth).find(rel => rel.type === RelType.OfficeDocument)?.part ??
+    parts.nameOf(PartPath.Document);
+  const related = relationshipsOf(parts, document, maxDepth);
+  const anchors = new PartNameSet([
+    document,
+    ...related.filter(rel => ANCHOR_TYPES.has(rel.type)).map(rel => rel.part)
+  ]);
+  const comments: Record<keyof typeof COMMENT_PARTS, string> = { ...COMMENT_PARTS };
+  for (const rel of related) {
+    const suffix = rel.type.slice(rel.type.lastIndexOf("/") + 1);
+    if (suffix in comments) {
+      comments[suffix as keyof typeof COMMENT_PARTS] = rel.part;
+    }
+  }
+  return {
+    document,
+    isAnchor: name => anchors.has(name),
+    isStory: name => anchors.has(name) || partNameKey(name) === partNameKey(comments.comments),
+    comments
+  };
+}
+
+/** The relationships that reach a part a comment can be anchored in, from the main document. */
+const ANCHOR_TYPES: ReadonlySet<string> = new Set([
+  RelType.Header,
+  RelType.Footer,
+  RelType.Footnotes,
+  RelType.Endnotes
+]);
 
 /** Bookmark, range-permission, revision and drawing ids new content must not take. */
 interface ReservedRangeIds {
@@ -639,15 +733,17 @@ interface ReservedRangeIds {
  * numbered as it is written.)
  */
 function reservedBookmarkIds(
-  parts: ReadonlyMap<string, Uint8Array>,
+  parts: PackageParts,
+  stories: StoryParts,
   path: string
 ): ReservedRangeIds {
   const reservedBookmarkIds = new Set<number>();
   const reservedPermIds = new Set<number>();
   const reservedRevisionIds = new Set<number>();
   const docPrs = new Set<number>();
+  const edited = parts.nameOf(path);
   for (const [name, data] of parts) {
-    if (name !== path && STORY_PART.test(name)) {
+    if (name !== edited && stories.isStory(name)) {
       const xml = utf8Decoder.decode(data);
       collectBookmarkStartIds(xml, reservedBookmarkIds);
       collectRangeStartIds(xml, reservedPermIds, "permStart");
@@ -662,9 +758,6 @@ function reservedBookmarkIds(
     ids: createIdGenerators({ reservedDocPrIds: docPrs })
   };
 }
-
-/** The parts a comment can be anchored in. */
-const ANCHOR_PART = /^word\/(?:document|header\d*|footer\d*|footnotes|endnotes)\.xml$/;
 
 /** Relationship type suffixes of the comment parts, and their usual names. */
 const COMMENT_PARTS = {
@@ -687,17 +780,18 @@ const COMMENT_PARTS = {
  * author without comments is still a valid entry.
  */
 function dropOrphanedComments(
-  parts: Map<string, Uint8Array>,
+  parts: PackageParts,
+  stories: StoryParts,
   replacedAnchors: ReadonlySet<string>
 ): void {
-  const paths = commentPartPaths(parts);
+  const paths = stories.comments;
   const commentsData = parts.get(paths.comments);
   if (!commentsData) {
     return;
   }
   const anchored = new Set<string>();
   for (const [name, data] of parts) {
-    if (ANCHOR_PART.test(name)) {
+    if (stories.isAnchor(name)) {
       collectCommentAnchors(utf8Decoder.decode(data), anchored);
     }
   }
@@ -789,28 +883,6 @@ function withoutCommentExtensibleEntries(xml: string, durableIds: ReadonlySet<st
       return durableId !== undefined && durableIds.has(durableId) ? "" : element;
     }
   );
-}
-
-/** Where the comment parts are, by the document's relationships, else by their usual names. */
-function commentPartPaths(
-  parts: ReadonlyMap<string, Uint8Array>
-): Record<keyof typeof COMMENT_PARTS, string> {
-  const paths: Record<keyof typeof COMMENT_PARTS, string> = {
-    ...COMMENT_PARTS
-  };
-  const rels = parts.get("word/_rels/document.xml.rels");
-  if (rels) {
-    for (const m of utf8Decoder.decode(rels).matchAll(/<Relationship\b[^>]*>/g)) {
-      const type = /\bType="[^"]*\/([^"/]+)"/.exec(m[0])?.[1];
-      const target = /\bTarget="([^"]*)"/.exec(m[0])?.[1];
-      if (type && target && type in paths && !/^[a-z]+:/i.test(target)) {
-        paths[type as keyof typeof COMMENT_PARTS] = target.startsWith("/")
-          ? target.slice(1)
-          : `word/${target}`;
-      }
-    }
-  }
-  return paths;
 }
 
 function editPart(

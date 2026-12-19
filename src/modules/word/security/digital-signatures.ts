@@ -23,7 +23,7 @@
  */
 
 import { utf8Decoder } from "@word/core/internal-utils";
-import { getFileName } from "@word/core/opc-paths";
+import { getFileName, isSignatureXmlPart } from "@word/core/opc-paths";
 import { xmlDecode } from "@xml/encode";
 
 /** Parsed digital signature metadata. */
@@ -80,7 +80,7 @@ export interface DigitalSignatureInfo {
  * @returns True if signatures are present.
  */
 export function hasDigitalSignatures(opaquePaths: readonly string[]): boolean {
-  return opaquePaths.some(p => p.startsWith("_xmlsignatures/sig"));
+  return opaquePaths.some(path => path.toLowerCase().startsWith("_xmlsignatures/sig"));
 }
 
 /**
@@ -311,7 +311,7 @@ export function extractSignatures(
   }
   const signatures: DigitalSignatureInfo[] = [];
   for (const part of opaqueParts) {
-    if (part.path.startsWith("_xmlsignatures/sig") && part.path.endsWith(".xml")) {
+    if (isSignatureXmlPart(part.path)) {
       const xmlStr = utf8Decoder.decode(part.data);
       const fileName = getFileName(part.path);
       signatures.push(parseSignatureXml(xmlStr, fileName));

@@ -72,6 +72,7 @@ import {
 import { WORD_NAMESPACES } from "@word/reader/namespaces";
 import { numberingOfPart } from "@word/reader/numbering-parser";
 import { createPartBudget, readOptionsShape } from "@word/reader/package-limits";
+import { addPartName, PackageParts, PartNameSet, partNameKey } from "@word/reader/package-parts";
 import { notWordDocumentError, packageReadError } from "@word/reader/package-read-error";
 import { parseSectionProperties } from "@word/reader/paragraph-section-parsers";
 import {
@@ -344,7 +345,7 @@ export class DocumentReader implements AsyncIterable<BodyContent> {
     // section breaks are read first — only when some header holds a watermark.
     if (watermarkHeaders.size > 0) {
       for await (const entry of this._unzip().entries()) {
-        if (normalizePath(entry.path) === documentPartPath) {
+        if (samePart(normalizePath(entry.path), documentPartPath)) {
           const sections = await scanSections(
             paceChunks(entry.stream(), yieldPoint),
             this._policy,
@@ -364,7 +365,7 @@ export class DocumentReader implements AsyncIterable<BodyContent> {
     const reader = this._unzip();
     for await (const entry of reader.entries()) {
       const path = normalizePath(entry.path);
-      if (path !== documentPartPath) {
+      if (!samePart(path, documentPartPath)) {
         continue;
       }
       documentEntryFound.value = true;
@@ -411,9 +412,11 @@ export class DocumentReader implements AsyncIterable<BodyContent> {
     evenAndOddHeaders: boolean;
   }> {
     const decoder = utf8Decoder;
-    const collected = new Map<string, Uint8Array>();
-    /** The parts not read, by their declared uncompressed size. */
-    const unread = new Map<string, number>();
+    // By part name, which compares case-insensitively — and refusing one name twice, as `Document.read` does.
+    const collected = new PackageParts();
+    const seen = new Map<string, string>();
+    /** The parts not read, by `partNameKey`: each one's name and declared uncompressed size. */
+    const unread = new Map<string, { readonly path: string; readonly size: number }>();
 
     // First pass: grab the package rels to discover the document part path,
     // plus everything small. We do not know the document rels path until we
@@ -425,16 +428,18 @@ export class DocumentReader implements AsyncIterable<BodyContent> {
       }
       this._budget.count();
       const path = normalizePath(entry.path);
+      addPartName(seen, path);
       // Only buffer the small metadata parts. Skip the (potentially huge)
       // document body and all media — they are not needed to build the
-      // relationship / styles / numbering context.
-      const isRels = path.endsWith(".rels");
-      const isStyles = path.endsWith("/styles.xml") || path === "word/styles.xml";
-      const isNumbering = path.endsWith("/numbering.xml") || path === "word/numbering.xml";
+      // relationship / styles / numbering context. A part of these kinds named otherwise is read once the
+      // relationships say what it is — see below.
+      const isRels = /\.rels$/i.test(path);
+      const isStyles = /(?:^|\/)styles\.xml$/i.test(path);
+      const isNumbering = /(?:^|\/)numbering\.xml$/i.test(path);
       // Headers and settings decide where the watermark lives (see `_read`).
-      const isHeaderOrSettings = /(?:^|\/)(?:header[^/]*|settings)\.xml$/.test(path);
+      const isHeaderOrSettings = /(?:^|\/)(?:header[^/]*|settings)\.xml$/i.test(path);
       if (!isRels && !isStyles && !isNumbering && !isHeaderOrSettings) {
-        unread.set(path, entry.info.uncompressedSize);
+        unread.set(partNameKey(path), { path, size: entry.info.uncompressedSize });
         continue;
       }
       collected.set(path, await this._budget.read(path, entry));
@@ -473,16 +478,34 @@ export class DocumentReader implements AsyncIterable<BodyContent> {
       }
     }
 
-    // The body is charged as it streams; every other part not read, by what it declares.
-    for (const [path, size] of unread) {
-      if (path !== documentPartPath) {
-        this._budget.charge(path, size);
-      }
-    }
-
     const docRelsXml = getText(getPartRelsPath(documentPartPath));
     const docRels = docRelsXml ? relationshipsOfPart(await parsePart(docRelsXml)) : [];
     const relMap = new Map(docRels.map(r => [r.id, r]));
+
+    // The parts the context is built from are the ones the document's relationships name, whatever they are called:
+    // one that was not buffered for its name is read now, in a pass that inflates it alone.
+    const wanted = new PartNameSet(
+      docRels
+        .filter(rel => CONTEXT_PARTS.has(rel.type) && rel.targetMode !== "External")
+        .map(rel => resolvePartPath(documentPartPath, rel.target))
+        .filter(path => unread.has(partNameKey(path)) && !samePart(path, documentPartPath))
+    );
+    if (wanted.size > 0) {
+      for await (const entry of this._unzip().entries()) {
+        const path = normalizePath(entry.path);
+        if (wanted.has(path)) {
+          collected.set(path, await this._budget.read(path, entry));
+          unread.delete(partNameKey(path));
+        }
+      }
+    }
+
+    // The body is charged as it streams; every other part not read, by what it declares.
+    for (const { path, size } of unread.values()) {
+      if (!samePart(path, documentPartPath)) {
+        this._budget.charge(path, size);
+      }
+    }
 
     // Parse styles (resolve via relationship, fallback to hardcoded path).
     const stylesPath =
@@ -519,8 +542,7 @@ export class DocumentReader implements AsyncIterable<BodyContent> {
       numberingInstances
     };
 
-    // The header parts drawing a watermark. A header part named otherwise
-    // than `header*.xml` is not buffered, and is taken to draw none.
+    // The header parts drawing a watermark — each one the document relates to, buffered above whatever its name.
     const watermarkHeaders = new Map<string, { readonly root: XmlElement }>();
     for (const rel of docRels) {
       if (rel.type !== RelType.Header) {
@@ -1249,6 +1271,19 @@ function makeElement(tag: XmlSaxTag): XmlElement {
 function normalizePath(path: string): string {
   return path.replace(/^\//, "").replace(/\\/g, "/");
 }
+
+/** Whether two part names name one part: OPC compares them case-insensitively. */
+function samePart(a: string, b: string): boolean {
+  return partNameKey(a) === partNameKey(b);
+}
+
+/** The parts of the document the reading context is built from, by the relationship that names them. */
+const CONTEXT_PARTS: ReadonlySet<string> = new Set([
+  RelType.Styles,
+  RelType.Numbering,
+  RelType.Settings,
+  RelType.Header
+]);
 
 /** Parse a captured `<w:background>` element into a {@link DocumentBackground}. */
 function parseBackground(bgEl: XmlElement): DocumentBackground {

@@ -26,8 +26,9 @@ import {
   checkString,
   invalidArgument
 } from "@word/core/argument-checks";
-import { getFileName } from "@word/core/opc-paths";
+import { getFileName, isOleEmbeddingPart } from "@word/core/opc-paths";
 import { markDerived } from "@word/core/ownership";
+import { PartNameSet } from "@word/reader/package-parts";
 import type {
   BodyContent,
   DocxDocument,
@@ -125,7 +126,7 @@ export function extractOleObjects(doc: DocxDocument): OleExtractionResult {
   // did not go through the structured oleObjects channel).
   if (doc.opaqueParts) {
     for (const part of doc.opaqueParts) {
-      if (isOleEmbedding(part.path)) {
+      if (isOleEmbeddingPart(part.path)) {
         const obj = parseOlePartMetadata(part);
         if (obj) {
           pushObject(obj);
@@ -161,7 +162,7 @@ export function hasOleObjects(doc: DocxDocument): boolean {
   }
   if (doc.opaqueParts) {
     for (const part of doc.opaqueParts) {
-      if (isOleEmbedding(part.path)) {
+      if (isOleEmbeddingPart(part.path)) {
         return true;
       }
     }
@@ -192,7 +193,7 @@ export function getOleObjectData(
   }
 
   for (const part of doc.opaqueParts) {
-    if (isOleEmbedding(part.path)) {
+    if (isOleEmbeddingPart(part.path)) {
       // Check relationships for matching rId
       if (part.relationships) {
         for (const rel of part.relationships) {
@@ -444,7 +445,8 @@ const DISPLAY_AS: ReadonlySet<string> = new Set<OleDisplayAs>(["icon", "content"
  */
 function withUnusedOleNames(doc: DocxDocument, embedding: OleEmbeddingResult): OleEmbeddingResult {
   const usedIds = new Set<string>();
-  const usedPaths = new Set<string>();
+  // Part names compare case-insensitively: `X.BIN` beside `x.bin` is the same part.
+  const usedPaths = new PartNameSet();
   for (const ole of doc.oleObjects ?? []) {
     usedIds.add(ole.rId);
     usedPaths.add(ole.path);
@@ -457,6 +459,10 @@ function withUnusedOleNames(doc: DocxDocument, embedding: OleEmbeddingResult): O
   }
   for (const part of doc.opaqueParts ?? []) {
     usedPaths.add(part.path);
+  }
+  // A preview is a medium: it shares `word/media/` with the document's images.
+  for (const image of doc.images ?? []) {
+    usedPaths.add(`word/media/${image.fileName}`);
   }
   const freeId = (id: string): string => {
     let candidate = id;
@@ -548,10 +554,6 @@ function previewExtFromContentType(ct: string): string {
 // =============================================================================
 // Internal Helpers
 // =============================================================================
-
-function isOleEmbedding(path: string): boolean {
-  return path.startsWith("word/embeddings/") || (path.endsWith(".bin") && path.includes("embed"));
-}
 
 function parseOlePartMetadata(part: OpaquePart): OleObject | null {
   // Extract what we can from the path and content type

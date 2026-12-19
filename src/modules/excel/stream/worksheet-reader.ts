@@ -128,6 +128,11 @@ class WorksheetReader extends EventEmitter {
   declare private _keys: Record<string, ColumnData>;
   declare private _dimensions: RangeData;
   hyperlinks?: Record<string, WorksheetHyperlink>;
+  /**
+   * The part the sheet is read from, as the package names it — which a package need not name after the sheet's number.
+   * @internal
+   */
+  part?: string;
 
   constructor({ workbook, id, iterator, options }: WorksheetReaderOptions) {
     super();
@@ -251,7 +256,7 @@ class WorksheetReader extends EventEmitter {
 
   /** The error a read of this sheet's part reports for `error` — `XlsxParseError` for a position in the file. */
   protected partError(error: unknown): unknown {
-    return xlsxPartError(error, `xl/worksheets/sheet${this.sheetNo}.xml`);
+    return xlsxPartError(error, this.part ?? `xl/worksheets/sheet${this.sheetNo}.xml`);
   }
 
   /** {@link parse}, before a bad position is reported as the part's. */

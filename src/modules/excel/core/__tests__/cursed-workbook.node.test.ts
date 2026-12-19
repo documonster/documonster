@@ -25,9 +25,11 @@
 
 import { writeFile } from "node:fs/promises";
 
+import { extractAll } from "@archive/unzip/extract";
 import { createZip } from "@archive/zip/zip-bytes";
 import { getWorksheets } from "@excel/core/workbook";
-import { Cell, Workbook } from "@excel/index";
+import { Cell, Stream, Workbook } from "@excel/index";
+import { WorkbookReader as BrowserWorkbookReader } from "@excel/stream/workbook-reader.browser";
 import { testFilePath } from "@test/utils";
 import { describe, expect, it } from "vitest";
 
@@ -207,6 +209,130 @@ describe("robust <sheet>↔worksheet binding", () => {
     expect(ws).toBeDefined();
     expect(ws!.id).toBe(1);
     expect(Cell.getValue(ws!, "A1")).toBe("dot-slash");
+  });
+});
+
+describe("streaming <sheet>↔worksheet binding", () => {
+  // Both variants: the Node one spools a deferred sheet to a file, the browser one in memory, and each carries the
+  // sheet's part path through the spool to where it is bound.
+  const READERS = [
+    ["node", (bytes: Uint8Array) => new Stream.WorkbookReader(bytes)],
+    ["browser", (bytes: Uint8Array) => new BrowserWorkbookReader(bytes)]
+  ] as const;
+
+  async function streamedSheets(
+    open: (
+      bytes: Uint8Array
+    ) => AsyncIterable<AsyncIterable<unknown> & { name?: string; state?: string }>,
+    bytes: Uint8Array
+  ): Promise<{ name: string | undefined; state: string | undefined; rows: number }[]> {
+    const sheets: { name: string | undefined; state: string | undefined; rows: number }[] = [];
+    for await (const ws of open(bytes)) {
+      let rows = 0;
+      for await (const _row of ws) {
+        rows++;
+      }
+      sheets.push({ name: ws.name, state: ws.state, rows });
+    }
+    return sheets;
+  }
+
+  function hiddenSheetPackage(target: string, part: string, order: "sheet-last" | "sheet-first") {
+    const WORKBOOK_XML = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+          xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+  <sheets>
+    <sheet name="Streamed" sheetId="1" state="hidden" r:id="rId1"/>
+  </sheets>
+</workbook>`;
+    const WORKBOOK_RELS_XML = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="${target}"/>
+</Relationships>`;
+    const sheet = { name: part, data: enc(sheetXml("streamed")) };
+    const rest = [
+      { name: "[Content_Types].xml", data: enc(CONTENT_TYPES_BASE(1)) },
+      { name: "_rels/.rels", data: enc(ROOT_RELS_XML) },
+      { name: "xl/workbook.xml", data: enc(WORKBOOK_XML) },
+      { name: "xl/_rels/workbook.xml.rels", data: enc(WORKBOOK_RELS_XML) }
+    ];
+    return createZip(order === "sheet-first" ? [sheet, ...rest] : [...rest, sheet], {
+      noSort: true
+    });
+  }
+
+  describe.each(READERS)("%s reader", (_platform, open) => {
+    it.each([
+      ["worksheets/sheet1.xml", "sheet-last"],
+      ["/xl/worksheets/sheet1.xml", "sheet-last"],
+      ["./worksheets/sheet1.xml", "sheet-last"],
+      // Spooled until the workbook part arrives, then bound on replay.
+      ["/xl/worksheets/sheet1.xml", "sheet-first"]
+    ] as const)("names the sheet when rel.Target is %s (%s)", async (target, order) => {
+      const bytes = await hiddenSheetPackage(target, "xl/worksheets/sheet1.xml", order);
+      expect(await streamedSheets(open, bytes)).toEqual([
+        { name: "Streamed", state: "hidden", rows: 1 }
+      ]);
+    });
+
+    it("binds a part whose number is written with a leading zero", async () => {
+      // `sheet01.xml` is sheet 1, and rebuilding its path from that number gives `sheet1.xml`, which no relationship
+      // names. The buffered reader binds it by the path it was read from, and so must the stream.
+      const bytes = await hiddenSheetPackage(
+        "worksheets/sheet01.xml",
+        "xl/worksheets/sheet01.xml",
+        "sheet-last"
+      );
+      expect(await streamedSheets(open, bytes)).toEqual([
+        { name: "Streamed", state: "hidden", rows: 1 }
+      ]);
+      const ws = Workbook.getWorksheet(await Workbook.read(bytes), "Streamed");
+      expect(ws && Cell.getValue(ws, "A1")).toBe("streamed");
+    });
+  });
+
+  describe.each(READERS)("%s reader, binary workbook", (_platform, open) => {
+    async function binaryPackage(
+      edit: (parts: Map<string, Uint8Array>) => void,
+      order: (names: string[]) => string[] = names => names
+    ): Promise<Uint8Array> {
+      const wb = Workbook.create();
+      Cell.setValue(Workbook.addWorksheet(wb, "Shown"), "A1", "a");
+      Cell.setValue(Workbook.addWorksheet(wb, "Hidden", { state: "hidden" }), "A1", "b");
+      const extracted = await extractAll(await Workbook.toBuffer(wb, { format: "xlsb" }));
+      const parts = new Map([...extracted].map(([name, { data }]) => [name, data]));
+      edit(parts);
+      return createZip(
+        order([...parts.keys()]).map(name => ({ name, data: parts.get(name)! })),
+        { noSort: true }
+      );
+    }
+
+    const EXPECTED = [
+      { name: "Shown", state: "visible", rows: 1 },
+      { name: "Hidden", state: "hidden", rows: 1 }
+    ];
+
+    it("names the sheets when rel.Target is absolute", async () => {
+      const bytes = await binaryPackage(parts => {
+        const rels = "xl/_rels/workbook.bin.rels";
+        const xml = new TextDecoder().decode(parts.get(rels));
+        expect(xml).toContain('Target="worksheets/');
+        parts.set(rels, enc(xml.replaceAll('Target="worksheets/', 'Target="/xl/worksheets/')));
+      });
+      expect(await streamedSheets(open, bytes)).toEqual(EXPECTED);
+    });
+
+    it("names the sheets when the relationships come after them", async () => {
+      // ZIP order is the producer's: a sheet read before the relationships that bind it has to wait for them, as an
+      // XML sheet does, or it streams as `Sheet1` and visible.
+      const rels = "xl/_rels/workbook.bin.rels";
+      const bytes = await binaryPackage(
+        () => {},
+        names => [...names.filter(name => name !== rels), rels]
+      );
+      expect(await streamedSheets(open, bytes)).toEqual(EXPECTED);
+    });
   });
 });
 

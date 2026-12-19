@@ -429,14 +429,14 @@ describe("what the streamed row decoder does and does not decode", () => {
   });
 
   it("does not decode the BrtShort* variants, whose layout is unestablished", async () => {
-    // The switch used to give each `BrtShort*` id the *long* layout — a column, a four-byte style reference, then the
+    // The decoder used to give each `BrtShort*` id the *long* layout — a column, a four-byte style reference, then the
     // value. `spec/records.ts` declares no fields for them on purpose, and the buffered reader skips and counts them.
     //
     // Asserted structurally, because the corpus contains none of these records to test against: no `BrtShort` name may
-    // appear in the decoder's switch. A test that needed such a file could not be written, and the guess it replaced
+    // appear in the decoder table. A test that needed such a file could not be written, and the guess it replaced
     // would have thrown on a genuinely short payload — taking the whole sheet down rather than one cell.
     const source = await readFile("src/modules/excel/stream/xlsb-worksheet-reader.ts", "utf8");
-    const cases = [...source.matchAll(/^\s*case "(Brt[A-Za-z]+)":/gm)].map(match => match[1]!);
+    const cases = [...source.matchAll(/\[\s*"(Brt[A-Za-z]+)",/g)].map(match => match[1]!);
     expect(cases.length).toBeGreaterThan(5);
     expect(cases.filter(name => name.startsWith("BrtShort"))).toEqual([]);
   });
@@ -480,6 +480,26 @@ describe("Stream.WorkbookReader on a binary package", () => {
     return { names, firstRow, rows };
   }
 
+  it.each(["dynamic-array.excel.xlsb", "eta-lambda.excel.xlsb", "single.excel.xlsb"])(
+    "streams %s, whose formula cells carry a BrtCellMeta, as the buffered reader reads it",
+    async fixture => {
+      // `BrtCellMeta` precedes a dynamic-array formula's cell and holds a metadata index only. It is named like a cell,
+      // and the decoder took it for one by its prefix: it read past its end and failed the whole sheet.
+      const file = join(__dirname, "../../xlsb/__tests__/data", fixture);
+      const streamed = await streamRead(file);
+      const handle = Workbook.create();
+      await Workbook.read(handle, Uint8Array.from(await readFile(file)));
+      const reference = Workbook.listWorksheets(handle)[0]!;
+      expect(streamed.firstRow.size).toBeGreaterThan(0);
+      for (const [address, value] of streamed.firstRow) {
+        const expected = Cell.getValue(reference, address);
+        if (expected === null || typeof expected !== "object") {
+          expect(value).toEqual(expected);
+        }
+      }
+    }
+  );
+
   it("names every sheet the way the buffered reader does", async () => {
     // **As a set, not a sequence.** A streaming reader emits in ZIP order and the buffered one in the workbook's
     // declared order, so requiring the sequences to match would be asserting something neither container promises —
@@ -497,7 +517,7 @@ describe("Stream.WorkbookReader on a binary package", () => {
   it("streams the plain values identically", async () => {
     // **This is the assertion the shared-string table's ordering nearly broke.** `sharedStrings.bin` follows the sheets
     // in this library's own packages, so every sheet is spooled and replayed — and a first version compared the part
-    // path in lower case while `normalizeZipPath` does not lower-case, so the table was never parsed and every string
+    // path in lower case with a name spelt as the package spelt it, so the table was never parsed and every string
     // cell streamed as `""`. Values, not counts, are what catches that.
     const file = richXlsb;
     const streamed = await streamRead(file);
@@ -537,12 +557,8 @@ describe("Stream.WorkbookReader on a binary package", () => {
         zip.add(path, file.data);
       }
     }
-    const { mkdtemp } = await import("node:fs/promises");
-    const { tmpdir } = await import("node:os");
-    const { join } = await import("node:path");
-    const { writeFile } = await import("node:fs/promises");
-    const directory = await mkdtemp(join(tmpdir(), "documonster-xlsb-defer-"));
-    const target = join(directory, "reordered.xlsb");
+    // In the suite's directory, which `afterAll` removes.
+    const target = join(dir, "reordered.xlsb");
     await writeFile(target, await zip.toBuffer());
 
     const streamed = await streamRead(target);

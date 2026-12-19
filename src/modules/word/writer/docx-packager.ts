@@ -10,6 +10,7 @@
 import { createZip } from "@archive/create-archive";
 import type { EncryptOptions } from "@archive/office-crypto/agile";
 import { fitZipModTime } from "@archive/zip-spec/timestamps";
+import { uint8ArrayEquals } from "@utils/binary";
 import { finalizeDocument } from "@word/builder/document-finalize";
 import { ContentType, RelType, PartPath, STD_DOC_ATTRIBUTES } from "@word/constants";
 import { referencedStyleIds, withReferencedBuiltInStyles } from "@word/core/builtin-styles";
@@ -24,15 +25,28 @@ import { assertWritableImage, imagePartOverride } from "@word/core/image-media";
 import type { Mutable } from "@word/core/internal-utils";
 import { braceItemId, sanitizeMediaFileName, sanitizeUrl } from "@word/core/internal-utils";
 import { atNode, checkWritableDocument } from "@word/core/node-path";
-import { getFileExt, getPartRelsPath, resolvePartPath } from "@word/core/opc-paths";
+import {
+  getFileExt,
+  getPartRelsPath,
+  isOleEmbeddingPart,
+  isSignaturePart,
+  resolvePartPath
+} from "@word/core/opc-paths";
 import { isRun } from "@word/core/text-utils";
 import { walkBlocks } from "@word/core/walker";
 import { planWatermark } from "@word/core/watermark-sections";
 import { DocxInvalidImageError, DocxWriteError } from "@word/errors";
+import {
+  addPartName,
+  duplicateWrittenPart,
+  PartNameSet,
+  partNameKey
+} from "@word/reader/package-parts";
 import type { DocxSecurityPolicy } from "@word/security/policy";
 import { resolveSecurityPolicy } from "@word/security/policy";
 import type {
   DocxDocument,
+  OleObjectPart,
   BodyContent,
   Paragraph,
   ParagraphChild,
@@ -356,7 +370,8 @@ function shallowCopyDocForPackaging(doc: DocxDocument): DocxDocument {
     if (!images || images.length === 0) {
       return images;
     }
-    const usedNames = new Set<string>();
+    // Media and font parts are named from these, and part names compare case-insensitively.
+    const usedNames = new PartNameSet();
     let mutated = false;
     const result = images.map((img, i) => {
       const safe = uniqueSanitizedName(img.fileName, usedNames, "image.bin");
@@ -381,7 +396,8 @@ function shallowCopyDocForPackaging(doc: DocxDocument): DocxDocument {
     if (!fonts || fonts.length === 0) {
       return fonts;
     }
-    const usedNames = new Set<string>();
+    // Media and font parts are named from these, and part names compare case-insensitively.
+    const usedNames = new PartNameSet();
     let mutated = false;
     const result = fonts.map(ef => {
       const safe = uniqueSanitizedName(ef.fileName, usedNames, "font.bin");
@@ -429,6 +445,94 @@ export function uniqueSanitizedName(
   return candidate;
 }
 
+/** `wanted`, a file name in `word/media/`, or the first `<stem>_<n><ext>` no part in `mediaParts` has — claimed there. */
+function freeMediaName(mediaParts: Set<string>, wanted: string): string {
+  const dot = wanted.lastIndexOf(".");
+  const stem = dot >= 0 ? wanted.slice(0, dot) : wanted;
+  const ext = dot >= 0 ? wanted.slice(dot) : "";
+  let name = wanted;
+  for (let n = 2; mediaParts.has(PartPath.media(name)); n++) {
+    name = `${stem}_${n}${ext}`;
+  }
+  mediaParts.add(PartPath.media(name));
+  return name;
+}
+
+/** Where an OLE object's binary and its preview are written, with their content types, and which this object writes. */
+interface OlePartPlacement {
+  readonly ole: OleObjectPart;
+  readonly path: string;
+  readonly contentType: string;
+  readonly writesPart: boolean;
+  readonly preview?: {
+    readonly path: string;
+    readonly rId: string;
+    readonly data: Uint8Array;
+    readonly contentType: string | undefined;
+    readonly writes: boolean;
+  };
+}
+
+/**
+ * The parts each OLE object is written to. Two objects embed one part when their relationships both reach it — as a
+ * package read with two spellings of one target does — and the part is written once: only when it is the same part,
+ * the same bytes declared the same type. Any other part named alike, in any case — another object's, or a medium
+ * the document writes (`taken`) — is another part, and the later is written under a name of its own, so none is lost.
+ */
+function placeOleParts(
+  objects: readonly OleObjectPart[],
+  taken: ReadonlySet<string>
+): OlePartPlacement[] {
+  const byName = new Map<string, { readonly data: Uint8Array; readonly contentType?: string }>();
+  const place = (
+    wanted: string,
+    data: Uint8Array,
+    contentType: string | undefined
+  ): { path: string; writes: boolean } => {
+    const written = byName.get(partNameKey(wanted));
+    if (
+      written !== undefined &&
+      written.contentType === contentType &&
+      (written.data === data || uint8ArrayEquals(written.data, data))
+    ) {
+      return { path: wanted, writes: false };
+    }
+    const dot = wanted.lastIndexOf(".");
+    const stem = dot > wanted.lastIndexOf("/") ? wanted.slice(0, dot) : wanted;
+    const ext = wanted.slice(stem.length);
+    let path = wanted;
+    for (let n = 2; byName.has(partNameKey(path)) || taken.has(path); n++) {
+      path = `${stem}_${n}${ext}`;
+    }
+    byName.set(partNameKey(path), { data, contentType });
+    return { path, writes: true };
+  };
+  return objects.map(ole => {
+    const contentType = ole.contentType ?? ContentType.OleObject;
+    const part = place(ole.path, ole.data, contentType);
+    let preview: OlePartPlacement["preview"];
+    if (ole.previewPath && ole.previewData && ole.previewRId) {
+      const ext = getFileExt(ole.previewPath);
+      const previewType = ole.previewContentType ?? (ext ? inferContentType(ext) : undefined);
+      const placed = place(ole.previewPath, ole.previewData, previewType);
+      preview = {
+        path: placed.path,
+        rId: ole.previewRId,
+        data: ole.previewData,
+        contentType: previewType,
+        writes: placed.writes
+      };
+    }
+    return {
+      ole,
+      path: part.path,
+      contentType,
+      writesPart: part.writes,
+      ...(preview === undefined ? {} : { preview })
+    };
+  });
+}
+
 /**
  * What only some documents need, loaded or computed before the synchronous render: the chart part's serialiser, for a
  * document with a chart, and the watermark sized with {@link sizeWatermark}. Kept out of the render because it may not
@@ -469,11 +573,12 @@ async function _packageDocxInner(
     modTime:
       options.modTime ?? fitZipModTime(doc.coreProperties?.modified ?? doc.coreProperties?.created)
   });
-  // Every part written, so the ones nothing typed can be given a content type at the end.
-  const writtenParts: string[] = [];
+  // Every part written, so the ones nothing typed can be given a content type at the end — and so no two of one name
+  // are, in any case: a package holding them is one every read refuses.
+  const writtenParts = new Map<string, string>();
   const archive = {
     add(path: string, data: Uint8Array | string): void {
-      writtenParts.push(path);
+      addPartName(writtenParts, path, duplicateWrittenPart);
       zipArchive.add(path, data);
     },
     toBuffer: (): Promise<Uint8Array> => zipArchive.toBuffer()
@@ -555,6 +660,10 @@ async function _packageDocxInner(
   const svgSecondary = new Map<ImageDef, { id: string; target: string }>();
   const targetOf = (img: ImageDef): string => imageTargets.get(img) ?? `media/${img.fileName}`;
   const svgFallbacks: { fallbackFileName: string; data: Uint8Array }[] = [];
+  // Every part `word/media/` holds, by the name it is written under: the images (named apart already, see
+  // `shallowCopyDocForPackaging`), and the SVG fallbacks and OLE previews the writer names here — each apart from all
+  // the others, in any case, since part names compare so.
+  const mediaParts = new PartNameSet((doc.images ?? []).map(img => PartPath.media(img.fileName)));
   // For each main image rId that has a SVG fallback, the secondary rId
   // pointing at the SVG file. Used to populate svgRId on inline/floating
   // image content when the source model didn't already provide one.
@@ -609,8 +718,10 @@ async function _packageDocxInner(
         const fallbackData = img.fallbackData ?? SVG_RASTER_FALLBACK_PNG;
         // Main rId points at the PNG fallback (the raster image consumed by
         // a:blip).
-        const baseName = img.fileName.replace(/\.[^.]+$/, "");
-        const fallbackFileName = `${baseName}_fallback.png`;
+        const fallbackFileName = freeMediaName(
+          mediaParts,
+          `${img.fileName.replace(/\.[^.]+$/, "")}_fallback.png`
+        );
         imageTargets.set(img, `media/${fallbackFileName}`);
         registerImageRel(oldRid, `media/${fallbackFileName}`);
         imageExtensions.add("png");
@@ -1983,32 +2094,28 @@ async function _packageDocxInner(
   // Each object is registered with the *exact* rId referenced from the body
   // `<w:object r:id="…">` markup, so the reference always resolves. The
   // `preserveOleObjects` security policy can still strip the binaries below.
-  if (doc.oleObjects && securityPolicy.preserveOleObjects) {
-    for (const ole of doc.oleObjects) {
-      archive.add(ole.path, ole.data);
-      // Target is relative to word/ (document.xml lives in word/).
-      const oleTarget = ole.path.replace(/^word\//, "");
-      addRelationshipWithId(documentRels, ole.rId, RelType.Package, oleTarget);
-      addContentTypeOverride(
-        contentTypes,
-        `/${ole.path}`,
-        ole.contentType ?? ContentType.OleObject
-      );
-      if (ole.previewPath && ole.previewData && ole.previewRId) {
-        archive.add(ole.previewPath, ole.previewData);
+  // Placed beside the media the document writes, which a preview shares `word/media/` with.
+  const olePlacements = placeOleParts(doc.oleObjects ?? [], mediaParts);
+  if (securityPolicy.preserveOleObjects) {
+    for (const { ole, path, contentType, writesPart, preview } of olePlacements) {
+      if (writesPart) {
+        archive.add(path, ole.data);
+        addContentTypeOverride(contentTypes, `/${path}`, contentType);
+      }
+      // Targets are relative to word/ (document.xml lives in word/) — in whatever case the part spells it, since part
+      // names compare case-insensitively: a package read with `Word/document.xml` keeps `Word/embeddings/…`.
+      addRelationshipWithId(documentRels, ole.rId, RelType.Package, path.replace(/^word\//i, ""));
+      if (preview !== undefined) {
         addRelationshipWithId(
           documentRels,
-          ole.previewRId,
+          preview.rId,
           RelType.Image,
-          ole.previewPath.replace(/^word\//, "")
+          preview.path.replace(/^word\//i, "")
         );
-        if (ole.previewContentType) {
-          addContentTypeOverride(contentTypes, `/${ole.previewPath}`, ole.previewContentType);
-        } else {
-          const ext = getFileExt(ole.previewPath);
-          const inferred = ext ? inferContentType(ext) : undefined;
-          if (inferred) {
-            addContentTypeOverride(contentTypes, `/${ole.previewPath}`, inferred);
+        if (preview.writes) {
+          archive.add(preview.path, preview.data);
+          if (preview.contentType) {
+            addContentTypeOverride(contentTypes, `/${preview.path}`, preview.contentType);
           }
         }
       }
@@ -2036,19 +2143,13 @@ async function _packageDocxInner(
       // markup; every other part of the sub-document is kept as read.
       const edited = !isGlossaryAsRead(doc.glossary);
       for (const [path, data] of doc.glossary.rawParts) {
-        archive.add(
-          path,
-          edited && path === "word/glossary/document.xml"
-            ? renderGlossaryDocument(doc.glossary)
-            : data
-        );
-        if (path.endsWith(".rels")) {
+        // Kept under the name the package gave it, which compares case-insensitively.
+        const isDocument = partNameKey(path) === "word/glossary/document.xml";
+        archive.add(path, edited && isDocument ? renderGlossaryDocument(doc.glossary) : data);
+        if (/\.rels$/i.test(path)) {
           continue; // .rels parts are typed by the Default rels content type
         }
-        const ct =
-          path === "word/glossary/document.xml"
-            ? ContentType.Glossary
-            : inferContentType(getFileExt(path));
+        const ct = isDocument ? ContentType.Glossary : inferContentType(getFileExt(path));
         if (ct) {
           addContentTypeOverride(contentTypes, `/${path}`, ct);
         }
@@ -2108,12 +2209,14 @@ async function _packageDocxInner(
   // that were consumed; collisions in practice come from callers that
   // construct opaqueParts by hand. Reject the most dangerous overlaps with
   // a clear error.
-  const writtenOpaqueParts = new Set<string>();
+  // Part names compare case-insensitively (OPC): an opaque part spelt otherwise than one the packager writes is the
+  // same part, and writing both made a package every reader refuses.
+  const writtenOpaqueParts = new PartNameSet();
   if (doc.opaqueParts) {
     // Exact-path reservations: any well-known core part the packager always
     // emits, plus the parts we have already added during this run (headers,
     // footers, charts, embedded fonts, etc).
-    const reservedExact = new Set<string>([
+    const reservedExact = new PartNameSet([
       PartPath.ContentTypes,
       PartPath.PackageRels,
       PartPath.Document,
@@ -2182,13 +2285,9 @@ async function _packageDocxInner(
     for (let i = 1; i <= chartExItems.length; i++) {
       reservedExact.add(`word/charts/chartEx${i}.xml`);
     }
-    // Image media: each image has a deterministic media path.
-    if (doc.images) {
-      for (const img of doc.images) {
-        if (img.fileName) {
-          reservedExact.add(`word/media/${img.fileName}`);
-        }
-      }
+    // Media: the images, their SVG fallbacks and the OLE previews.
+    for (const media of mediaParts) {
+      reservedExact.add(media);
     }
     // Embedded fonts.
     if (doc.embeddedFonts) {
@@ -2199,12 +2298,10 @@ async function _packageDocxInner(
       }
     }
     // OLE embedded objects emitted by this run.
-    if (doc.oleObjects) {
-      for (const ole of doc.oleObjects) {
-        reservedExact.add(ole.path);
-        if (ole.previewPath) {
-          reservedExact.add(ole.previewPath);
-        }
+    for (const { path, preview } of olePlacements) {
+      reservedExact.add(path);
+      if (preview !== undefined) {
+        reservedExact.add(preview.path);
       }
     }
 
@@ -2225,11 +2322,7 @@ async function _packageDocxInner(
       // Honour `preserveOleObjects`: drop OLE binaries before they reach
       // the ZIP. The relationships that referenced them remain in the
       // owning part's .rels, but no payload will be written.
-      if (
-        !securityPolicy.preserveOleObjects &&
-        (part.path.startsWith("word/embeddings/") ||
-          (part.path.endsWith(".bin") && part.path.includes("embed")))
-      ) {
+      if (!securityPolicy.preserveOleObjects && isOleEmbeddingPart(part.path)) {
         continue;
       }
       // Honour `dropSignaturesOnModify`: any digital-signature part lives
@@ -2238,7 +2331,7 @@ async function _packageDocxInner(
       // we drop these parts entirely. The corresponding sigOrigin
       // relationship from `_rels/.rels` is also gone — packageRels is
       // rebuilt from scratch, so the dangling reference disappears too.
-      if (securityPolicy.dropSignaturesOnModify && part.path.startsWith("_xmlsignatures/")) {
+      if (securityPolicy.dropSignaturesOnModify && isSignaturePart(part.path)) {
         continue;
       }
       archive.add(part.path, part.data);
@@ -2363,7 +2456,7 @@ async function _packageDocxInner(
   );
   typeUntypedParts(
     contentTypes,
-    writtenParts.filter(path => !path.endsWith(".rels"))
+    [...writtenParts.values()].filter(path => !path.endsWith(".rels"))
   );
   archive.add(
     PartPath.ContentTypes,

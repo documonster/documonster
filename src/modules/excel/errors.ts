@@ -313,7 +313,8 @@ export class ExcelDecryptionError extends ExcelFileError {
  *   (`Stream.WorkbookReader`). `Workbook.read`, `readFile` and `readStream` detect a `.xls` and read it.
  * - `"damaged"` — a ZIP package that cannot be read through: truncated, its directory or a part's compressed data
  *   broken, or a part whose bytes do not match the CRC-32 the package records for it. The archive's diagnosis is
- *   the `cause`.
+ *   the `cause`. Also a package holding two parts of one name — twice the same entry, or two whose names differ only
+ *   in case, since part names compare case-insensitively — which has no `cause`.
  * - `"not-a-workbook"` — not a ZIP package at all (the bytes do not start like one), or a package with no workbook
  *   part.
  * - `"format-mismatch"` — a workbook of the other format than the one read: an XLSB package read as XLSX, or an XLSX

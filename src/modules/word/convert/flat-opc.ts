@@ -21,6 +21,7 @@ import { checkBytes, invalidArgument } from "@word/core/argument-checks";
 import { utf8Decoder, utf8Encoder } from "@word/core/internal-utils";
 import { getFileExt } from "@word/core/opc-paths";
 import { DocxParseError } from "@word/errors";
+import { addPartName } from "@word/reader/package-parts";
 import { XmlParseError } from "@xml/errors";
 import { SaxParser } from "@xml/sax";
 import type { XmlSaxTag } from "@xml/types";
@@ -51,6 +52,8 @@ export interface FlatOpcPart {
  *
  * @param xmlContent - The Flat OPC XML string or UTF-8 bytes.
  * @returns A map of part paths to their binary content.
+ * @throws {DocxPackageError} with `reason: "damaged"` for a document holding two parts of one name, in any case —
+ *   refused as a ZIP package holding them is, rather than one of them kept.
  */
 export function parseFlatOpc(
   xmlContent: string | Uint8Array | ArrayBuffer | ArrayBufferView
@@ -202,6 +205,8 @@ interface OpenPart {
  */
 class FlatOpcReader {
   readonly parts = new Map<string, Uint8Array>();
+  /** The part names met, for {@link addPartName} to refuse a second part of one, in any case, as a ZIP's is refused. */
+  private readonly names = new Map<string, string>();
   readonly contentTypes = new Map<string, string>();
   /** The namespaces in force at each open element: prefix (`""` the default) → URI. */
   private readonly scopes: Array<ReadonlyMap<string, string>> = [new Map()];
@@ -351,6 +356,7 @@ class FlatOpcReader {
   /** A part recorded, once its content is finished: its bytes, then its content type for `[Content_Types].xml`. */
   private recordPart(part: OpenPart): void {
     if (part.path !== "" && part.data !== undefined) {
+      addPartName(this.names, part.path);
       this.parts.set(part.path, part.data);
     }
     // Collect content type info for [Content_Types].xml reconstruction

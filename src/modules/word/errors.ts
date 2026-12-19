@@ -172,13 +172,14 @@ export class DocxDuplicateIdError extends DocxWriteError {
  * - `"legacy-format"` — an OLE compound file that is not an encrypted package: a legacy `.doc` (Word 97–2003) or
  *   another Office binary format, which this library does not read. Save it as `.docx` and read that.
  * - `"damaged"` — a ZIP package that cannot be read through: truncated, its directory or a part's compressed data
- *   broken, or a part whose bytes do not match the CRC-32 the package records for it. The archive's diagnosis is
- *   the `cause`.
+ *   broken, or a part whose bytes do not match the CRC-32 the package records for it, the archive's diagnosis the
+ *   `cause`. Or a package — ZIP or Flat OPC — holding two parts of one name, in any case: OPC forbids it, and reading
+ *   either would silently lose the other.
  * - `"not-a-document"` — not a ZIP package (nor Flat OPC text) at all, a package with no main document part
  *   ({@link DocxMissingPartError}), or one whose main part is not a Word document — a workbook or a presentation.
  *
- * Telling `"damaged"` from `"not-a-document"` relies on the first bytes: input that starts with a ZIP local-file
- * signature but cannot be read is `"damaged"`.
+ * Telling an unreadable ZIP package from `"not-a-document"` relies on the first bytes: input that starts with a ZIP
+ * local-file signature but cannot be read is `"damaged"`.
  *
  * A {@link DocxParseError}, so a `catch` for a file that cannot be read catches it too. A package that is a Word
  * document but whose content is malformed stays a plain `DocxParseError`.

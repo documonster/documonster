@@ -178,6 +178,177 @@ describe("WorkbookReader spool files", () => {
     expect(uncaught).toEqual([]);
   });
 
+  it("fails the read at once, as its own error, when the system refuses a spool file", async () => {
+    // A spool file the system would not write stopped, and left the part it was written from half-read: the walk could
+    // not move past it, and the read never ended. A sheet long enough to arrive in pieces, as most do.
+    const { useFs } = await import("@utils/fs");
+    const { Writable } = await import("node:stream");
+    const wb = Workbook.create();
+    const sheet = Workbook.addWorksheet(wb, "Long");
+    for (let row = 1; row <= 20_000; row++) {
+      Cell.setValue(sheet, `A${row}`, row);
+    }
+    const bytes = await Workbook.toBuffer(wb);
+    useFs({
+      ...fs,
+      createWriteStream: (() =>
+        new Writable({
+          write(_chunk, _encoding, callback) {
+            callback(
+              Object.assign(new Error("no space left on device"), {
+                code: "ENOSPC",
+                syscall: "write"
+              })
+            );
+          }
+        })) as unknown as typeof fs.createWriteStream
+    });
+    try {
+      const reading = (async () => {
+        for await (const ws of new WorkbookReader(bytes, {})) {
+          for await (const _row of ws) {
+            // read it whole
+          }
+        }
+      })();
+      await expect(reading).rejects.toMatchObject({
+        name: "ExcelFileError",
+        cause: { code: "ENOSPC" }
+      });
+    } finally {
+      useFs();
+    }
+    await settle();
+    expect(await leftBehind()).toEqual([]);
+    expect(uncaught).toEqual([]);
+  });
+
+  it.each([
+    ["its directory", "mkdtempSync"],
+    ["its file, once its directory is made", "createWriteStream"]
+  ] as const)(
+    "fails the read as its own error, and leaves nothing behind, when the system refuses %s",
+    async (_what, refused) => {
+      // Refused before the spool was under way, the system's error was the read's, and a directory already made
+      // stayed behind.
+      const { useFs } = await import("@utils/fs");
+      const failure = Object.assign(new Error("permission denied"), {
+        code: "EACCES",
+        syscall: "open"
+      });
+      useFs({
+        ...fs,
+        [refused]: () => {
+          throw failure;
+        }
+      } as typeof fs);
+      try {
+        const reading = (async () => {
+          for await (const ws of new WorkbookReader(await threeSheets(), {})) {
+            for await (const _row of ws) {
+              // read it whole
+            }
+          }
+        })();
+        await expect(reading).rejects.toMatchObject({ name: "ExcelFileError", cause: failure });
+      } finally {
+        useFs();
+      }
+      await settle();
+      expect(await leftBehind()).toEqual([]);
+      expect(uncaught).toEqual([]);
+    }
+  );
+
+  it("fails the read when the system fails to close a spool file, rather than reading it back", async () => {
+    // Its last byte written, the spool counted as kept, and a close that failed was heard by nobody: the read went on to
+    // read back a file the system had not kept.
+    const { useFs } = await import("@utils/fs");
+    const { Writable } = await import("node:stream");
+    const failure = Object.assign(new Error("input/output error"), {
+      code: "EIO",
+      syscall: "close"
+    });
+    useFs({
+      ...fs,
+      createWriteStream: ((path: string) => {
+        const real = fs.createWriteStream(path);
+        return new Writable({
+          write(chunk, encoding, callback) {
+            real.write(chunk, encoding, callback);
+          },
+          final(callback) {
+            real.end(callback);
+          },
+          destroy(error, callback) {
+            real.destroy();
+            real.once("close", () => callback(error ?? failure));
+          }
+        });
+      }) as unknown as typeof fs.createWriteStream
+    });
+    try {
+      const reading = (async () => {
+        for await (const ws of new WorkbookReader(await threeSheets(), {})) {
+          for await (const _row of ws) {
+            // read it whole
+          }
+        }
+      })();
+      await expect(reading).rejects.toMatchObject({ name: "ExcelFileError", cause: failure });
+    } finally {
+      useFs();
+    }
+    await settle();
+    expect(await leftBehind()).toEqual([]);
+    expect(uncaught).toEqual([]);
+  });
+
+  it.each([
+    ["as it is made", "throws"],
+    ["once it opens", "fails"]
+  ] as const)(
+    "fails the read as its own error when the system refuses to read a spool file back %s",
+    async (_when, how) => {
+      // Made before the read's own handling began, a stream the system refused at once failed the read with the
+      // system's error.
+      const { useFs } = await import("@utils/fs");
+      const { Readable } = await import("node:stream");
+      const failure = Object.assign(new Error("permission denied"), {
+        code: "EACCES",
+        syscall: "open"
+      });
+      useFs({
+        ...fs,
+        createReadStream: (() => {
+          if (how === "throws") {
+            throw failure;
+          }
+          return new Readable({
+            read() {
+              this.destroy(failure);
+            }
+          });
+        }) as unknown as typeof fs.createReadStream
+      });
+      try {
+        const reading = (async () => {
+          for await (const ws of new WorkbookReader(await threeSheets(), {})) {
+            for await (const _row of ws) {
+              // read it whole
+            }
+          }
+        })();
+        await expect(reading).rejects.toMatchObject({ name: "ExcelFileError", cause: failure });
+      } finally {
+        useFs();
+      }
+      await settle();
+      expect(await leftBehind()).toEqual([]);
+      expect(uncaught).toEqual([]);
+    }
+  );
+
   it("waits for a spool file's pending open before removing it", async () => {
     // Bun opens a file stream later than Node does, so a consumer leaving at
     // once had its spool removed before the open ran. Delaying the open here
@@ -194,7 +365,11 @@ describe("WorkbookReader spool files", () => {
       (realOpen as (...args: unknown[]) => void)(path, ...rest);
     }) as typeof fs.open);
 
-    for await (const _ws of new WorkbookReader(await threeSheets(), {})) {
+    // A sheet that is left unread opens no stream on its spool at all; one read a row of opens it, and is left then.
+    for await (const ws of new WorkbookReader(await threeSheets(), {})) {
+      for await (const _row of ws) {
+        break;
+      }
       break;
     }
     await settle();

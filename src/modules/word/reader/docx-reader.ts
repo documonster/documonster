@@ -17,6 +17,7 @@ import { WRITTEN, checkBytes, invalidArgument, readToken } from "@word/core/argu
 import { OOXML_TO_GALLERY } from "@word/core/glossary-galleries";
 import type { Mutable } from "@word/core/internal-utils";
 import { bareGuid, base64ToBytes, utf8Decoder, utf8Encoder } from "@word/core/internal-utils";
+import { isOleEmbeddingPart } from "@word/core/opc-paths";
 import { checkSchema, w } from "@word/core/option-schema";
 import {
   arrangeParagraphChildren,
@@ -85,6 +86,7 @@ import {
   readOptionsShape,
   flatOpcEntries
 } from "@word/reader/package-limits";
+import { PackageParts, PartNameSet, partNameKey } from "@word/reader/package-parts";
 import { notWordDocumentError, packageReadError } from "@word/reader/package-read-error";
 import {
   parseParagraphProperties,
@@ -3825,7 +3827,8 @@ async function _readDocxInner(
     checkCrc32,
     maxEntrySize: policy.maxPartSize
   });
-  const entries = new Map<string, Uint8Array>();
+  // Every entry, under its own name: one name twice, in any case, is refused rather than one copy kept.
+  const entries = new PackageParts();
 
   const budget = createPartBudget(policy);
   for await (const entry of reader.entries()) {
@@ -3838,7 +3841,7 @@ async function _readDocxInner(
     const data = await budget.read(entry.path, entry);
     // Normalize path: remove leading slash, normalize separators
     const path = entry.path.replace(/^\//, "").replace(/\\/g, "/");
-    entries.set(path, data);
+    entries.add(path, data);
   }
 
   return readDocxEntries(entries, policy);
@@ -3846,12 +3849,14 @@ async function _readDocxInner(
 
 /** Build the document model from unzipped entries. */
 function readDocxEntries(
-  entries: Map<string, Uint8Array>,
+  entries: PackageParts,
   policy: Required<DocxSecurityPolicy>
 ): DocxDocument {
+  // Part names compare case-insensitively, so every lookup below — by a fixed name, by a relationship's target — finds
+  // the part whatever case the package spells it in.
   const decoder = utf8Decoder;
   const depth = policy.maxXmlDepth;
-  const consumedPaths = new Set<string>(["[Content_Types].xml"]);
+  const consumedPaths = new PartNameSet(["[Content_Types].xml"]);
 
   // Best-effort parse for non-critical parts (settings, numbering, styles,
   // theme, fontTable, comments, charts, headers, footers, notes, …). A
@@ -3883,8 +3888,8 @@ function readDocxEntries(
         const partName = child.attributes["PartName"] ?? "";
         const ct = child.attributes["ContentType"] ?? "";
         if (partName && ct) {
-          // Normalize: remove leading slash
-          contentTypeOverrides.set(partName.replace(/^\//, ""), ct);
+          // By the name the package gives the part, whatever case the declaration spells it in.
+          contentTypeOverrides.set(entries.nameOf(partName.replace(/^\//, "")), ct);
         }
       } else if (child.name === "Default") {
         const ext = child.attributes["Extension"] ?? "";
@@ -3907,10 +3912,11 @@ function readDocxEntries(
   // Parse document relationships (must be before parseDocumentXml for hyperlink resolution)
   // First, try to discover document path via package rels (supports Strict conformance)
   let documentPartPath = "word/document.xml";
-  const packageRelsXmlEarly = getText("_rels/.rels");
-  if (packageRelsXmlEarly) {
-    const pkgRelsEarly = parseRelationships(packageRelsXmlEarly, depth);
-    for (const rel of pkgRelsEarly) {
+  const packageRelsXml = getText("_rels/.rels");
+  // Parsed once, for every part the package relates to: the main document, the thumbnail, the properties.
+  const packageRels = packageRelsXml ? parseRelationships(packageRelsXml, depth) : [];
+  {
+    for (const rel of packageRels) {
       if (rel.type === RelType.OfficeDocument) {
         let target = rel.target;
         if (target.startsWith("/")) {
@@ -3943,17 +3949,20 @@ function readDocxEntries(
   // that cannot collide with another part's local ids.
   const allRelationshipIds = new Set<string>();
   for (const [path, data] of entries) {
-    if (path.endsWith(".rels")) {
+    if (/\.rels$/i.test(path)) {
       for (const rel of tryParse(() => parseRelationships(decoder.decode(data), depth)) ?? []) {
         allRelationshipIds.add(rel.id);
       }
     }
   }
+  /** A part's declared content type: its `Override`, else the `Default` for its extension. */
+  const declaredContentType = (path: string): string | undefined =>
+    contentTypeOverrides.get(path) ?? contentTypeDefaults.get(getFileExt(path));
   const imageTable = createImageTable(
     entries,
     allRelationshipIds,
     consumedPaths,
-    path => contentTypeOverrides.get(path) ?? contentTypeDefaults.get(getFileExt(path))
+    declaredContentType
   );
   imageTable.bindDocument(documentPartPath, docRels);
 
@@ -4167,9 +4176,8 @@ function readDocxEntries(
 
   // Parse thumbnail (from package rels — reuse already-parsed rels)
   let thumbnail: DocxDocument["thumbnail"];
-  if (packageRelsXmlEarly) {
-    const pkgRels = parseRelationships(packageRelsXmlEarly, depth);
-    for (const rel of pkgRels) {
+  {
+    for (const rel of packageRels) {
       if (rel.type.endsWith("/thumbnail")) {
         // Target in package rels is relative to package root; may include or exclude leading slash
         let target = rel.target;
@@ -4206,7 +4214,7 @@ function readDocxEntries(
 
   // Parse embedded fonts
   let embeddedFonts: EmbeddedFont[] | undefined;
-  const fontTableRelsXml = getText("word/_rels/fontTable.xml.rels");
+  const fontTableRelsXml = getText(getPartRelsPath(fontTablePath));
   if (fontTableRelsXml && fonts) {
     const fontRels = parseRelationships(fontTableRelsXml, depth);
     const efs: EmbeddedFont[] = [];
@@ -4228,7 +4236,7 @@ function readDocxEntries(
     }
     for (const rel of fontRels) {
       if (rel.type === RelType.Font) {
-        const fontPath = resolvePartPath("word/fontTable.xml", rel.target);
+        const fontPath = resolvePartPath(fontTablePath, rel.target);
         consumedPaths.add(fontPath);
         const data = entries.get(fontPath);
         if (data) {
@@ -4311,24 +4319,33 @@ function readDocxEntries(
     }
   }
 
+  // The package's own parts are named by its relationships, as the document's are by the document's; the names Excel
+  // and Word give them are the fallback for a package that relates to none.
+
   // Parse core properties
-  const corePropsXml = getText("docProps/core.xml");
+  const corePropsXml = getText(
+    resolveRelTarget(packageRels, RelType.CoreProperties, "") ?? "docProps/core.xml"
+  );
   const coreProperties = corePropsXml
     ? tryParse(() => parseCoreProps(corePropsXml, depth))
     : undefined;
 
   // Parse app properties
-  const appPropsXml = getText("docProps/app.xml");
+  const appPropsXml = getText(
+    resolveRelTarget(packageRels, RelType.ExtendedProperties, "") ?? "docProps/app.xml"
+  );
   const appProperties = appPropsXml ? tryParse(() => parseAppProps(appPropsXml, depth)) : undefined;
 
   // Parse comments — switch ctx.relMap to comments.xml.rels so any
   // hyperlinks/images referenced from inside comment paragraphs resolve
   // against the comment part's own relationships rather than document.xml.rels.
-  const commentsSource = getText("word/comments.xml");
+  const commentsPath =
+    resolveRelTarget(docRels, RelType.Comments, documentPartPath) ?? "word/comments.xml";
+  const commentsSource = getText(commentsPath);
   let comments: CommentDef[] | undefined;
   if (commentsSource) {
-    const commentsRels = readPartRels("word/comments.xml");
-    const commentsXml = imageTable.bindPart("word/comments.xml", commentsRels, commentsSource);
+    const commentsRels = readPartRels(commentsPath);
+    const commentsXml = imageTable.bindPart(commentsPath, commentsRels, commentsSource);
     const savedRelMap = ctx.relMap;
     ctx.relMap = new Map(commentsRels.map(r => [r.id, r]));
     const links: PreservedLink[] = [];
@@ -4340,7 +4357,10 @@ function readDocxEntries(
   }
 
   // Merge in commentsExtended.xml data if present
-  const commentsExtXml = getText("word/commentsExtended.xml");
+  const commentsExtXml = getText(
+    resolveRelTarget(docRels, RelType.CommentsExtended, documentPartPath) ??
+      "word/commentsExtended.xml"
+  );
   if (commentsExtXml && comments) {
     const extMap = tryParse(() => parseCommentsExtendedXml(commentsExtXml, depth));
     if (extMap) {
@@ -4363,7 +4383,9 @@ function readDocxEntries(
   }
 
   // Parse custom properties
-  const customPropsXml = getText("docProps/custom.xml");
+  const customPropsXml = getText(
+    resolveRelTarget(packageRels, RelType.CustomProperties, "") ?? "docProps/custom.xml"
+  );
   const customProperties = customPropsXml
     ? tryParse(() => parseCustomPropsXml(customPropsXml, depth))
     : undefined;
@@ -4435,14 +4457,14 @@ function readDocxEntries(
 
   // Detect document type from main document part content type
   let docType: DocxDocumentType | undefined;
-  const mainDocCT =
-    contentTypeOverrides.get(documentPartPath) ?? contentTypeOverrides.get(`/${documentPartPath}`);
+  // Content types compare case-insensitively, and the macro-enabled ones are written in varying case.
+  const mainDocCT = contentTypeOverrides.get(entries.nameOf(documentPartPath))?.toLowerCase();
   if (mainDocCT) {
-    if (mainDocCT.includes("template.main") && mainDocCT.includes("macroEnabled")) {
+    if (mainDocCT.includes("template.main") && mainDocCT.includes("macroenabled")) {
       docType = "macroEnabledTemplate";
     } else if (mainDocCT.includes("template.main")) {
       docType = "template";
-    } else if (mainDocCT.includes("macroEnabled")) {
+    } else if (mainDocCT.includes("macroenabled")) {
       docType = "macroEnabledDocument";
     }
     // "document" is the default — only set if non-standard
@@ -4513,8 +4535,9 @@ function readDocxEntries(
       if (rel.type !== RelType.Package) {
         continue;
       }
-      const olePath = resolvePartPath(documentPartPath, rel.target);
-      if (!olePath.startsWith("word/embeddings/")) {
+      // By the name its entry has, however the relationship spells it: two spellings of one part are one object.
+      const olePath = entries.nameOf(resolvePartPath(documentPartPath, rel.target));
+      if (!partNameKey(olePath).startsWith("word/embeddings/")) {
         continue;
       }
       const oleData = entries.get(olePath);
@@ -4527,7 +4550,8 @@ function readDocxEntries(
         data: oleData,
         rId: rel.id,
         progId: progIdByRId.get(rel.id),
-        contentType: ContentType.OleObject
+        // As the package declares it, so a write keeps it; the OLE object type only for one it declares none for.
+        contentType: declaredContentType(olePath) ?? ContentType.OleObject
       });
     }
     if (collected.length > 0) {
@@ -4555,9 +4579,9 @@ function readDocxEntries(
       // Collect every word/glossary/** part (document.xml, its .rels and all
       // companions) verbatim, and mark them consumed so they are not also
       // emitted via opaqueParts.
-      const rawParts = new Map<string, Uint8Array>();
+      const rawParts = new PackageParts();
       for (const [path, data] of entries) {
-        if (path.startsWith("word/glossary/")) {
+        if (partNameKey(path).startsWith("word/glossary/")) {
           rawParts.set(path, data);
           consumedPaths.add(path);
         }
@@ -4627,7 +4651,7 @@ function readDocxEntries(
   const opaqueParts: OpaquePart[] = [];
   for (const [path, data] of entries) {
     // Skip consumed paths and all .rels files (structural)
-    if (consumedPaths.has(path) || path.includes("_rels/")) {
+    if (consumedPaths.has(path) || /(?:^|\/)_rels\//i.test(path)) {
       continue;
     }
     // Honour `preserveOleObjects`: when disabled, drop OLE embedding
@@ -4635,10 +4659,7 @@ function readDocxEntries(
     // returned model. The relationship targets remain in their parent
     // part's .rels, so the caller is responsible for stripping or
     // ignoring those if they need a fully-clean document.
-    if (
-      !policy.preserveOleObjects &&
-      (path.startsWith("word/embeddings/") || (path.endsWith(".bin") && path.includes("embed")))
-    ) {
+    if (!policy.preserveOleObjects && isOleEmbeddingPart(path)) {
       continue;
     }
     // Parse rels for this part if they exist

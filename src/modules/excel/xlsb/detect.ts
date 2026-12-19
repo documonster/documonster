@@ -13,6 +13,7 @@
 import { ArchiveLimitExceededError } from "@archive/core/errors";
 import { ZipParser } from "@archive/unzip/zip-parser";
 import { containerLimitError } from "@excel/utils/container-errors";
+import { MAIN_CONTENT_TYPE } from "@excel/utils/conventional-part-names";
 
 /**
  * The workbook part that distinguishes the containers.
@@ -26,19 +27,39 @@ export const XLSB_WORKBOOK_PART = "xl/workbook.bin";
 /**
  * Whether these bytes are an XLSB package.
  *
- * Reads the ZIP central directory only, so it is O(entries) rather than O(bytes), and answers
- * `false` for anything it cannot parse — a caller that wants a diagnosis gets a better one from the
- * loader that then tries to read the file than from a sniffer that declined to.
+ * Reads the ZIP central directory, so it is O(entries) rather than O(bytes), and answers `false` for anything it cannot
+ * parse — a caller that wants a diagnosis gets a better one from the loader that then tries to read the file than from
+ * a sniffer that declined to. Part names compare case-insensitively.
  *
- * `maxEntries` is the read's own bound, applied here because this is the first walk of the directory: checked only
- * by the loader afterwards, the records it exists to keep from being allocated already had been. A package past it
+ * **A package may name its main part anything**, so one with neither `xl/workbook.bin` nor `xl/workbook.xml` is asked
+ * what its content types declare: only then is a part read, and only `[Content_Types].xml`.
+ *
+ * `limits` are the read's own bounds, applied here because this is the first walk of the directory and, for
+ * `[Content_Types].xml`, the first inflation: checked only by the loader afterwards, the records `maxEntries` exists to
+ * keep from being allocated already had been, and a part past `maxEntrySize` had been inflated. A package past either
  * is the read's `ExcelLimitExceededError`, not "not XLSB".
  */
-export function isXlsbPackage(bytes: Uint8Array, maxEntries?: number): boolean {
+export function isXlsbPackage(
+  bytes: Uint8Array,
+  limits: { readonly maxEntries?: number; readonly maxEntrySize?: number } = {}
+): boolean {
   try {
-    return new ZipParser(bytes, maxEntries === undefined ? {} : { maxEntries })
-      .getEntries()
-      .some(entry => entry.path.toLowerCase() === XLSB_WORKBOOK_PART);
+    const parser = new ZipParser(bytes, limits);
+    const paths = parser.getEntries().map(entry => entry.path);
+    const lower = paths.map(path => path.replace(/^\//, "").toLowerCase());
+    if (lower.includes(XLSB_WORKBOOK_PART)) {
+      return true;
+    }
+    if (lower.includes("xl/workbook.xml")) {
+      return false;
+    }
+    const contentTypes = paths[lower.indexOf("[content_types].xml")];
+    const data = contentTypes === undefined ? null : parser.extractSync(contentTypes);
+    // Every declared content type, by its attribute: one of them is a binary workbook's main part only in an XLSB.
+    const declared = new TextDecoder()
+      .decode(data ?? new Uint8Array(0))
+      .matchAll(/\bContentType\s*=\s*(["'])(.*?)\1/g);
+    return [...declared].some(match => MAIN_CONTENT_TYPE.xlsb.test(match[2]!));
   } catch (error) {
     if (error instanceof ArchiveLimitExceededError) {
       throw containerLimitError(error);
