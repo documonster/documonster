@@ -30,4 +30,5 @@ merged still shaped the library: it reported a real problem, proposed a directio
   numeric value of a cell whose number format is a literal.
 - [kane-mason](https://github.com/kane-mason) — [#255](https://github.com/documonster/documonster/pull/255): kept a
   styled cell that points at a shared formula when blank cells are collapsed.
-- [andrew snelling](https://github.com/snelling-a) — [#302](https://github.com/documonster/documonster/pull/302)
+- [andrew snelling](https://github.com/snelling-a) — [#302](https://github.com/documonster/documonster/pull/302): found that a streamed sheet lost its
+  name and state when the workbook's relationship target is absolute or `./`-prefixed, and fixed it.
