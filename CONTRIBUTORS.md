@@ -8,7 +8,8 @@ merged still shaped the library: it reported a real problem, proposed a directio
 - [Asher Gomez](https://github.com/iuioiua) — [#12](https://github.com/documonster/documonster/pull/12),
   [#17](https://github.com/documonster/documonster/pull/17): removed redundant date-time utilities and fixed the
   README's code snippets.
-- [Jasen Pan](https://github.com/Jasenpan1987) — [#48](https://github.com/documonster/documonster/pull/48)
+- [Jasen Pan](https://github.com/Jasenpan1987) — [#48](https://github.com/documonster/documonster/pull/48): read a style id of 0 as a style rather than
+  as none when reconciling a workbook.
 - [SanjayBabu SP](https://github.com/SanjayBabuSP) — [#74](https://github.com/documonster/documonster/pull/74),
   [#113](https://github.com/documonster/documonster/pull/113), [#131](https://github.com/documonster/documonster/pull/131),
   [#141](https://github.com/documonster/documonster/pull/141)
