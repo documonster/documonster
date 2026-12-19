@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.35.0](https://github.com/documonster/documonster/compare/v0.34.0...v0.35.0) (2026-12-19)
+
+
+### ⚠ BREAKING CHANGES
+
+* a package holding two parts of one name, in any case, is refused as damaged — `ExcelPackageError` / `DocxPackageError` (`reason: "damaged"`) — by every reader, Flat OPC and `Convert.flatOpcToParts` included, where one copy used to be kept silently. `Stream.WorkbookReader` now reads `[Content_Types].xml` and `_rels/.rels`, and refuses them damaged as `Workbook.read` does. `Package.readPart` reads the whole directory, so it applies `maxPartCount`. A Word write that would put two parts of one name in the package throws `DocxWriteError`.
+
+### Bug Fixes
+
+* Compare OPC part names case-insensitively and tell parts by their relationships, in every Excel and Word reader — supersedes [#302](https://github.com/documonster/documonster/issues/302) ([62a0409](https://github.com/documonster/documonster/commit/62a0409ff3d9f886fbe9fd3a58c97ce752d29c8c))
+* **excel:** Open a streamed file once, and name chart sidecars by fixed patterns ([50b0270](https://github.com/documonster/documonster/commit/50b027009cc66b39b887c43125408e76a84f8e29))
+
 ## [0.34.0](https://github.com/documonster/documonster/compare/v0.33.0...v0.34.0) (2026-12-12)
 
 
