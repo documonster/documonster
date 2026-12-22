@@ -27,7 +27,7 @@ import { rowDimensions, rowValues } from "@excel/core/row";
 import type { TableData } from "@excel/core/table";
 import { tableHeight, tableReadColumn, tableReadRow, tableReadRows } from "@excel/core/table";
 import type { WorksheetData } from "@excel/core/worksheet-core";
-import { columnValues, findCell, getSheetName } from "@excel/core/worksheet-core";
+import { columnValues, findCell, getSheetName, readCell } from "@excel/core/worksheet-core";
 import { ExcelPivotTableError } from "@excel/errors";
 import { colCache } from "@excel/utils/col-cache";
 import { shownCodeOfNumFmtId } from "@excel/utils/display-locale";
@@ -507,7 +507,8 @@ function createSheetSourceAdapter(ws: WorksheetData): PivotTableSource {
     return { top: decoded.row, left: decoded.col, height: 1, width: 1 };
   }
   function valueAt(row: number, col: number): unknown {
-    const cell = findCell(ws, row, col);
+    // A covered slot of a merge reads as its merged cell, whether or not the sheet holds one there.
+    const cell = readCell(ws, row, col);
     const value = cell === undefined ? undefined : cellGetValue(cell);
     return value === null ? undefined : value;
   }

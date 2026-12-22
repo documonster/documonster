@@ -298,9 +298,38 @@ that is present and empty, and the reader cannot always tell the two apart.
   `zip.maxEntrySize`, `zip.checkCrc32`, `maxRows` and `maxCols` were applied by the buffered XLSX reader only. An XLSB
   `read` / `readWithDiagnostics` / `readFile` accepted them and read the package anyway (`checkCrc32: false` was
   ignored too), and a streamed XLSX `readStream` on Node applied no container limit at all; each now refuses with
-  `ExcelLimitExceededError` as the buffered XLSX reader does. The XLSB reader counts `maxRows` / `maxCols` as the XLSX
-  one does: row records per sheet, cell records per row. Format detection applies `zip.maxEntries` too, before it walks
-  the directory. **A file these used to accept past a limit is now refused.**
+  `ExcelLimitExceededError` as the buffered XLSX reader does. `maxRows` / `maxCols` count what the read holds, the
+  same in every reader: a row counts for a cell or a setting of its own, a merge for every slot it covers, and a blank
+  `blankCells: "collapse"` folds into a rectangle not at all. Format detection applies `zip.maxEntries` too, before it
+  walks the directory. **A file these used to accept past a limit is now refused** — including one whose merges or
+  notes reach past it — and a collapsed template with formatted blanks below its data, refused before, is now read.
+- **A merge costs one record, however much of the sheet it covers.** A covered cell is held only when it has something
+  of its own — a record the file wrote, a format — and every reader answers for the rest as for the merged cell it
+  would have been, so values, counts, iteration and CSV/Markdown export read as before. A merge over a whole sheet used
+  to make seventeen billion cells and exhaust memory on read, with no limit set; it now reads in milliseconds. The same
+  holds on a `Stream.WorkbookWriter`: a merge gives a cell only to the covered slots of rows it already holds (and a
+  row's handle comes with its merged cells), so `A1:B200000` no longer builds 200,000 rows in memory — `addRow` still
+  appends below the merge. Adding many merges no longer compares each with every one before it, on either. The HTML
+  and SpreadsheetML `.xls` readers count a merge against their merged-cell budget by the cells it makes, not the
+  slots it covers, so a file merging a whole sheet is read rather than refused; one whose top-left cell has a format,
+  which gives every slot a cell, is still refused before it is built. Four things
+  you can see: a write no longer emits an empty `<c>` for an unformatted covered cell (Excel writes none either),
+  so a streaming reader meets no row that held only such cells; `Worksheet.unmerge` leaves nothing in a covered slot
+  that held nothing; the XLSB and `.xls` readers keep each covered cell's own format, as the XLSX reader always
+  did, instead of copying the master's over it; and `Row.setValues` leaves a covered slot it gives no value, or `null`,
+  to the merge — it used to make it an unmerged empty cell inside the merge.
+- **A splice leaves a slot that held nothing empty.** Removing cells of a row (`Column.splice`, `Row.spliceCells`) left
+  an empty, unformatted cell where nothing moved in, which hid the row's and the column's format from that slot; and a
+  row moved or duplicated (`Row.splice`, `Row.insert`, `Row.duplicate`) gained an empty cell in every gap before its last
+  cell. Neither makes a cell any more, so `Cell.has` answers only for what was there, and the slot shows
+  its row's and column's format as it did before the edit.
+- **`Row.splice` deletes every row it removes.** When fewer rows followed the deleted block than it removed, the rows
+  nothing moved over stayed with their old contents: `Row.splice(ws, 2, 3)` on five rows of values kept rows 3 and 4.
+- **A merge's cells follow its first cell.** `Row.setValues` on the row a merge starts in gave the row new cells, and
+  the merge's other cells went on reading the old first cell's value — on a `Stream.WorkbookWriter` too. `Cell.getText`
+  of a covered cell is now its first cell's text: it gave `"[object Object]"` for a formula, a hyperlink or rich text.
+  And the XLSX, XLSB and `.xls` readers keep a value a file stores in a covered cell, which they merged away — such a
+  file is what this library writes for a slot `Row.setValues` gave a value of its own.
 - **`Workbook.readStream` in a browser takes every input it declares** — a Web `ReadableStream` and an (async) iterable
   failed with a raw `TypeError` — and decrypts with `{ password }`, which it ignored.
 - **An XLSB write applies `zip`** (`level`, `modTime`, `timestamps`), for `toBuffer`, `toStream` and `writeStream`; it

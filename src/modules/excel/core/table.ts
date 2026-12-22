@@ -22,6 +22,7 @@ import { sanitizeTableName, tableNameProblem } from "@excel/core/table-name";
 import {
   checkWorksheetAttached,
   findCell,
+  readCell,
   findRows,
   getRow,
   getSheetWorkbook,
@@ -1067,7 +1068,7 @@ export function tableApplyModel(t: TableData, value: TableModel): void {
   // The old table's cells are cleared before the new ones are written.
   const old = layoutOf(t);
   checkStoredSharedFormulas(next, "Table.setModel", "value", (r, c) =>
-    contains(old, r, c) ? undefined : findCell(t.worksheet, r, c)
+    contains(old, r, c) ? undefined : readCell(t.worksheet, r, c)
   );
   if (candidate.displayName !== undefined) {
     checkTableNameFree(t, candidate.displayName, "displayName");
@@ -1368,7 +1369,7 @@ export function tableAddRow(t: TableData, values: readonly CellValue[], rowNumbe
       after: (r, c) =>
         r >= row && c >= layout.col && c < layout.col + layout.width
           ? undefined
-          : findCell(t.worksheet, r, c)
+          : readCell(t.worksheet, r, c)
     },
     write => values.forEach((value, j) => write(row, layout.col + j, value, `values[${j}]`))
   );
@@ -1455,7 +1456,7 @@ export function tableAddColumn(
       after: (r, c) =>
         c >= col && c < layout.col + layout.width + 1 && r >= layout.row && r <= lastRowOf(layout)
           ? undefined
-          : findCell(t.worksheet, r, c)
+          : readCell(t.worksheet, r, c)
     },
     write => {
       if (layout.headerRow) {

@@ -56,7 +56,9 @@ import {
   findColumn,
   findColumnNumber,
   getColumn,
-  getColumnKey
+  getColumnKey,
+  coveredRowsInColumn,
+  eachMergeCoveredColumn
 } from "@excel/core/worksheet-core";
 import type { WorksheetData } from "@excel/core/worksheet-core";
 import { ExcelColumnOutOfBoundsError, ExcelStreamStateError } from "@excel/errors";
@@ -285,7 +287,10 @@ export function has(ws: WorksheetData, col: string | number): boolean {
   if (own !== undefined && !columnIsDefault(own)) {
     return true;
   }
-  return ws._rows.some(row => row !== undefined && row.cells[n - 1] !== undefined);
+  return (
+    ws._rows.some(row => row !== undefined && row.cells[n - 1] !== undefined) ||
+    coveredRowsInColumn(ws, n).length > 0
+  );
 }
 
 /**
@@ -341,6 +346,10 @@ export function each(
         }
       });
     }
+    // A merge holds a cell in every slot it covers — in each column it spans, unless its only slot there is the master.
+    eachMergeCoveredColumn(ws, c => {
+      used[c] = true;
+    });
   }
   for (let c = 1; c <= n; c++) {
     if (options?.includeEmpty || used[c]) {
@@ -373,9 +382,16 @@ export function eachAddress(
   while (last > 0 && !rows[last - 1]?.cells[colNumber - 1]) {
     last--;
   }
+  const covered = coveredRowsInColumn(ws, colNumber).map(({ rows }) => rows);
+  for (const [, bottom] of covered) {
+    last = Math.max(last, bottom);
+  }
   for (let r = 1; r <= last; r++) {
     const cell = rows[r - 1]?.cells[colNumber - 1];
-    if (options?.includeEmpty || (cell && cellType(cell) !== ValueType.Null)) {
+    // A covered slot the sheet holds no cell for holds its merged cell (see `coveredRowsInColumn`).
+    const merged =
+      cell === undefined && covered.some(([first, bottom]) => first <= r && bottom >= r);
+    if (options?.includeEmpty || merged || (cell && cellType(cell) !== ValueType.Null)) {
       callback(letter + r, r, colNumber);
     }
   }

@@ -80,6 +80,7 @@ import {
   rowGetCell
 } from "@excel/core/worksheet";
 import type { Worksheet } from "@excel/core/worksheet";
+import { rowView } from "@excel/core/worksheet-core";
 import { ExcelChartOptionsError } from "@excel/errors";
 import { Workbook } from "@excel/index";
 import type {
@@ -417,7 +418,8 @@ function sheetToTable(
   // Find actual column range
   let maxCol = 0;
   for (let r = 1; r <= rowCount; r++) {
-    const row = getRow(ws, r);
+    // Through `rowView`, which counts the slots a merge covers whether or not the sheet holds cells there.
+    const row = rowView(ws, r) ?? getRow(ws, r);
     if (rowCellCount(row) > maxCol) {
       maxCol = rowCellCount(row);
     }

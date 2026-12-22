@@ -33,6 +33,11 @@ interface ListXformOptions {
   maxItems?: number;
   /** The read option `maxItems` came from, which a refusal names. */
   limit?: ExcelLimit;
+  /**
+   * Whether a parsed child is one the list holds. One it does not is dropped, and so is not counted against
+   * `maxItems`: the limit is on what the read holds, not on how many elements the file spells out.
+   */
+  holds?: (child: any) => boolean;
 }
 
 class ListXform<TChild = unknown> extends BaseXform<TChild[]> {
@@ -45,6 +50,7 @@ class ListXform<TChild = unknown> extends BaseXform<TChild[]> {
   declare protected childXform: ListChildXform<TChild>;
   declare protected maxItems?: number;
   declare protected limit?: ExcelLimit;
+  declare protected holds?: (child: TChild) => boolean;
   declare public parser?: ListChildXform<TChild>;
   /** Depth inside an element the child parser declined, whose subtree is skipped. */
   private skipping = 0;
@@ -61,6 +67,7 @@ class ListXform<TChild = unknown> extends BaseXform<TChild[]> {
     this.childXform = options.childXform as ListChildXform<TChild>;
     this.maxItems = options.maxItems;
     this.limit = options.limit;
+    this.holds = options.holds;
   }
 
   prepare(model: TChild[], options: unknown): void {
@@ -127,8 +134,12 @@ class ListXform<TChild = unknown> extends BaseXform<TChild[]> {
   parseClose(name: string): boolean {
     if (this.parser) {
       if (!this.parser.parseClose(name)) {
-        this.model!.push(this.parser.model as TChild);
+        const child = this.parser.model as TChild;
         this.parser = undefined;
+        if (this.holds !== undefined && !this.holds(child)) {
+          return true;
+        }
+        this.model!.push(child);
 
         if (this.maxItems && this.model!.length > this.maxItems) {
           // The concrete child may declare `tag` as a private member; probe it

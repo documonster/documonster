@@ -46,19 +46,28 @@
  *
  * ## Bounds
  *
- * Every table cell is checked against `maxRows`/`maxCols` (and Excel's grid) as it is placed, before its slots are
- * taken, and every placement again once the page is laid out, so an oversized page fails before the workbook is
- * built — and a page of huge spans fails at the first span rather than after the grid has been allocated.
+ * Every table cell is checked against Excel's grid as it is placed, before its slots are taken, and every placement
+ * again once the page is laid out, with the cells its merges cover held to a budget — so a page of huge spans fails at
+ * the first span rather than after the grid has been allocated. `maxRows`/`maxCols` count what the sheet holds, as in
+ * every reader (`core/read-holdings`): each cell is counted as it is written and each merge before it is made. They are
+ * written into a scratch workbook, so a refusal leaves the caller's as it was.
  */
 
+import {
+  holdCells,
+  holdNewCell,
+  holdRows,
+  holdsCell,
+  startWorksheetHoldings
+} from "@excel/core/read-holdings";
 import { attachHyperlink } from "@excel/core/sheet-hyperlinks";
 import type { WorkbookData } from "@excel/core/workbook-core";
 import { addWorksheet, createWorkbook } from "@excel/core/workbook.browser";
+import { mergeRangeReserving } from "@excel/core/worksheet";
 import type { WorksheetData } from "@excel/core/worksheet-core";
 import { setStyle, setValue } from "@excel/surface/cell";
 import { setWidth as setColumnWidth } from "@excel/surface/column";
 import { setHeight as setRowHeight } from "@excel/surface/row";
-import { merge } from "@excel/surface/worksheet";
 import type { CellValue, Font, Style } from "@excel/types";
 import { encodeCol } from "@excel/utils/address";
 import { assignNumFmtId } from "@excel/utils/num-fmt-id";
@@ -102,7 +111,7 @@ import type {
   TextWorkbookReadInput
 } from "@excel/xls/text/read-common";
 import {
-  checkGridLimits,
+  checkGrid,
   ERROR_TEXTS,
   createReport,
   finishReport,
@@ -246,11 +255,10 @@ function readPage(
       }
     }
   }
-  const region = layoutPage(root, parseStyleSheet(styleTexts), options);
+  const region = layoutPage(root, parseStyleSheet(styleTexts));
   const merged: MergedCellBudget = { used: 0 };
   for (const placement of region.placements) {
-    checkGridLimits(placement.row + placement.rowSpan, placement.col + placement.colSpan, options);
-    takeMergedCells(merged, placement.rowSpan, placement.colSpan);
+    checkGrid(placement.row + placement.rowSpan, placement.col + placement.colSpan);
   }
 
   if (title && !scratch.title) {
@@ -264,6 +272,7 @@ function readPage(
     islandValue(text, "ThousandsSeparator")
   );
   const columns = columnTypings(region.placements, conventions);
+  const holdings = startWorksheetHoldings(ws, options);
   for (const placement of region.placements) {
     const row = placement.row + 1;
     const col = placement.col + 1;
@@ -272,17 +281,21 @@ function readPage(
       reportDropped(report, `${where}: ${placement.lost}`, { id: ws.id, name });
     }
     const column = columns.get(placement.col)!;
+    const had = holdsCell(ws, row, col);
     writeCell(ws, row, col, placement.content, {
       ...column,
       ambiguousDate: () => column.ambiguousRows.push(row)
     });
+    if (!had && holdsCell(ws, row, col)) {
+      holdNewCell(holdings, row);
+    }
     if (placement.rowSpan > 1 || placement.colSpan > 1) {
-      merge(ws, {
-        top: row,
-        left: col,
-        bottom: row + placement.rowSpan - 1,
-        right: col + placement.colSpan - 1
-      });
+      const bottom = row + placement.rowSpan - 1;
+      const right = col + placement.colSpan - 1;
+      holdCells(holdings, row, col, bottom, right);
+      mergeRangeReserving(ws, { top: row, left: col, bottom, right }, cells =>
+        takeMergedCells(merged, cells)
+      );
     }
   }
   for (const [col, { ambiguousRows }] of columns) {
@@ -295,6 +308,7 @@ function readPage(
     }
   }
   for (const [row, height] of region.rowHeights) {
+    holdRows(holdings, row + 1, row + 1);
     setRowHeight(ws, row + 1, Math.min(MAX_ROW_HEIGHT, height));
   }
   for (const [col, width] of region.colWidths) {

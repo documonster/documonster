@@ -26,9 +26,14 @@ import {
   splitPrintAreaInput,
   type PrintSetup
 } from "@excel/core/print-names";
+import {
+  holdCells,
+  type SheetHoldingLimits,
+  startWorksheetHoldings
+} from "@excel/core/read-holdings";
 import { attachHyperlink } from "@excel/core/sheet-hyperlinks";
 import { shareCellStyle } from "@excel/core/style-sharing";
-import { takeStyledBlanks } from "@excel/core/styled-blanks";
+import { StyledBlankGrid, takeStyledBlanks } from "@excel/core/styled-blanks";
 import {
   createReadLosses,
   dropFromSheet,
@@ -50,7 +55,7 @@ import {
   addBackgroundImage,
   addConditionalFormatting,
   addImage,
-  mergeCells,
+  mergeCellsAsRead,
   getColumn as worksheetColumn,
   getRow as worksheetRow
 } from "@excel/core/worksheet";
@@ -517,7 +522,7 @@ function readInto(
       calcSettingsRead = true;
     }
     applier.formats(read);
-    applySheet(worksheet, entry.name, read, formats, globals, sharedFormulaCells);
+    applySheet(worksheet, entry.name, read, formats, globals, sharedFormulaCells, options);
     // As the XLSX and XLSB readers do: a setting the format rules out is read as absent and kept as read, so the
     // next write — which checks every setting — never refuses something the caller did not set.
     for (const item of setAsideInvalidSheetSettings(entry.name, worksheet)) {
@@ -784,7 +789,8 @@ function applySheet(
   read: XlsReadSheet,
   formats: XlsFormats,
   globals: XlsGlobals,
-  sharedFormulaCells: string[]
+  sharedFormulaCells: string[],
+  limits: SheetHoldingLimits
 ): void {
   // A collapsed blank a note or a hyperlink lands on is not a blank: it is given its cell back, style and all, as
   // `"keep"` would have read it, before the annotation is attached.
@@ -793,13 +799,16 @@ function applySheet(
     for (const note of read.notes) {
       annotated.push({ row: note.row, column: note.col });
     }
+    // Only the cells a link and a rectangle share, found as the XLSB reader finds them. Every address of the link's
+    // range was listed instead, so one link over the whole sheet listed 16,777,216 cells to give back the few it
+    // covered.
+    const grid = StyledBlankGrid.from(read.styledBlanks.map(range => ({ ...range, style: {} })));
     for (const link of read.hyperlinks) {
-      const range = decodeRange(link.ref);
-      for (let row = range.s.r; row <= range.e.r; row++) {
-        for (let column = range.s.c; column <= range.e.c; column++) {
-          annotated.push({ row, column });
-        }
-      }
+      const { s, e } = decodeRange(link.ref);
+      grid.forEachCellIn(
+        { firstRow: s.r, lastRow: e.r, firstColumn: s.c, lastColumn: e.c },
+        (row, column) => annotated.push({ row, column })
+      );
     }
   }
   const { ranges: styledBlanks, taken } = takeStyledBlanks(read.styledBlanks, annotated);
@@ -870,10 +879,6 @@ function applySheet(
     applyColumn(worksheet, column);
   }
 
-  for (const range of read.merges) {
-    mergeCells(worksheet, range);
-  }
-
   for (const row of read.rows) {
     if (row.height !== undefined) {
       setRowHeight(worksheet, row.row + 1, row.height);
@@ -888,6 +893,16 @@ function applySheet(
     if (row.hidden) {
       target.hidden = true;
     }
+  }
+
+  // Last of what the sheet holds, because a merge holds every slot it covers, whether or not the file wrote a cell
+  // there: each is counted against `maxRows` / `maxCols` with the rest of the sheet — see `core/read-holdings`.
+  const holdings = startWorksheetHoldings(worksheet, limits);
+  for (const range of read.merges) {
+    const { s, e } = decodeRange(range);
+    holdCells(holdings, s.r + 1, s.c + 1, e.r + 1, e.c + 1);
+    // As the XLSX reader merges: each covered cell keeps the format and any value the file gave it.
+    mergeCellsAsRead(worksheet, range);
   }
 
   // The rule's formulae are relative to the top-left of all its ranges; each entry the model keeps is relative to

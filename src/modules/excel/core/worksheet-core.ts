@@ -32,6 +32,8 @@ import {
   cellFindSharedFill,
   checkSharedFormulaWrites,
   detachSharedFill,
+  cellMerge,
+  cellShowMerged,
   cellUnshareFormula,
   cellReadValue,
   cellSetComment,
@@ -56,6 +58,14 @@ import type { WorksheetImage } from "@excel/core/image";
 // Type-only imports for the WorksheetData record shape. These are erased at
 // compile time and never create a runtime dependency.
 import { KEPT_ATTRIBUTES_KEY, type KeptAttributesByTag } from "@excel/core/kept-attributes";
+import {
+  coveredRowsOf,
+  findMergeAt,
+  isMasterSlot,
+  mergeExtent,
+  mergesOnRow,
+  sheetMerges
+} from "@excel/core/merge-index";
 import type { OpaqueRelationship } from "@excel/core/opaque-part";
 import type { PivotTable } from "@excel/core/pivot-table";
 import type { RangeData } from "@excel/core/range";
@@ -113,6 +123,7 @@ import type {
 import { colCache } from "@excel/utils/col-cache";
 import { resolveColumnRanges } from "@excel/utils/column-ranges";
 import { copyStyle } from "@excel/utils/copy-style";
+import { applyMergeBorders, collectMergeBorders } from "@excel/utils/merge-borders";
 import { listOffset } from "@excel/utils/numbered-values";
 import { excelNameKey, sheetNameKey } from "@utils/name-key";
 import { isRecordArgument } from "@utils/object";
@@ -546,10 +557,20 @@ function streamingRows(ws: WorksheetData):
         options: { includeEmpty?: boolean } | undefined,
         callback: (row: RowData, rowNumber: number) => void
       ): void;
+      _mergeMaster(range: RangeData): CellData | undefined;
+      _heldRowEnd(): number;
     }
   | undefined {
   const writer = ws as unknown as { _commitRow?: unknown };
   return typeof writer._commitRow === "function" ? (writer as never) : undefined;
+}
+
+/**
+ * The master cell of `merge`, which a covered slot answers with. A streaming writer keeps it after writing its row: the
+ * merge's other rows may still be to come, and their slots read as it.
+ */
+function mergeMasterCell(ws: WorksheetData, merge: RangeData): CellData | undefined {
+  return streamingRows(ws)?._mergeMaster(merge) ?? findCell(ws, merge.top, merge.left);
 }
 
 /** Row `r` of the sheet if it exists, without creating it — read correctly from a streaming writer too. */
@@ -661,16 +682,20 @@ export function eachRow(
     return;
   }
   if (options && options.includeEmpty) {
-    const n = ws._rows.length;
+    // Every row is made, as this form always made them, and handed over itself — a caller may edit it.
+    const n = Math.max(ws._rows.length, sheetMergeExtent(ws)?.bottom ?? 0);
     for (let i = 1; i <= n; i++) {
       callback(getRow(ws, i), i);
     }
-  } else {
+  } else if (sheetMergeExtent(ws) === undefined) {
     ws._rows.forEach(row => {
       if (row && rowHasValues(row)) {
         callback(row, row.number);
       }
     });
+  } else {
+    // A row a merge covers holds its merged cells, whether or not the sheet holds a cell for them.
+    eachRowHoldingValues(ws, r => callback(rowView(ws, r)!, r));
   }
 }
 
@@ -682,10 +707,9 @@ export function eachRow(
 export function getSheetValues(ws: WorksheetData): CellValue[][] {
   checkWorksheet(ws);
   const rows: CellValue[][] = [];
-  ws._rows.forEach(row => {
-    if (row) {
-      rows[row.number] = rowValues(row);
-    }
+  // Through `rowView`, which answers for the slots a merge covers whether or not the sheet holds cells there.
+  eachRowOrCoveredRow(ws, r => {
+    rows[r] = rowValues(rowView(ws, r)!);
   });
   return rows;
 }
@@ -886,10 +910,205 @@ function columnEachFormattedCell(c: ColumnData, visit: (cell: CellData) => void)
 }
 
 /**
+ * Visit each row the sheet holds from `top` to `bottom` — at the cost of the rows it holds there, not of every row
+ * number; a streaming writer's, which holds only the rows it has not written, included.
+ */
+export function eachHeldRowIn(
+  ws: WorksheetData,
+  top: number,
+  bottom: number,
+  visit: (row: RowData) => void
+): void {
+  const writer = streamingRows(ws);
+  const last = Math.min(bottom, writer ? writer._heldRowEnd() - 1 : ws._rows.length);
+  for (let r = top; r <= last; r++) {
+    const row = rowAt(ws, r);
+    if (row !== undefined) {
+      visit(row);
+    }
+  }
+}
+
+/**
+ * Visit each cell the sheet holds inside `range`, row by row — at the cost of the rows it reaches and the cells they
+ * hold, not of the range's area.
+ */
+export function eachHeldCellIn(
+  ws: WorksheetData,
+  range: {
+    readonly top: number;
+    readonly left: number;
+    readonly bottom: number;
+    readonly right: number;
+  },
+  visit: (cell: CellData, row: number, col: number) => void
+): void {
+  eachHeldRowIn(ws, range.top, range.bottom, row => {
+    const right = Math.min(range.right, row.cells.length);
+    for (let c = range.left; c <= right; c++) {
+      const cell = row.cells[c - 1];
+      if (cell !== undefined) {
+        visit(cell, row.number, c);
+      }
+    }
+  });
+}
+
+/**
+ * Give the merge of `range` the cells it holds, and return its master: the covered slots that have something of their
+ * own ({@link findMergeMaster}) become its merged cells — taking the master's style unless `ignoreStyle` — and the
+ * merge alone stands for the rest. The caller checks the range and records the merge.
+ *
+ * A slot has something of its own when the sheet holds a cell there, and — when the master's style is copied over the
+ * slots — when its row or column would otherwise give it a format the master's lacks. A formatted master, or borders
+ * to rebuild around the perimeter, gives every slot a style, so every one holds a cell. `wholeHeldRows` gives every
+ * slot of a row the sheet holds a cell, as a streaming writer's merge always gave the rows it holds.
+ *
+ * `reserve`, when given, is told how many cells the merge will make — before it makes any but the master — so a reader
+ * can refuse a merge that would build more than it allows.
+ *
+ * `keepValues` leaves a covered cell that holds a value its value, as a file read back does: a file can store one there
+ * (this library writes what `Row.setValues` gave such a slot), and merging it away lost it on every read.
+ */
+export function mergeCellsOf(
+  ws: WorksheetData,
+  range: RangeData,
+  options: {
+    ignoreStyle?: boolean;
+    wholeHeldRows?: boolean;
+    reserve?: (cells: number) => void;
+    keepValues?: boolean;
+  } = {}
+): CellData {
+  const { top, left, bottom, right } = range;
+  const ignoreStyle = options.ignoreStyle === true;
+  // Collect perimeter borders BEFORE merge overwrites slave styles
+  const collected = ignoreStyle
+    ? undefined
+    : collectMergeBorders(
+        top,
+        left,
+        bottom,
+        right,
+        (r, c) => findCell(ws, r, c),
+        (edge, visit) => eachHeldCellIn(ws, edge, visit)
+      );
+  const master = getCell(ws, top, left);
+  // A merge turns the top-left cell into user-owned content. It must no
+  // longer be treated as a derived spill ghost during cleanup/serialization.
+  master._formulaGhostOwner = undefined;
+  const give = (r: number, c: number) => {
+    if (isMasterSlot(range, r, c)) {
+      return;
+    }
+    const cell = getCell(ws, r, c);
+    if (options.keepValues !== true || cellType(cell) === CellTypes.Null) {
+      cellMerge(cell, master, ignoreStyle);
+    }
+  };
+  const everySlot = !ignoreStyle && (collected !== undefined || styleHasFormat(master.style));
+  // Whether a held row gives every slot of it a cell, and the columns of a format the master's style is copied over.
+  const givesWholeRow = (row: RowData) =>
+    options.wholeHeldRows === true || (!ignoreStyle && styleHasFormat(row.style));
+  const formattedColumns: number[] = [];
+  for (let c = left, last = ignoreStyle ? 0 : Math.min(right, ws._columns.length); c <= last; c++) {
+    if (styleHasFormat(ws._columns[c - 1]?.style)) {
+      formattedColumns.push(c);
+    }
+  }
+  if (options.reserve !== undefined) {
+    // The slots given a cell, less those that hold one already: a whole row's, and a formatted column's in the rows
+    // not given whole, each counted once.
+    const width = right - left + 1;
+    const height = bottom - top + 1;
+    let wholeRows = 0;
+    let held = 0;
+    eachHeldRowIn(ws, top, bottom, row => {
+      if (everySlot || givesWholeRow(row)) {
+        wholeRows++;
+        for (let c = left, last = Math.min(right, row.cells.length); c <= last; c++) {
+          held += row.cells[c - 1] === undefined ? 0 : 1;
+        }
+      } else {
+        for (const c of formattedColumns) {
+          held += row.cells[c - 1] === undefined ? 0 : 1;
+        }
+      }
+    });
+    const given = everySlot
+      ? width * height
+      : wholeRows * width + formattedColumns.length * (height - wholeRows);
+    options.reserve(given - held);
+  }
+  if (everySlot) {
+    for (let r = top; r <= bottom; r++) {
+      for (let c = left; c <= right; c++) {
+        give(r, c);
+      }
+    }
+  } else {
+    // Over the rows the sheet holds, not every row the merge covers: one that is not held has no style or cell.
+    eachHeldRowIn(ws, top, bottom, row => {
+      if (givesWholeRow(row)) {
+        for (let c = left; c <= right; c++) {
+          give(row.number, c);
+        }
+      } else {
+        for (let c = left, last = Math.min(right, row.cells.length); c <= last; c++) {
+          if (row.cells[c - 1] !== undefined) {
+            give(row.number, c);
+          }
+        }
+      }
+    });
+    for (const c of formattedColumns) {
+      for (let r = top; r <= bottom; r++) {
+        give(r, c);
+      }
+    }
+  }
+  // Reconstruct position-aware borders (like Excel):
+  // outer borders survive, inner borders are cleared.
+  if (collected) {
+    applyMergeBorders(top, left, bottom, right, collected, (r, c) => getCell(ws, r, c));
+  }
+  return master;
+}
+
+/**
+ * The master of the merge covering `(r, c)` when that slot is one of the merge's covered cells, not its master — or
+ * `undefined`.
+ *
+ * **A covered slot holds a cell only when it has something of its own** — a record the file wrote for it, a style it
+ * was given. Otherwise the merge alone stands for it, so a merge costs one record however much of the sheet it covers
+ * (a whole-sheet merge used to make seventeen billion cells). Every reader asks the merge about a slot the sheet holds
+ * no cell for and answers as for the merged cell it would have been, and a cell made there is made merged.
+ *
+ * A streaming writer does the same, and a streaming reader's sheet keeps no merges, so has nothing to answer here
+ * ({@link sheetMerges}).
+ */
+export function findMergeMaster(ws: WorksheetData, r: number, c: number): CellData | undefined {
+  const merges = sheetMerges(ws);
+  if (merges === undefined) {
+    return undefined;
+  }
+  // Every cell made asks this, on a sheet that has no merges as much as on one that has: answer that from the extent.
+  const extent = mergeExtent(merges);
+  if (extent === undefined || r > extent.bottom || c > extent.right) {
+    return undefined;
+  }
+  const merge = findMergeAt(merges, r, c);
+  if (merge === undefined || isMasterSlot(merge.range, r, c)) {
+    return undefined;
+  }
+  return mergeMasterCell(ws, merge.range);
+}
+
+/**
  * The cell {@link getCell} would return, without attaching anything to the sheet: the existing cell, or a
  * new one built from the row's and column's styles exactly as {@link getCell} would build it — or from a
- * collapsed styled blank's, as settling its row would — but held by nothing. For a reader that must answer
- * as for a materialised cell and may not change the sheet.
+ * collapsed styled blank's, as settling its row would, and merged as a covered slot is ({@link findMergeMaster}) —
+ * but held by nothing. For a reader that must answer as for a materialised cell and may not change the sheet.
  */
 export function previewCell(ws: WorksheetData, r: number | string, c?: number): CellData {
   const address = colCache.getAddress(r, c);
@@ -898,16 +1117,193 @@ export function previewCell(ws: WorksheetData, r: number | string, c?: number): 
   if (existing !== undefined) {
     return existing;
   }
-  const cell = cellCreate(
+  return detachedCell(
+    ws,
     row ?? rowCreate(ws, address.row),
-    ws._columns[address.col - 1] ?? columnCreate(ws, address.col),
-    address.address
+    address.col,
+    findMergeMaster(ws, address.row, address.col)
   );
-  const blank = findStyledBlankAt(ws, address.row, address.col);
+}
+
+/** A new cell at column `col` of `row` as {@link previewCell} builds it, merged to `master` when there is one. */
+function detachedCell(
+  ws: WorksheetData,
+  row: RowData,
+  col: number,
+  master: CellData | undefined
+): CellData {
+  const address = colCache.encodeAddress(row.number, col);
+  const cell = cellCreate(row, ws._columns[col - 1] ?? columnCreate(ws, col), address);
+  const blank = findStyledBlankAt(ws, row.number, col);
   if (blank !== undefined) {
-    cellSetModel(cell, { address: address.address, type: CellTypes.Null, style: blank.style });
+    cellSetModel(cell, { address, type: CellTypes.Null, style: blank.style });
+  }
+  if (master !== undefined) {
+    cellShowMerged(cell, master);
   }
   return cell;
+}
+
+/**
+ * The merges that reach row `r`, ordered by first column — for a reader of the row, which answers for their covered
+ * slots ({@link findMergeMaster}).
+ */
+export function mergesOnRowOf(ws: WorksheetData, r: number): readonly RangeData[] {
+  const merges = sheetMerges(ws);
+  if (merges === undefined) {
+    return [];
+  }
+  const extent = mergeExtent(merges);
+  return extent === undefined || r > extent.bottom ? [] : mergesOnRow(merges, r);
+}
+
+/** The last row and column the sheet's merges reach, or `undefined` — see {@link mergesOnRowOf}. */
+export function sheetMergeExtent(ws: WorksheetData): { bottom: number; right: number } | undefined {
+  const merges = sheetMerges(ws);
+  return merges === undefined ? undefined : mergeExtent(merges);
+}
+
+/**
+ * Row `r` as a reader sees it: the row itself when no merge reaches it, otherwise a copy whose cells are the row's
+ * own with every covered slot it holds no cell for answered by a preview of its merged cell — or `undefined` when there
+ * is neither row nor merge. The copy is held by nothing; the row is changed through the sheet.
+ *
+ * It builds a cell for every covered slot of the row, so it is for a reader that visits the row's cells; a reader
+ * that asks about a few uses {@link heldCellAt}.
+ */
+export function rowView(ws: WorksheetData, r: number): RowData | undefined {
+  const row = rowAt(ws, r);
+  const merges = mergesOnRowOf(ws, r);
+  if (merges.length === 0) {
+    return row;
+  }
+  const base = row ?? rowCreate(ws, r);
+  const cells = base.cells.slice();
+  for (const merge of merges) {
+    const master = mergeMasterCell(ws, merge);
+    for (let c = merge.left; c <= merge.right; c++) {
+      if (cells[c - 1] === undefined && !isMasterSlot(merge, r, c)) {
+        cells[c - 1] = detachedCell(ws, base, c, master);
+      }
+    }
+  }
+  return { ...base, cells };
+}
+
+/**
+ * The cell at `(r, c)` a reader answers for — the sheet's own, or a preview of a covered slot's merged cell — given
+ * the row and the merges on it ({@link mergesOnRowOf}), so a reader of many cells of a row looks them up once.
+ */
+export function heldCellAt(
+  ws: WorksheetData,
+  row: RowData | undefined,
+  merges: readonly RangeData[],
+  r: number,
+  c: number
+): CellData | undefined {
+  const cell = row?.cells[c - 1];
+  if (cell !== undefined || merges.length === 0) {
+    return cell;
+  }
+  const merge = merges.find(m => m.left <= c && m.right >= c);
+  if (merge === undefined || isMasterSlot(merge, r, c)) {
+    return undefined;
+  }
+  return detachedCell(ws, row ?? rowCreate(ws, r), c, mergeMasterCell(ws, merge));
+}
+
+/** Whether row `r` holds a value — a cell of its own that does, or a slot a merge covers. */
+export function rowHoldsValues(ws: WorksheetData, r: number): boolean {
+  const row = rowAt(ws, r);
+  return (
+    (row !== undefined && rowHasValues(row)) ||
+    mergesOnRowOf(ws, r).some(m => {
+      const rows = coveredRowsOf(m);
+      return rows !== undefined && r >= rows[0];
+    })
+  );
+}
+
+/**
+ * Visit, in order, the number of each row that holds a value ({@link rowHoldsValues}) — at the cost of the rows the sheet
+ * holds and the rows its merges cover, not of every row number up to the last.
+ */
+export function eachRowHoldingValues(ws: WorksheetData, visit: (rowNumber: number) => void): void {
+  eachRowAndCoveredRow(ws, row => rowHasValues(row), visit);
+}
+
+/**
+ * Visit, in order, the number of each row the sheet holds and each row a merge covers a slot of ({@link rowView} answers
+ * for both) — the rows a reader of the whole sheet reads.
+ */
+export function eachRowOrCoveredRow(ws: WorksheetData, visit: (rowNumber: number) => void): void {
+  eachRowAndCoveredRow(ws, () => true, visit);
+}
+
+function eachRowAndCoveredRow(
+  ws: WorksheetData,
+  keep: (row: RowData) => boolean,
+  visit: (rowNumber: number) => void
+): void {
+  const own: number[] = [];
+  ws._rows.forEach(row => {
+    if (row && keep(row)) {
+      own.push(row.number);
+    }
+  });
+  let i = 0;
+  for (const [first, last] of coveredRowSpans(ws)) {
+    while (i < own.length && own[i] < first) {
+      visit(own[i++]);
+    }
+    for (let r = first; r <= last; r++) {
+      visit(r);
+    }
+    while (i < own.length && own[i] <= last) {
+      i++;
+    }
+  }
+  while (i < own.length) {
+    visit(own[i++]);
+  }
+}
+
+/** The rows in which a merge covers a slot besides its master, as sorted, disjoint `[first, last]` spans. */
+function coveredRowSpans(ws: WorksheetData): [number, number][] {
+  const merges = sheetMerges(ws);
+  if (merges === undefined || mergeExtent(merges) === undefined) {
+    return [];
+  }
+  const spans = Object.values(merges)
+    .map(merge => coveredRowsOf(merge))
+    .filter(span => span !== undefined)
+    .sort((a, b) => a[0] - b[0]);
+  const joined: [number, number][] = [];
+  for (const span of spans) {
+    const previous = joined[joined.length - 1];
+    if (previous !== undefined && span[0] <= previous[1] + 1) {
+      previous[1] = Math.max(previous[1], span[1]);
+    } else {
+      joined.push(span);
+    }
+  }
+  return joined;
+}
+
+/**
+ * The cell at a reference a reader answers for: the existing cell, a preview of a covered slot's merged cell
+ * ({@link findMergeMaster}), or `undefined`. Resolved and validated as {@link locateCell} resolves it; never creates.
+ */
+export function readCell(ws: WorksheetData, r: number | string, c?: number): CellData | undefined {
+  const cell = locateCell(ws, r, c);
+  if (cell !== undefined) {
+    return cell;
+  }
+  const address = colCache.getAddress(r, c);
+  const master = findMergeMaster(ws, address.row, address.col);
+  return master === undefined
+    ? undefined
+    : detachedCell(ws, rowAt(ws, address.row) ?? rowCreate(ws, address.row), address.col, master);
 }
 
 export function getCell(ws: WorksheetData, r: number | string, c?: number): CellData {
@@ -1019,6 +1415,7 @@ export function settleStyledBlankRow(r: RowData): void {
       const cell = cellCreate(r, getColumn(r.worksheet, col), address);
       cellSetModel(cell, { address, type: CellTypes.Null, style: run.style });
       r.cells[col - 1] = cell;
+      joinCoveringMerge(r.worksheet, cell, r.number, col);
     }
   }
 }
@@ -1150,8 +1547,9 @@ export function getRangeValues(ws: WorksheetData, range: string | RangeData): Ce
   for (let row = top; row <= bottom; row++) {
     const rowData: CellValue[] = new Array(width);
     const rowHandle = findRow(ws, row);
+    const merges = mergesOnRowOf(ws, row);
     for (let col = left; col <= right; col++) {
-      const cell = rowHandle ? rowFindCell(rowHandle, col) : undefined;
+      const cell = heldCellAt(ws, rowHandle, merges, row, col);
       rowData[col - left] = cell ? cellReadValue(cell) : null;
     }
     result[row - top] = rowData;
@@ -1164,7 +1562,7 @@ export function getRangeValues(ws: WorksheetData, range: string | RangeData): Ce
 // Row cell access (need the worksheet container to resolve columns)
 // =============================================================================
 
-export function rowGetCellEx(r: RowData, address: DecodedAddress): CellData {
+export function rowGetCellEx(r: RowData, address: DecodedAddress, joinMerge = true): CellData {
   let cell = r.cells[address.col - 1];
   if (!cell) {
     // A cell inside a collapsed styled blank is not new: it is given back with its row — see `settleStyledBlankRow`.
@@ -1178,8 +1576,19 @@ export function rowGetCellEx(r: RowData, address: DecodedAddress): CellData {
     const column = getColumn(r.worksheet, address.col);
     cell = cellCreate(r, column, address.address);
     r.cells[address.col - 1] = cell;
+    if (joinMerge) {
+      joinCoveringMerge(r.worksheet, cell, address.row, address.col);
+    }
   }
   return cell;
+}
+
+/** A cell just made at `(row, col)` joins the merge covering that slot, as the cell held there would have been. */
+function joinCoveringMerge(ws: WorksheetData, cell: CellData, row: number, col: number): void {
+  const master = findMergeMaster(ws, row, col);
+  if (master !== undefined) {
+    cellMerge(cell, master, true);
+  }
 }
 
 export function rowGetCell(r: RowData, col: string | number): CellData {
@@ -1221,17 +1630,40 @@ export function rowSetValues(r: RowData, value: RowValues): void {
 /**
  * Give row `r` the values `value` holds and nothing else. {@link rowSetValues} and the structural edits write rows by
  * it; the one detaches the fills of the cells it replaces itself, the other has already planned every shared formula
- * the rows it moves hold. Each value goes into a cell the row has just dropped, which names no dependent — except
- * through a merge, where `cellSetValue` puts it on the merge's first cell, and that is a write over that cell.
+ * the rows it moves hold. Each value goes into a cell the row has just dropped, which names no dependent — a slot a
+ * merge covers included, where a value is the slot's own rather than a write over the merge's first cell.
  */
 export function rowReplaceValues(r: RowData, value: RowValues): void {
+  const ws = r.worksheet as WorksheetData;
   r.cells = [];
-  eachRowValue(r.worksheet, value, (col, item) => {
-    cellSetValue(
-      rowGetCellEx(r, { address: colCache.encodeAddress(r.number, col), row: r.number, col }),
-      item as CellValue
+  // The first cell of each merge the row starts is made anew with the others, and the merge's cells are pointed at it:
+  // they named the cell just dropped, so they went on reading its old value while the row showed the new one.
+  const masters = mergesOnRowOf(ws, r.number).filter(merge => merge.top === r.number);
+  for (const merge of masters) {
+    rowGetCellEx(
+      r,
+      { address: colCache.encodeAddress(r.number, merge.left), row: r.number, col: merge.left },
+      false
     );
+  }
+  eachRowValue(ws, value, (col, item) => {
+    const address = { address: colCache.encodeAddress(r.number, col), row: r.number, col };
+    // A value given to a slot a merge covers is that slot's own, as a replaced row's values always were — not a write
+    // over the merge's first cell. An empty one leaves the slot to the merge: it reads as the merged cell it is.
+    if (item === null && findMergeMaster(ws, r.number, col) !== undefined) {
+      rowGetCellEx(r, address);
+      return;
+    }
+    cellSetValue(rowGetCellEx(r, address, false), item as CellValue);
   });
+  for (const merge of masters) {
+    const master = r.cells[merge.left - 1]!;
+    eachHeldCellIn(ws, merge, (cell, row, col) => {
+      if (!isMasterSlot(merge, row, col) && cellType(cell) === CellTypes.Merge) {
+        cellMerge(cell, master, true);
+      }
+    });
+  }
 }
 
 /**
@@ -1325,8 +1757,9 @@ export function columnEachCell(
     callback = maybeCallback!;
   }
   const colNumber = c.number;
-  eachRow(c.worksheet, options ?? {}, (row: RowData, rowNumber: number) => {
-    callback(rowGetCell(row, colNumber), rowNumber);
+  // The row itself, not a reader's view of it (`rowView`): this form hands out the cells, made where they are absent.
+  eachRow(c.worksheet, options ?? {}, (_row: RowData, rowNumber: number) => {
+    callback(rowGetCell(getRow(c.worksheet, rowNumber), colNumber), rowNumber);
   });
 }
 
@@ -1360,7 +1793,51 @@ export function columnValuesAt(ws: WorksheetData, colNumber: number, base: 0 | 1
       v[row.number - 1 + base] = cellReadValue(cell);
     }
   }
+  // The covered slots in the column that hold no cell answer as their merged cells do.
+  for (const { merge, rows } of coveredRowsInColumn(ws, colNumber)) {
+    const master = mergeMasterCell(ws, merge);
+    const value = master === undefined ? null : cellReadValue(master);
+    for (let r = rows[0]; r <= rows[1]; r++) {
+      if (rowAt(ws, r)?.cells[colNumber - 1] === undefined) {
+        v[r - 1 + base] = value;
+      }
+    }
+  }
   return v;
+}
+
+/** Visit each column in which a merge covers a slot besides its master, once for each merge that does. */
+export function eachMergeCoveredColumn(ws: WorksheetData, visit: (col: number) => void): void {
+  for (const merge of Object.values(sheetMerges(ws) ?? {})) {
+    for (let c = merge.left; c <= merge.right; c++) {
+      if (coveredRowsOf(merge, c) !== undefined) {
+        visit(c);
+      }
+    }
+  }
+}
+
+/**
+ * The merges reaching column `col` that cover a slot of it besides their masters, each with the rows, as
+ * `[first, last]`, it covers there: a covered slot holds its merged cell whether or not the sheet holds one there
+ * ({@link findMergeMaster}).
+ */
+export function coveredRowsInColumn(
+  ws: WorksheetData,
+  col: number
+): { merge: RangeData; rows: [number, number] }[] {
+  const merges = sheetMerges(ws);
+  const found: { merge: RangeData; rows: [number, number] }[] = [];
+  if (merges === undefined || col > (mergeExtent(merges)?.right ?? 0)) {
+    return found;
+  }
+  for (const merge of Object.values(merges)) {
+    const rows = merge.left <= col && merge.right >= col ? coveredRowsOf(merge, col) : undefined;
+    if (rows !== undefined) {
+      found.push({ merge, rows });
+    }
+  }
+  return found;
 }
 
 /**
@@ -1673,9 +2150,11 @@ export function rowSplice(r: RowData, start: number, count: number, ...inserts: 
         cDst.style = copyStyle(cSrc.style) ?? {};
         cellSetComment(cDst, cellComment(cSrc));
       } else if (cDst) {
+        // Nothing moves in, so the slot holds nothing, as the one it takes from did: an empty, unformatted cell left
+        // here hid the row's and the column's format from it.
         cellReplaceValue(cDst, null);
-        cDst.style = {};
         cellSetComment(cDst, undefined);
+        r.cells[i - 1] = undefined!;
       }
     }
     // The cells past the new end had nothing to take from, and were only emptied: drop them, as a row splice drops
@@ -1739,7 +2218,8 @@ export function get_lastRowNumber(ws: WorksheetData): number {
   while (n > 0 && rows[n - 1] === undefined) {
     n--;
   }
-  return n;
+  // A merge holds a cell in every slot it covers, whether or not the sheet holds one there.
+  return Math.max(n, sheetMergeExtent(ws)?.bottom ?? 0);
 }
 
 export function get_nextRow(ws: WorksheetData): number {

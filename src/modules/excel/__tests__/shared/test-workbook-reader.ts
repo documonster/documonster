@@ -149,7 +149,9 @@ const testWorkbookReader = {
       });
       wb.on("end", () => {
         try {
-          expect(rowCount).toBe(11);
+          // Row 3 holds only the covered parts of two unformatted merges, which the file writes no cells for — as Excel
+          // writes none — so it is no row of the file.
+          expect(rowCount).toBe(10);
           resolve();
         } catch (error) {
           reject(error);

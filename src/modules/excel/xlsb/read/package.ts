@@ -30,6 +30,7 @@ import { adoptWorkbookContents, loadDefinedNamesModel } from "@excel/core/model-
 import { noteAsRead } from "@excel/core/note";
 import type { OpaqueSourceRelationship } from "@excel/core/opaque-part";
 import { applyPrintName, isPrintName, type PrintSetup } from "@excel/core/print-names";
+import { holdCells, startWorksheetHoldings } from "@excel/core/read-holdings";
 import { attachHyperlink } from "@excel/core/sheet-hyperlinks";
 import { markStoredSpills } from "@excel/core/stored-spills";
 import { shareCellStyle } from "@excel/core/style-sharing";
@@ -62,7 +63,7 @@ import { getWorkbookModelForHash } from "@excel/core/workbook-model";
 import { addWorksheet, createWorkbook } from "@excel/core/workbook.browser";
 import {
   addBackgroundImage,
-  mergeCells,
+  mergeCellsAsRead,
   getColumn as worksheetColumn,
   getRow as worksheetRow
 } from "@excel/core/worksheet";
@@ -79,7 +80,7 @@ import { setValue } from "@excel/surface/cell";
 import { setWidth as setColumnWidth } from "@excel/surface/column";
 import { setHeight as setRowHeight } from "@excel/surface/row";
 import type { Style } from "@excel/types";
-import { decodeCell, encodeCol } from "@excel/utils/address";
+import { decodeCell, decodeRange, encodeCol } from "@excel/utils/address";
 import { resolveColumnRanges } from "@excel/utils/column-ranges";
 import { containerReadError, containerReadLimits } from "@excel/utils/container-errors";
 import type { ContainerReadOptions } from "@excel/utils/container-errors";
@@ -1649,12 +1650,6 @@ async function readEntries(
       }
     }
 
-    // Merged after the cells, because merging clears every covered cell but the master — doing
-    // it first would erase values that were about to be written.
-    for (const range of read.merges) {
-      mergeCells(worksheet, range);
-    }
-
     // After the row styles, which reset a row's height as a side effect of setting its format.
     for (const [row, height] of read.rowHeights) {
       setRowHeight(worksheet, row, height);
@@ -1673,6 +1668,18 @@ async function readEntries(
       if (settings.hidden === true) {
         target.hidden = true;
       }
+    }
+
+    // Merged after the cells, because merging clears every covered cell but the master — doing
+    // it first would erase values that were about to be written. And last of what the sheet holds, because a merge
+    // holds every slot it covers, whether or not the file wrote a cell there: each is counted against `maxRows` /
+    // `maxCols` with the rest of the sheet — see `core/read-holdings`.
+    const holdings = startWorksheetHoldings(worksheet, options);
+    for (const range of read.merges) {
+      const { s, e } = decodeRange(range);
+      holdCells(holdings, s.r + 1, s.c + 1, e.r + 1, e.c + 1);
+      // As the XLSX reader merges: each covered cell keeps the format and any value the file gave it.
+      mergeCellsAsRead(worksheet, range);
     }
 
     // Page setup and the sheet's own defaults. Merged into whatever the freshly-created worksheet

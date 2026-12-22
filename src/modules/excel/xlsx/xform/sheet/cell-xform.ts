@@ -384,10 +384,6 @@ class CellXform extends BaseXform {
         });
         break;
 
-      case Enums.ValueType.Merge:
-        options.merges.add(model);
-        break;
-
       case Enums.ValueType.Formula:
         // A cached formula result may be a date, so it needs the epoch for the same reason.
         setDate1904(model, options.date1904 === true);

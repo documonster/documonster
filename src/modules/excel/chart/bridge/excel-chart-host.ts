@@ -21,7 +21,7 @@ import { tableDisplayName, tableName } from "@excel/core/table";
 import type { WorkbookData } from "@excel/core/workbook-core";
 import { getWorksheets } from "@excel/core/workbook-core";
 import type { WorksheetData } from "@excel/core/worksheet-core";
-import { eachRow, findCell, getSheetName, getTables } from "@excel/core/worksheet-core";
+import { eachRow, getSheetName, getTables, readCell } from "@excel/core/worksheet-core";
 import { sheetNameKey } from "@utils/name-key";
 
 export function captureChartDataSnapshot(
@@ -57,7 +57,7 @@ export function captureChartDataSnapshot(
     if (requestedCells) {
       for (const key of requested ?? []) {
         const [row, col] = key.split(":").map(Number);
-        const cell = findCell(worksheet, row, col);
+        const cell = readCell(worksheet, row, col);
         if (cell) {
           cells.set(key, normalizeCellValue(cellGetValue(cell)));
         }

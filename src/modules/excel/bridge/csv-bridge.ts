@@ -29,13 +29,14 @@ import {
   addInputRow,
   createDefaultValueMapper
 } from "@excel/bridge/value-reading";
-import { rowHasValues, rowValues } from "@excel/core/row";
+import { rowValues } from "@excel/core/row";
 import type { RowData } from "@excel/core/row";
 import { addWorksheet, createWorkbook, getWorksheet } from "@excel/core/workbook";
 import { refuseLongSheetName } from "@excel/core/workbook-core";
 import { isReadTarget } from "@excel/core/workbook-io-types";
 import type { Workbook } from "@excel/core/workbook.browser";
 import type { Worksheet } from "@excel/core/worksheet";
+import { eachRowHoldingValues, rowHoldsValues, rowView } from "@excel/core/worksheet-core";
 import { ExcelArgumentError, ExcelDownloadError } from "@excel/errors";
 import type { CellValue, CellValueInput } from "@excel/types";
 import { argumentFailure, checkSchema } from "@excel/utils/arguments";
@@ -340,15 +341,11 @@ function isReadableStream(input: unknown): input is IReadable<Uint8Array | strin
 function* iterateWorksheetRows(
   worksheet: Worksheet
 ): Generator<{ row: RowData; rowNumber: number }> {
-  const rows = worksheet._rows;
-  if (!rows || rows.length === 0) {
-    return;
-  }
-  for (let i = 0; i < rows.length; i++) {
-    const row = rows[i];
-    if (row && rowHasValues(row)) {
-      yield { row, rowNumber: i + 1 };
-    }
+  // Through `rowView`, which answers for the slots a merge covers whether or not the sheet holds cells there.
+  const numbers: number[] = [];
+  eachRowHoldingValues(worksheet, r => numbers.push(r));
+  for (const r of numbers) {
+    yield { row: rowView(worksheet, r)!, rowNumber: r };
   }
 }
 
@@ -496,8 +493,9 @@ function buildFormatterOptions(
   worksheet?: Worksheet,
   map?: (value: CellValue, index: number) => CellValue
 ) {
-  const firstRow = worksheet?._rows[0];
-  const sheetHasHeaderRow = firstRow !== undefined && rowHasValues(firstRow);
+  const firstRow =
+    worksheet !== undefined && rowHoldsValues(worksheet, 1) ? rowView(worksheet, 1) : undefined;
+  const sheetHasHeaderRow = firstRow !== undefined;
   const leftOut = options?.writeHeaders === false && sheetHasHeaderRow;
   return {
     delimiter: options?.delimiter ?? ",",

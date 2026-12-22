@@ -3,8 +3,14 @@
  * `checkCrc32` and `maxRows` / `maxCols` used to be honoured by the buffered XLSX reader only — an XLSB read, a
  * diagnostic read and a streamed XLSX read accepted them and read the package anyway.
  */
+import { readCfb, writeCfb } from "@archive/cfb/cfb";
 import { ArchiveLimitExceededError } from "@archive/core/errors";
-import { Cell, ExcelLimitExceededError, Workbook } from "@excel/index";
+import { Archive } from "@archive/index";
+import { Cell, ExcelLimitExceededError, Range, Row, Workbook, Worksheet } from "@excel/index";
+import { iterateBiffRecords } from "@excel/xls/biff/reader";
+import { BiffId } from "@excel/xls/biff/record-ids";
+import { iterateInterpretableRecords } from "@excel/xlsb/binary";
+import { recordSpec } from "@excel/xlsb/spec/records";
 import { readXlsxStreamInto as readBrowserStream } from "@excel/xlsx/read/stream.browser";
 import { describe, expect, it } from "vitest";
 
@@ -83,6 +89,179 @@ describe("XLSB reads honour the read's options", () => {
     await expect(Workbook.read(bad, { zip: { checkCrc32: false } })).resolves.toBeDefined();
   });
 });
+
+describe("maxRows and maxCols count what the read holds, in every container", () => {
+  /** Three rows of data in two columns, and formatting below them — on the rows themselves, or on their cells. */
+  async function formattedPast(
+    format: "xlsx" | "xlsb" | "xls",
+    on: "rows" | "cells"
+  ): Promise<Uint8Array> {
+    const wb = Workbook.create();
+    const ws = Workbook.addWorksheet(wb, "S");
+    Row.addMany(ws, [
+      ["a", 1],
+      ["b", 2],
+      ["c", 3]
+    ]);
+    const fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FFEEEEEE" } } as const;
+    for (let row = 4; row <= 20; row++) {
+      if (on === "rows") {
+        Row.setFill(ws, row, fill);
+      } else {
+        Range.setStyle(ws, `A${row}:E${row}`, { fill });
+      }
+    }
+    return Workbook.toBuffer(wb, { format });
+  }
+
+  it.each(["xlsx", "xlsb", "xls"] as const)(
+    "%s: blanks collapsed into rectangles are neither rows nor columns",
+    async format => {
+      // Issue #305: the rows below the data held nothing once their blanks were collapsed, and still counted.
+      const bytes = await formattedPast(format, "cells");
+      const read = await Workbook.read(bytes, { blankCells: "collapse", maxRows: 3, maxCols: 2 });
+      expect(Worksheet.rowCount(Workbook.listWorksheets(read)[0])).toBe(3);
+      expectLimit(await failure(() => Workbook.read(bytes, { maxRows: 3 })), "maxRows", 3);
+      expectLimit(await failure(() => Workbook.read(bytes, { maxCols: 2 })), "maxCols", 2);
+    }
+  );
+
+  it.each(["xlsx", "xlsb", "xls"] as const)(
+    "%s: a row formatted as a whole counts, whatever blankCells says",
+    async format => {
+      // The sheet keeps such a row — its format is what a later write needs — so the guard counts it.
+      const bytes = await formattedPast(format, "rows");
+      for (const blankCells of ["keep", "collapse"] as const) {
+        expectLimit(
+          await failure(() => Workbook.read(bytes, { blankCells, maxRows: 3 })),
+          "maxRows",
+          3
+        );
+        await expect(Workbook.read(bytes, { blankCells, maxRows: 20 })).resolves.toBeDefined();
+      }
+    }
+  );
+
+  it.each(["xlsx", "xlsb", "xls"] as const)(
+    "%s: a blank given back for a note counts, though it arrives after the parse",
+    async format => {
+      const wb = Workbook.create();
+      const ws = Workbook.addWorksheet(wb, "S");
+      Row.addMany(ws, [["a"], ["b"], ["c"]]);
+      Range.setStyle(ws, "A4:B20", {
+        fill: { type: "pattern", pattern: "solid", fgColor: { argb: "FFEEEEEE" } }
+      });
+      Cell.setNote(ws, "B20", "note");
+      const bytes = await Workbook.toBuffer(wb, { format });
+      // Row 20 held only collapsed blanks while the sheet was parsed; the note gives B20 its cell back afterwards.
+      expectLimit(
+        await failure(() => Workbook.read(bytes, { blankCells: "collapse", maxRows: 3 })),
+        "maxRows",
+        3
+      );
+      const read = await Workbook.read(bytes, { blankCells: "collapse", maxRows: 4 });
+      expect(Cell.getNote(Workbook.listWorksheets(read)[0], "B20")).toBe("note");
+    }
+  );
+
+  it("counts the slots a merge covers, which no record in the sheet stands for", async () => {
+    // One cell and a merge over 50,000 rows: the model holds a cell for every slot, and read 50,000 rows under
+    // `maxRows: 10` while the `<row>` elements numbered one.
+    const wb = Workbook.create();
+    Cell.setValue(Workbook.addWorksheet(wb, "S"), "A1", 1);
+    const parts = await Archive.unpackZip(await Workbook.toBuffer(wb));
+    const bytes = Archive.packZipSync(
+      [...parts].map(([name, entry]): [string, Uint8Array] => [
+        name,
+        name === "xl/worksheets/sheet1.xml"
+          ? new TextEncoder().encode(
+              new TextDecoder()
+                .decode(entry.data)
+                .replace(
+                  "</sheetData>",
+                  '</sheetData><mergeCells count="1"><mergeCell ref="A1:B50000"/></mergeCells>'
+                )
+            )
+          : entry.data
+      ])
+    );
+    expectLimit(await failure(() => Workbook.read(bytes, { maxRows: 10 })), "maxRows", 10);
+    expectLimit(await failure(() => Workbook.read(bytes, { maxCols: 1 })), "maxCols", 1);
+    const read = await Workbook.read(bytes, { maxRows: 50_000, maxCols: 2 });
+    expect(Worksheet.rowCount(Workbook.listWorksheets(read)[0])).toBe(50_000);
+  });
+
+  it.each(["xlsb", "xls"] as const)(
+    "%s: counts a merge over cells the file does not write",
+    async format => {
+      // Excel writes no record for a covered cell it has no format for; stretched here to 50,000 rows over a file whose
+      // records name two, so only the merge says what the sheet will hold.
+      const wb = Workbook.create();
+      const ws = Workbook.addWorksheet(wb, "S");
+      Cell.setValue(ws, "A1", 1);
+      Worksheet.merge(ws, "A1:A2");
+      const bytes = await Workbook.toBuffer(wb, { format });
+      const stretched = format === "xlsb" ? await stretchXlsbMerge(bytes) : stretchXlsMerge(bytes);
+      expectLimit(await failure(() => Workbook.read(stretched, { maxRows: 10 })), "maxRows", 10);
+      const read = await Workbook.read(stretched, { maxRows: 50_000 });
+      expect(Worksheet.rowCount(Workbook.listWorksheets(read)[0])).toBe(50_000);
+    }
+  );
+
+  it.each(["xlsx", "xlsb", "xls"] as const)(
+    "%s: a merge's slots are not counted twice where the file has their cells",
+    async format => {
+      // Excel and this library write a merge's covered cells as well; those are the same cells, not more.
+      const wb = Workbook.create();
+      const ws = Workbook.addWorksheet(wb, "S");
+      Cell.setValue(ws, "A1", 1);
+      Range.setStyle(ws, "A1:C4", {
+        fill: { type: "pattern", pattern: "solid", fgColor: { argb: "FFEEEEEE" } }
+      });
+      Worksheet.merge(ws, "A1:C4");
+      const bytes = await Workbook.toBuffer(wb, { format });
+      await expect(Workbook.read(bytes, { maxRows: 4, maxCols: 3 })).resolves.toBeDefined();
+      expectLimit(await failure(() => Workbook.read(bytes, { maxCols: 2 })), "maxCols", 2);
+    }
+  );
+});
+
+/** `bytes` with its one merge's last row moved to row 50,000, through the sheet part's `BrtMergeCell`. */
+async function stretchXlsbMerge(bytes: Uint8Array): Promise<Uint8Array> {
+  const parts = await Archive.unpackZip(bytes);
+  return Archive.packZipSync(
+    [...parts].map(([name, entry]): [string, Uint8Array] => {
+      const data = entry.data.slice();
+      if (name === "xl/worksheets/sheet1.bin") {
+        for (const record of iterateInterpretableRecords(data, name)) {
+          if (recordSpec(record.id)?.name === "BrtMergeCell") {
+            // `rwLast`, the second 32-bit field, zero-based.
+            new DataView(record.payload.buffer, record.payload.byteOffset).setUint32(
+              4,
+              49_999,
+              true
+            );
+          }
+        }
+      }
+      return [name, data];
+    })
+  );
+}
+
+/** `bytes` with its one merge's last row moved to row 50,000, through the sheet's `MergeCells` record. */
+function stretchXlsMerge(bytes: Uint8Array): Uint8Array {
+  const entries = readCfb(bytes).map(entry => ({ ...entry, data: entry.data.slice() }));
+  const stream = entries.find(entry => entry.name === "Workbook")!.data;
+  for (const record of iterateBiffRecords(stream, "Workbook")) {
+    if (record.id === BiffId.MergeCells) {
+      // `cmcs`, then the first `Ref8U`: `rwFirst`, `rwLast` — zero-based, 16 bits each.
+      const payload = record.fragments[0]!;
+      new DataView(payload.buffer, payload.byteOffset).setUint16(4, 49_999, true);
+    }
+  }
+  return writeCfb(entries);
+}
 
 describe("a streamed XLSX read holds the container limits", () => {
   it("counts parts and inflated bytes as they arrive", async () => {

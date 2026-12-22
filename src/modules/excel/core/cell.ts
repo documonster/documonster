@@ -16,6 +16,7 @@ import {
   setCellLink,
   sheetLinkAt
 } from "@excel/core/hyperlink";
+import { findMergeAt, sheetMerges } from "@excel/core/merge-index";
 import { isNoteData, noteCreate, noteFromModel, noteModel } from "@excel/core/note";
 import type { NoteData } from "@excel/core/note";
 import type { RowData } from "@excel/core/row";
@@ -1607,10 +1608,16 @@ export function checkSharedFormulaWrites(
     writes.after ?? ((row, col) => heldRow(ws as RowStore, row)?.cells[col - 1]);
   // Where a write lands: a value written to a merged cell other than the merge's first goes to the first
   // (`cellSetValue`), so a master "written" there left the address its dependents name without a formula.
+  // A covered slot the sheet holds no cell for is merged all the same (`findMergeMaster` in `core/worksheet-core`); a
+  // caller's `after` answers for it (with `readCell`) in the sheet it describes, and the sheet as it is answers here.
+  const merges = writes.after === undefined ? sheetMerges(ws) : undefined;
   const land = (row: number, col: number): { row: number; col: number } => {
     const cell = after(row, col);
-    const master =
-      cell !== undefined && cellType(cell) === Types.Merge ? cell._value.master : undefined;
+    if (cell === undefined) {
+      const merge = merges && findMergeAt(merges, row, col)?.range;
+      return merge === undefined ? { row, col } : { row: merge.top, col: merge.left };
+    }
+    const master = cellType(cell) === Types.Merge ? cell._value.master : undefined;
     return master === undefined
       ? { row, col }
       : { row: master.row.number, col: master.column.number };
@@ -1961,7 +1968,13 @@ export function cellReleaseMergeRef(c: CellData): void {
 }
 
 export function cellIsMerged(c: CellData): boolean {
-  return c._mergeCount > 0 || cellType(c) === Types.Merge;
+  // A master's count is of the merged cells the sheet holds, and a covered slot holding nothing of its own has none
+  // (see `findMergeMaster` in `core/worksheet-core`), so the sheet's merges — keyed by master address — answer for it.
+  return (
+    c._mergeCount > 0 ||
+    cellType(c) === Types.Merge ||
+    sheetMerges(c.row.worksheet)?.[c.address] !== undefined
+  );
 }
 
 export function cellMerge(c: CellData, master: CellData, ignoreStyle?: boolean): void {
@@ -1974,6 +1987,14 @@ export function cellMerge(c: CellData, master: CellData, ignoreStyle?: boolean):
     c.style = (copyStyle(master.style) as Partial<Style>) ?? {};
     c._sharedStyle = false;
   }
+}
+
+/**
+ * Make a new cell the sheet does not hold read as one of `master`'s merged cells — the answer for a covered slot no
+ * cell stands for. The master does not count it: nothing will release it.
+ */
+export function cellShowMerged(c: CellData, master: CellData): void {
+  c._value = new MergeValue(c, master, false) as unknown as ICellValue;
 }
 
 export function cellUnmerge(c: CellData): void {
@@ -2725,14 +2746,17 @@ class HyperlinkValue {
 class MergeValue {
   declare public model: MergeValueModel;
   declare private _master: CellData;
-  constructor(cell: CellData, master?: CellData) {
+  /** Whether the master counts this cell among its merged cells — false for a preview the sheet does not hold. */
+  declare private _counted: boolean;
+  constructor(cell: CellData, master?: CellData, counted = true) {
     this.model = {
       address: cell.address,
       type: Types.Merge,
       master: master ? master.address : undefined
     };
     this._master = master as CellData;
-    if (master) {
+    this._counted = counted;
+    if (master && counted) {
       cellAddMergeRef(master);
     }
   }
@@ -2741,10 +2765,12 @@ class MergeValue {
   }
   set value(value: CellValueInput | CellData) {
     if (isCellData(value)) {
-      if (this._master) {
-        cellReleaseMergeRef(this._master);
+      if (this._counted) {
+        if (this._master) {
+          cellReleaseMergeRef(this._master);
+        }
+        cellAddMergeRef(value);
       }
-      cellAddMergeRef(value);
       this._master = value;
     } else {
       cellSetValue(this._master, value);
@@ -2772,10 +2798,14 @@ class MergeValue {
     return "";
   }
   release(): void {
-    cellReleaseMergeRef(this._master);
+    if (this._counted) {
+      cellReleaseMergeRef(this._master);
+    }
   }
+  // The merged cell's text is its master's: the master's value stringified gave "[object Object]" for a formula, a
+  // hyperlink or rich text, where the master gave its result or text.
   toString(): string {
-    return this.value != null ? this.value.toString() : "";
+    return this._master ? cellText(this._master) : "";
   }
 }
 

@@ -17,6 +17,7 @@ import {
   type KeptAttributes
 } from "@excel/core/kept-attributes";
 import { rangeCreate, rangeExpand } from "@excel/core/range";
+import { holdCells, type SheetHoldingLimits, startSheetHoldings } from "@excel/core/read-holdings";
 import { StyledBlankRuns, takeStyledBlanks } from "@excel/core/styled-blanks";
 import { decodeCol, encodeCol } from "@excel/utils/address";
 import { colCache } from "@excel/utils/col-cache";
@@ -89,13 +90,12 @@ import { HeaderFooterXform } from "@excel/xlsx/xform/sheet/header-footer-xform";
 import { isInternalLink, HyperlinkXform } from "@excel/xlsx/xform/sheet/hyperlink-xform";
 import { IgnoredErrorsXform } from "@excel/xlsx/xform/sheet/ignored-errors-xform";
 import { MergeCellXform } from "@excel/xlsx/xform/sheet/merge-cell-xform";
-import { Merges } from "@excel/xlsx/xform/sheet/merges";
 import { PageMarginsXform } from "@excel/xlsx/xform/sheet/page-margins-xform";
 import { PageSetupXform } from "@excel/xlsx/xform/sheet/page-setup-xform";
 import { PictureXform } from "@excel/xlsx/xform/sheet/picture-xform";
 import { PrintOptionsXform } from "@excel/xlsx/xform/sheet/print-options-xform";
 import { RowBreaksXform } from "@excel/xlsx/xform/sheet/row-breaks-xform";
-import { RowXform } from "@excel/xlsx/xform/sheet/row-xform";
+import { RowXform, rowModelIsHeld } from "@excel/xlsx/xform/sheet/row-xform";
 import { SheetFormatPropertiesXform } from "@excel/xlsx/xform/sheet/sheet-format-properties-xform";
 import { SheetPropertiesXform } from "@excel/xlsx/xform/sheet/sheet-properties-xform";
 import { SheetProtectionXform } from "@excel/xlsx/xform/sheet/sheet-protection-xform";
@@ -167,6 +167,7 @@ interface PreparedRow {
  */
 function dropUnwrittenBlanks(model: {
   rows?: PreparedRow[];
+  mergeCells?: readonly string[];
   dimensions?: { top: number; left: number; bottom: number; right: number };
 }): void {
   const rows = model.rows;
@@ -205,6 +206,10 @@ function dropUnwrittenBlanks(model: {
   const dimensions = rangeCreate();
   for (const row of kept) {
     rangeExpand(dimensions, row.number, row.min ?? 0, row.number, row.max ?? 0);
+  }
+  for (const merge of model.mergeCells ?? []) {
+    const { top, left, bottom, right } = rangeCreate(merge);
+    rangeExpand(dimensions, top, left, bottom, right);
   }
   model.dimensions = dimensions as never;
 }
@@ -434,6 +439,48 @@ function appendCommentCells(
       // `ValueType.Null` — a real cell holding nothing, which is what a comment-only cell is. Omitting the type
       // reaches `rowSetModel` as a cell of unknown kind and throws.
       (row.cells ??= []).push({ address, type: 0, comment: entry.comment });
+    }
+  }
+}
+
+/**
+ * Hold the sheet `reconcile` leaves — its rows, and the slots its merges will fill when it is loaded — to the read's
+ * `maxRows` / `maxCols`, before anything is materialised. See `core/read-holdings`: counting `<row>` and `<c>` as they
+ * were parsed missed every cell that arrives another way, a merge's above all.
+ */
+function checkHoldings(
+  model: { rows: ReconcileRowModel[]; mergeCells?: readonly string[] },
+  limits: SheetHoldingLimits
+): void {
+  if (limits.maxRows === undefined && limits.maxCols === undefined) {
+    return;
+  }
+  const byNumber = new Map(model.rows.map(row => [row.number, row]));
+  /** The columns of each row a merge reaches, worked out only for those rows. */
+  const columns = new Map<number, Set<number>>();
+  const holdings = startSheetHoldings(
+    limits,
+    (row, column) => {
+      let held = columns.get(row);
+      if (held === undefined) {
+        held = new Set();
+        for (const cell of byNumber.get(row)?.cells ?? []) {
+          if (cell?.address !== undefined) {
+            held.add(colCache.decodeCol(cell.address));
+          }
+        }
+        columns.set(row, held);
+      }
+      return held.has(column);
+    },
+    [...byNumber.values()].map(row => [row.number, row.cells?.length ?? 0] as const)
+  );
+  for (const merge of model.mergeCells ?? []) {
+    const range = colCache.decode(merge);
+    if ("top" in range) {
+      holdCells(holdings, range.top, range.left, range.bottom, range.right);
+    } else {
+      holdCells(holdings, range.row, range.col, range.row, range.col);
     }
   }
 }
@@ -671,6 +718,9 @@ class WorkSheetXform extends BaseXform {
    */
   private readonly dataValidations = new DataValidationsXform();
 
+  /** The read's `maxRows` / `maxCols`, which `reconcile` holds the whole sheet to. */
+  private readonly limits: SheetHoldingLimits;
+
   constructor(options?: {
     maxRows?: number;
     maxCols?: number;
@@ -680,6 +730,7 @@ class WorkSheetXform extends BaseXform {
     super();
 
     const { maxRows, maxCols, ignoreNodes, blankCells } = options || {};
+    this.limits = { maxRows, maxCols };
     this.styledBlanks = blankCells === "collapse" ? new StyledBlankRuns() : undefined;
 
     this.ignoreNodes = ignoreNodes ?? [];
@@ -710,7 +761,8 @@ class WorkSheetXform extends BaseXform {
               })
         }),
         maxItems: maxRows,
-        limit: "maxRows"
+        limit: "maxRows",
+        holds: rowModelIsHeld
       }),
       autoFilter: new AutoFilterXform(),
       sortState: new PreservedSubtreeXform(),
@@ -752,7 +804,6 @@ class WorkSheetXform extends BaseXform {
     checkSheetSettings(`Write XLSX (worksheet ${JSON.stringify(model.name)})`, model);
     // A value a reader set aside goes back as it was read, wherever no one has set the field since.
     Object.assign(model, withKeptSheetSettings(model));
-    options.merges = new Merges();
     // The links the sheet holds beside its values; the cells' own are collected as the cells are prepared.
     const sheetLinks: readonly SheetHyperlink[] = model.hyperlinks ?? [];
     model.hyperlinks = options.hyperlinks = [];
@@ -819,8 +870,6 @@ class WorkSheetXform extends BaseXform {
     } else {
       delete model.date1904;
     }
-
-    model.mergeCells = options.merges.mergeCells;
 
     // prepare relationships
     const rels: RelationshipModel[] = (model.rels = []);
@@ -1894,8 +1943,6 @@ class WorkSheetXform extends BaseXform {
   }
 
   reconcile(model, options) {
-    // options.merges = new Merges();
-    // options.merges.reconcile(model.mergeCells, model.rows);
     // Build rel index first, then process comments and VML in two passes so
     // that the result is independent of the order rels appear in the file.
     const relList = model.relationships ?? [];
@@ -2110,6 +2157,8 @@ class WorkSheetXform extends BaseXform {
     if (hyperlinkMap.size > 0 || commentsMap.size > 0) {
       attachAnnotations(model.rows as ReconcileRowModel[], hyperlinkMap, commentsMap, sheetLinks);
     }
+    // Every cell the sheet will hold is in `model.rows` now, but for the ones its merges add when it is loaded.
+    checkHoldings(model, this.limits);
     this.map.conditionalFormatting.reconcile(model.conditionalFormattings, options);
     // A `type: "date"` bound is a serial, so it needs the workbook's epoch just as a cell value does. Reconcile
     // rather than parse, because the epoch is not known while the sheet is being tokenised.

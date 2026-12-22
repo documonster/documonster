@@ -66,13 +66,22 @@ export interface XlsxReadOptions {
    * truncates is a way to lose data quietly. This is the first, and there is no option for the second.
    *
    * Applied by every reader: XLSX, XLSB, and each kind of `.xls` (BIFF8, HTML and SpreadsheetML).
+   *
+   * **What it counts is the rows the read holds**, the same in every container: a row with a cell, or with a setting
+   * of its own — a height, a format, hidden, an outline level — wherever the file put them, and not the row records
+   * it spells out. A row formatted as a whole counts, because the sheet keeps it and a later write needs it. Every row a
+   * merged range covers counts, because the sheet holds a cell for each slot of it. A row that only carried styled
+   * blanks `blankCells: "collapse"` put in rectangles does not, because nothing of it is kept as a row — so a sheet
+   * whose formatting runs thousands of rows past its data is not refused under `"collapse"` for rows it does not hold.
+   * Nor does a row's position: a sheet whose one row is row 5,000 holds one row.
    */
   maxRows?: number;
   /**
-   * Refuse a worksheet with more columns than this, by throwing `ExcelLimitExceededError`.
+   * Refuse a worksheet with a row of more cells than this, by throwing `ExcelLimitExceededError`.
    *
    * A guard, exactly as {@link maxRows} is — and its description was wrong in the same way. Applied by every reader,
-   * as `maxRows` is.
+   * as `maxRows` is, and like it counts what the read holds: the cells of each row, a merged range's slots among them,
+   * and not the blanks `blankCells: "collapse"` puts in rectangles, nor a column's position or its settings.
    */
   maxCols?: number;
   /**

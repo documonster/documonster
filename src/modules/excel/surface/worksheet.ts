@@ -11,6 +11,7 @@
 import { checkCellValue, checkSharedFormulaWrites } from "@excel/core/cell";
 import type { RangeData, RangeInput } from "@excel/core/range";
 import { rangeCreate } from "@excel/core/range";
+import type { RowData } from "@excel/core/row";
 import { rowGetValues } from "@excel/core/row";
 import { refuseLongSheetName, validateSheetName } from "@excel/core/workbook-core";
 import {
@@ -76,7 +77,9 @@ import {
   getRows as coreGetRows,
   getSheetName,
   getSheetValues,
-  getSheetWorkbook
+  getSheetWorkbook,
+  eachRowOrCoveredRow,
+  rowView
 } from "@excel/core/worksheet-core";
 import type {
   FreezePanesOptions,
@@ -277,6 +280,12 @@ function mergeRange(
  *
  * A single cell is left as it is: there is nothing to merge, and Excel stores no such merge. It used to be recorded
  * and reported by `getMergedRegions`, then dropped when the workbook was written.
+ *
+ * A merge costs one record however much of the sheet it covers: a covered cell is kept only where it has something of
+ * its own — a cell the sheet holds, or a row or column whose format it would otherwise show — and every reader answers
+ * for the rest as for the merged cell it is. The exception is a top-left cell with a format, or borders around the
+ * range to rebuild: those give every covered cell a style, and a file stores a style per cell, so that merge holds —
+ * and writes — a cell for each. {@link mergeWithoutStyle} copies no style, so only the cells the sheet holds are kept.
  *
  * A streaming worksheet writer (`Stream.WorksheetWriter`) is merged too, while the range's rows are still open.
  *
@@ -714,11 +723,10 @@ export function getValues(ws: WorksheetData, options?: ValuesOptions): CellValue
   }
   checkWorksheet(ws);
   const rows: CellValue[][] = [];
-  for (const row of ws._rows) {
-    if (row) {
-      rows[row.number - 1] = rowGetValues(row);
-    }
-  }
+  // Through `rowView`, which answers for the slots a merge covers.
+  eachRowOrCoveredRow(ws, r => {
+    rows[r - 1] = rowGetValues(rowView(ws, r)!);
+  });
   return rows;
 }
 
@@ -897,6 +905,28 @@ export const findRow = coreFindRow;
 /** @deprecated Use `Row.has`. Removed in 1.0. */
 export const findRows = coreFindRows;
 /** @deprecated Use `Row.each`. Removed in 1.0. */
-export const eachRow = coreEachRow;
+export function eachRow(
+  ws: WorksheetData,
+  callback: (row: RowData, rowNumber: number) => void
+): void;
+/** @deprecated Use `Row.each`. Removed in 1.0. */
+export function eachRow(
+  ws: WorksheetData,
+  opt: { includeEmpty?: boolean },
+  callback: (row: RowData, rowNumber: number) => void
+): void;
+export function eachRow(
+  ws: WorksheetData,
+  optOrCallback: { includeEmpty?: boolean } | ((row: RowData, rowNumber: number) => void),
+  maybeCallback?: (row: RowData, rowNumber: number) => void
+): void {
+  const callback = typeof optOrCallback === "function" ? optOrCallback : maybeCallback!;
+  const options = typeof optOrCallback === "function" ? {} : optOrCallback;
+  // The rows themselves, not a reader's view of them: this form hands them out, so a row only a merge reaches is made,
+  // as the handle getters make what they name.
+  coreEachRow(ws, options, (_row: RowData, rowNumber: number) =>
+    callback(coreGetRow(ws, rowNumber), rowNumber)
+  );
+}
 /** @deprecated Use `Workbook.removeWorksheet(wb, ws)`, which this does. Removed in 1.0. */
 export const destroy = coreDestroy;

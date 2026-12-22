@@ -24,7 +24,7 @@ import type { TableData, TableModel } from "@excel/core/table";
 import { adoptLoadedTotals, createTable, tableSetModel } from "@excel/core/table";
 import { releaseMedia } from "@excel/core/workbook-core";
 import type { WorksheetModel } from "@excel/core/worksheet";
-import { assignSheetName, mergeCellsWithoutStyle } from "@excel/core/worksheet";
+import { assignSheetName, mergeCellsAsRead } from "@excel/core/worksheet";
 import type { WorksheetData } from "@excel/core/worksheet-core";
 import {
   checkWorksheetAttached,
@@ -205,9 +205,8 @@ function _parseMergeCells(ws: WorksheetData, model: WorksheetModel): void {
   ws._merges = {};
   if (model.mergeCells) {
     model.mergeCells.forEach((merge: string) => {
-      // Do not merge styles when importing an Excel file
-      // since each cell may have different styles intentionally.
-      mergeCellsWithoutStyle(ws, merge);
+      // Each covered cell keeps the style and any value the file gave it — see `mergeCellsAsRead`.
+      mergeCellsAsRead(ws, merge);
     });
   }
 }

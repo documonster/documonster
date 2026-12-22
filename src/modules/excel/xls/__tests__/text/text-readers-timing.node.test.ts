@@ -38,7 +38,7 @@ describe("text .xls readers: time budgets", () => {
   });
 
   it("refuses merges past the merged-cell budget quickly", () => {
-    const html = `<table><tr>${"<td rowspan=0>x".repeat(300)}${"<tr><td>y".repeat(20000)}</table>`;
+    const html = `<table><tr>${"<td rowspan=0><b>x</b>".repeat(300)}${"<tr><td>y".repeat(20000)}</table>`;
     const { ms, error } = timed(() => loaded(parseHtmlWorkbook(encode(html))));
     expect(error).toBeInstanceOf(ExcelLimitExceededError);
     expect(ms).toBeLessThan(BUDGET_MS);
@@ -61,12 +61,16 @@ describe("text .xls readers: time budgets", () => {
     expect(ms).toBeLessThan(BUDGET_MS);
   });
 
-  it("refuses a SpreadsheetML merge too large to hold quickly", () => {
-    const xml =
+  it("reads a SpreadsheetML merge over the whole sheet quickly, and refuses a formatted one quickly", () => {
+    const xml = (styleId: string) =>
       `<?xml version="1.0"?><Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet" xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet">` +
-      `<Worksheet ss:Name="S"><Table><Row><Cell ss:MergeAcross="16383" ss:MergeDown="1048575"/></Row></Table></Worksheet></Workbook>`;
-    const { ms, error } = timed(() => loaded(parseSpreadsheetMl(encode(xml))));
-    expect(error).toBeInstanceOf(ExcelLimitExceededError);
-    expect(ms).toBeLessThan(BUDGET_MS);
+      `<Styles><Style ss:ID="b"><Font ss:Bold="1"/></Style></Styles>` +
+      `<Worksheet ss:Name="S"><Table><Row><Cell${styleId} ss:MergeAcross="16383" ss:MergeDown="1048575"/></Row></Table></Worksheet></Workbook>`;
+    const plain = timed(() => loaded(parseSpreadsheetMl(encode(xml("")))));
+    expect(plain.error).toBeUndefined();
+    expect(plain.ms).toBeLessThan(BUDGET_MS);
+    const formatted = timed(() => loaded(parseSpreadsheetMl(encode(xml(' ss:StyleID="b"')))));
+    expect(formatted.error).toBeInstanceOf(ExcelLimitExceededError);
+    expect(formatted.ms).toBeLessThan(BUDGET_MS);
   });
 });

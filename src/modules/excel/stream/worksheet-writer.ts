@@ -4,7 +4,6 @@ import type { CellData, SharedFollowerIndex } from "@excel/core/cell";
 import {
   cellHyperlink,
   cellIsHyperlink,
-  cellMerge,
   cellFindSharedFill,
   cellStoredValue,
   detachSharedFill,
@@ -25,8 +24,16 @@ import {
   linkIndexAdd,
   linkIndexFind
 } from "@excel/core/hyperlink";
+import {
+  addToMergeIndex,
+  mergeExtent,
+  isMasterSlot,
+  mergeOverlaps,
+  mergesOnRow,
+  removeFromMergeIndex
+} from "@excel/core/merge-index";
 import type { RangeData } from "@excel/core/range";
-import { rangeCreate, rangeIntersects, rangeRange } from "@excel/core/range";
+import { rangeCreate, rangeRange } from "@excel/core/range";
 import type { RowData } from "@excel/core/row";
 import { rowCreate, rowFindCell, rowGetModel, rowHasValues } from "@excel/core/row";
 import type { WorkbookFormat } from "@excel/core/workbook-format";
@@ -38,7 +45,14 @@ import {
   rowGetCellEx,
   rowSetValues
 } from "@excel/core/worksheet";
-import { checkColumnNumber, checkSharedFormulaRows } from "@excel/core/worksheet-core";
+import {
+  checkColumnNumber,
+  checkSharedFormulaRows,
+  eachHeldCellIn,
+  mergeCellsOf,
+  rowGetCell,
+  rowHoldsValues
+} from "@excel/core/worksheet-core";
 import {
   ExcelArgumentError,
   ExcelStreamStateError,
@@ -67,7 +81,6 @@ import { checkConditionalFormatting } from "@excel/utils/conditional-formatting-
 import type { DrawingAnchor, DrawingRel } from "@excel/utils/drawing-utils";
 import { buildDrawingAnchorsAndRels, isExternalImage } from "@excel/utils/drawing-utils";
 import { hasUnnamedThisRow, withFormulaNames } from "@excel/utils/future-functions";
-import { applyMergeBorders, collectMergeBorders } from "@excel/utils/merge-borders";
 import {
   drawingRelTargetFromWorksheet,
   mediaRelTargetFromRels,
@@ -305,11 +318,17 @@ class WorksheetWriter<TWorkbook = WorkbookWriterLike> {
   /** Column keys mapping: key => Column */
   private _keys: { [key: string]: ColumnData };
   /**
-   * Merged cell ranges. Carries a no-op `add` so code paths that expect the
-   * in-memory worksheet's merge collection (which exposes `.add`) can call it
-   * harmlessly during streaming.
+   * @internal Merged cell ranges keyed by master address, as a worksheet keeps them — in the order they were added,
+   * which is the order `<mergeCells>` lists them in. A covered slot this writer holds no cell for answers from them
+   * (`findMergeMaster` in `core/worksheet-core`), and new merges are checked against them through the overlap index.
    */
-  private _merges: RangeData[] & { add?: () => void };
+  _merges: Record<string, RangeData>;
+  /**
+   * The master cell of each merge whose row has been written — kept, because the merge's later rows are still to come
+   * and their covered slots answer with it. While the row is held, its own cell is the master: replacing the row's
+   * values (`Row.setValues`) makes that cell anew.
+   */
+  private _mergeMasters: Map<RangeData, CellData>;
   private _sheetRelsWriter: SheetRelsWriter;
   private _sheetCommentsWriter: SheetCommentsWriter;
   /**
@@ -513,13 +532,8 @@ class WorksheetWriter<TWorkbook = WorkbookWriterLike> {
     this._keys = {};
 
     // keep a record of all row and column pageBreaks
-    this._merges = [];
-    // **Non-enumerable, because it is a method and not a merge.** The stub exists so that code calling
-    // `merges.add(...)` does not have to know which kind of worksheet it holds. As a plain assignment it became an
-    // own enumerable property of the array, and `getSheetModel` reads merges with `Object.values` — correct for a
-    // real worksheet, whose `_merges` is keyed by address — so the function was mapped into a range and every
-    // streamed sheet gained a phantom `A1:A1` merge. It surfaced the moment this class started producing a model.
-    Object.defineProperty(this._merges, "add", { value: () => {}, enumerable: false });
+    this._merges = {};
+    this._mergeMasters = new Map();
 
     // keep record of all hyperlinks
     this._sheetRelsWriter = new SheetRelsWriter(options);
@@ -880,8 +894,23 @@ class WorksheetWriter<TWorkbook = WorkbookWriterLike> {
 
   // =========================================================================
   // Rows
+  /**
+   * The row `addRow` appends: after the last row held, and after the last row a merge covers — a merge's rows are the
+   * sheet's whether or not it holds a cell in them, so a row appended after a merge comes below it.
+   */
   private get _nextRow(): number {
-    return this._rowZero + (this._rows!.length - this._rowOffset);
+    return Math.max(this._heldRowEnd(), (mergeExtent(this._merges)?.bottom ?? 0) + 1);
+  }
+
+  /** The last row a merge covers that is not yet written, or `undefined` when no merge reaches past what is written. */
+  private _lastCoveredRow(): number | undefined {
+    const bottom = mergeExtent(this._merges)?.bottom;
+    return bottom !== undefined && bottom >= this._rowZero ? bottom : undefined;
+  }
+
+  /** @internal The master cell of `range`, one of this writer's merges — see {@link _mergeMasters}. */
+  _mergeMaster(range: RangeData): CellData | undefined {
+    return this._mergeMasters.get(range) ?? this.findRow(range.top)?.cells[range.left - 1];
   }
 
   // iterate over every uncommitted row in the worksheet, including maybe empty rows
@@ -909,12 +938,21 @@ class WorksheetWriter<TWorkbook = WorkbookWriterLike> {
       for (let i = this._rowZero; i < n; i++) {
         callback!(this.getRow(i), i);
       }
-    } else {
+    } else if (this._lastCoveredRow() === undefined) {
       this._rows!.forEach(row => {
         if (row && rowHasValues(row)) {
           callback!(row, row.number);
         }
       });
+    } else {
+      // A row a merge covers holds its merged cells whether or not this writer holds a cell there; this form hands out
+      // the rows themselves, so it gives each such row its handle, as the handle getters make what they name.
+      const n = this._nextRow;
+      for (let i = this._rowZero; i < n; i++) {
+        if (rowHoldsValues(this._asWorksheet, i)) {
+          callback!(this.getRow(i), i);
+        }
+      }
     }
   }
 
@@ -929,6 +967,11 @@ class WorksheetWriter<TWorkbook = WorkbookWriterLike> {
       this._rowOffset++;
       this._rowZero++;
       if (row) {
+        for (const merge of mergesOnRow(this._merges, row.number)) {
+          if (merge.top === row.number) {
+            this._mergeMasters.set(merge, row.cells[merge.left - 1]!);
+          }
+        }
         this._writeRow(row);
         forgetSharedMastersIn(row);
         found = row.number === cRow.number;
@@ -946,13 +989,18 @@ class WorksheetWriter<TWorkbook = WorkbookWriterLike> {
   get lastRow(): RowData | undefined {
     // returns last uncommitted row
     const rows = this._rows!;
+    let last: RowData | undefined;
     for (let i = rows.length - 1; i >= this._rowOffset; i--) {
       const row = rows[i];
       if (row) {
-        return row;
+        last = row;
+        break;
       }
     }
-    return undefined;
+    // A merge's rows are the sheet's whether or not it holds a cell in them (see `_nextRow`); this getter hands out
+    // the row, so it makes the one it names.
+    const covered = this._lastCoveredRow();
+    return covered !== undefined && covered > (last?.number ?? 0) ? this.getRow(covered) : last;
   }
 
   /**
@@ -1161,6 +1209,15 @@ class WorksheetWriter<TWorkbook = WorkbookWriterLike> {
     let row = this._rows![index];
     if (!row) {
       this._rows![index] = row = rowCreate(this._asWorksheet, rowNumber);
+      // A row a merge covers holds its merged cells; the handle is handed out with them, as one made before the merge
+      // was given them when it merged.
+      for (const merge of mergesOnRow(this._merges, rowNumber)) {
+        for (let col = merge.left; col <= merge.right; col++) {
+          if (!isMasterSlot(merge, rowNumber, col)) {
+            rowGetCell(row, col);
+          }
+        }
+      }
     }
     return row;
   }
@@ -1261,58 +1318,36 @@ class WorksheetWriter<TWorkbook = WorkbookWriterLike> {
     }
 
     // check cells aren't already merged
-    this._merges.forEach(merge => {
-      if (rangeIntersects(merge, dimensions)) {
-        throw new ExcelMergeConflictError();
-      }
+    if (mergeOverlaps(this._merges, dimensions)) {
+      throw new ExcelMergeConflictError();
+    }
+
+    const master = mergeCellsOf(this._asWorksheet, dimensions, {
+      ignoreStyle,
+      wholeHeldRows: true
     });
 
-    const { top, left, bottom, right } = dimensions;
-
-    // Collect perimeter borders BEFORE merge overwrites slave styles
-    const collected = ignoreStyle
-      ? undefined
-      : collectMergeBorders(top, left, bottom, right, (r, c) => this.findCell(r, c));
-
-    // Apply merge
-    const master = this.getCell(top, left);
-    for (let i = top; i <= bottom; i++) {
-      for (let j = left; j <= right; j++) {
-        if (i > top || j > left) {
-          cellMerge(this.getCell(i, j), master, ignoreStyle);
-        }
-      }
-    }
-
-    // Reconstruct position-aware borders (like Excel)
-    if (collected) {
-      applyMergeBorders(top, left, bottom, right, collected, (r, c) => this.getCell(r, c));
-    }
-
     // index merge
-    this._merges.push(dimensions);
+    this._merges[master.address] = dimensions;
+    addToMergeIndex(this._merges, master.address, dimensions);
   }
 
-  /** @internal The merges added so far. */
-  _mergeList(): readonly RangeData[] {
-    return this._merges;
+  /** @internal One past the last row this writer holds a row object for. */
+  _heldRowEnd(): number {
+    return this._rowZero + (this._rows!.length - this._rowOffset);
   }
 
-  /** @internal Unmerge `range`, one of {@link _mergeList}, leaving its cells as they are. */
+  /** @internal Unmerge `range`, one of this writer's merges, leaving its cells as they are. */
   _unmerge(range: RangeData): void {
-    const at = this._merges.indexOf(range);
-    if (at < 0) {
+    const key = colCache.encodeAddress(range.top, range.left);
+    if (this._merges[key] !== range) {
       return;
     }
-    this._merges.splice(at, 1);
-    for (let i = range.top; i <= range.bottom; i++) {
-      for (let j = range.left; j <= range.right; j++) {
-        const cell = this.findCell(i, j);
-        if (cell !== undefined) {
-          cellUnmerge(cell);
-        }
-      }
-    }
+    delete this._merges[key];
+    removeFromMergeIndex(this._merges, key, range);
+    this._mergeMasters.delete(range);
+    // A covered slot this writer holds no cell for has nothing to give back; it is simply no longer covered.
+    eachHeldCellIn(this._asWorksheet, range, cell => cellUnmerge(cell));
   }
 
   /**
@@ -1934,7 +1969,6 @@ class WorksheetWriter<TWorkbook = WorkbookWriterLike> {
         styles: this._workbook.styles,
         sharedStrings: this.useSharedStrings ? this._workbook.sharedStrings : undefined,
         hyperlinks: this._sheetRelsWriter.hyperlinksProxy,
-        merges: this._merges,
         formulae: this._formulae,
         siFormulae: this._siFormulae,
         comments: [],
@@ -2010,10 +2044,11 @@ class WorksheetWriter<TWorkbook = WorkbookWriterLike> {
   }
 
   private _writeMergeCells(): void {
-    if (this._merges.length) {
+    const merges = Object.values(this._merges);
+    if (merges.length) {
       xmlBuffer.reset();
-      xmlBuffer.addText(`<mergeCells count="${this._merges.length}">`);
-      this._merges.forEach(merge => {
+      xmlBuffer.addText(`<mergeCells count="${merges.length}">`);
+      merges.forEach(merge => {
         xmlBuffer.addText(`<mergeCell ref="${rangeRange(merge)}"/>`);
       });
       xmlBuffer.addText("</mergeCells>");

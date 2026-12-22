@@ -5,7 +5,17 @@ import { writeCfb } from "@archive/cfb/cfb";
 import { readXlsInto } from "@excel/core/workbook-format";
 import { getWorkbookModel } from "@excel/core/workbook-model";
 import { ExcelDecryptionError, ExcelEncryptedError, ExcelLimitExceededError } from "@excel/errors";
-import { Cell, Column, DataValidation, DefinedNames, Row, Workbook, Worksheet } from "@excel/index";
+import {
+  Cell,
+  Column,
+  DataValidation,
+  DefinedNames,
+  Hyperlink,
+  Range,
+  Row,
+  Workbook,
+  Worksheet
+} from "@excel/index";
 import { buildFeaturesWorkbook } from "@excel/xls/__tests__/read/features-source";
 import { isXlsWorkbook } from "@excel/xls/detect";
 import { decryptWorkbookStream } from "@excel/xls/read/crypto";
@@ -348,5 +358,26 @@ describe("reading a legacy .xls", () => {
       expect(Cell.getFill(fromCollapsed, address), address).toEqual(Cell.getFill(kept, address));
     }
     expect(Cell.getValue(fromCollapsed, "E1")).toBe("data");
+  });
+
+  it("gives back the blanks a hyperlink covers as the XLSB reader does, without listing the link's range", async () => {
+    // A link over most of the sheet: every one of its 16 million addresses used to be listed to find the four blanks
+    // it shares with the rectangle — 627 ms against 23 for the XLSB reader on the same workbook.
+    const source = Workbook.create();
+    const ws = Workbook.addWorksheet(source, "Blanks");
+    Range.setStyle(ws, "A1:C3", {
+      fill: { type: "pattern", pattern: "solid", fgColor: { argb: "FFFFFF00" } }
+    });
+    Cell.setValue(ws, "E1", "data");
+    Hyperlink.add(ws, "B2:IV65536", { target: "https://example.com" });
+    const given = async (format: "xls" | "xlsb") => {
+      const read = await Workbook.read(await Workbook.toBuffer(source, { format }), {
+        blankCells: "collapse"
+      });
+      const sheet = Workbook.getWorksheet(read, "Blanks")!;
+      return ["A1", "B1", "A2", "B2", "C2", "B3", "C3"].filter(address => Cell.has(sheet, address));
+    };
+    expect(await given("xls")).toEqual(["B2", "C2", "B3", "C3"]);
+    expect(await given("xls")).toEqual(await given("xlsb"));
   });
 });

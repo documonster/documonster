@@ -19,7 +19,7 @@
  */
 import { extractAll } from "@archive/unzip/extract";
 import { createZipSync } from "@archive/zip/zip-bytes";
-import { Cell, Range, Workbook, Worksheet } from "@excel";
+import { Cell, Range, Row, Workbook, Worksheet } from "@excel";
 import { beforeAll, describe, expect, it } from "vitest";
 
 /** Rows 1–20 hold data; rows 21–400 carry a fill and nothing else, across eight columns. */
@@ -346,6 +346,36 @@ describe("collapse gives a styled blank with a hyperlink or a comment its cell b
         0
       )
     ).toBe(8);
+  });
+});
+
+describe("a <row> that holds nothing", () => {
+  it("is not modelled, and does not count against maxRows, whatever blankCells says", async () => {
+    // One row with a cell, one with only the hints Excel writes on every row, and one with a height of its own. Only
+    // the first and the last are something the sheet holds — as the XLSB and `.xls` readers model the same sheet.
+    const handle = Workbook.create();
+    Cell.setValue(Workbook.addWorksheet(handle, "S"), "A1", 1);
+    const bytes = await withSheetXml(
+      Uint8Array.from(await Workbook.toBuffer(handle, { format: "xlsx", validate: false })),
+      xml =>
+        xml.replace(
+          "</sheetData>",
+          '<row r="5" spans="1:3"/><row r="9" ht="30" customHeight="1"/></sheetData>'
+        )
+    );
+    for (const blankCells of ["keep", "collapse"] as const) {
+      const read = await Workbook.read(bytes, { blankCells, maxRows: 2 });
+      const sheet = Workbook.listWorksheets(read)[0];
+      expect(Worksheet.actualRowCount(sheet), blankCells).toBe(1);
+      expect(physicalRows(read), blankCells).toBe(2);
+      expect(Row.getHeight(sheet, 9), blankCells).toBe(30);
+      await expect(
+        Workbook.read(bytes, { blankCells, maxRows: 1 }),
+        blankCells
+      ).rejects.toMatchObject({
+        limit: "maxRows"
+      });
+    }
   });
 });
 

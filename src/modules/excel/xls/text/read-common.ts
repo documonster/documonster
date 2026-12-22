@@ -28,9 +28,12 @@ export const ERROR_TEXTS: ReadonlySet<string> = new Set([
 
 /** The options of a workbook read the text readers act on. */
 export interface TextWorkbookReadInput {
-  /** Refuse a sheet with more rows than this (`ExcelLimitExceededError`, `limit: "maxRows"`), as the XLSX reader does. */
+  /**
+   * Refuse a sheet holding more rows than this (`ExcelLimitExceededError`, `limit: "maxRows"`), counted as every reader
+   * counts them — see `core/read-holdings`.
+   */
   readonly maxRows?: number;
-  /** Refuse a sheet with more columns than this (`ExcelLimitExceededError`, `limit: "maxCols"`). */
+  /** Refuse a sheet with a row of more cells than this (`ExcelLimitExceededError`, `limit: "maxCols"`), likewise. */
   readonly maxCols?: number;
   /**
    * The name of the one sheet an HTML file becomes when the page does not name it. Default `"Sheet1"`. A page that
@@ -111,18 +114,15 @@ export function finishReport(
   return { encoding: report.encoding, lost: report.lost, unknownElements: report.unknownElements };
 }
 
-/** Refuse a row or column past the read's limits, or past Excel's grid (1,048,576 × 16,384). */
-export function checkGridLimits(
-  row: number,
-  col: number,
-  options: Pick<TextWorkbookReadInput, "maxRows" | "maxCols">
-): void {
-  if (options.maxRows !== undefined && row > options.maxRows) {
-    throw new ExcelLimitExceededError("row", options.maxRows, { limit: "maxRows" });
-  }
-  if (options.maxCols !== undefined && col > options.maxCols) {
-    throw new ExcelLimitExceededError("column", options.maxCols, { limit: "maxCols" });
-  }
+/**
+ * Refuse a row or column past Excel's grid (1,048,576 × 16,384).
+ *
+ * A position, not a count, and only the grid's: the read's `maxRows` / `maxCols` count what the sheet holds, as every
+ * other reader counts them, through `core/read-holdings`. They used to be compared with the position too, so a
+ * SpreadsheetML sheet whose one row was `ss:Index="5000"` was refused under `maxRows: 100` — and the same sheet saved
+ * as XLSX was not.
+ */
+export function checkGrid(row: number, col: number): void {
   if (row > MAX_SHEET_ROWS) {
     throw new ExcelLimitExceededError("row", MAX_SHEET_ROWS);
   }
@@ -132,20 +132,21 @@ export function checkGridLimits(
 }
 
 /**
- * How many cells a sheet's merged ranges may cover beyond their top-left cells. A merge is held cell by cell, so a
- * text file can name, in a few bytes, a range that would take more memory than the machine has (`rowspan="0"` down a
- * long table, `ss:MergeAcross="16383" ss:MergeDown="1048575"`); that is refused before any of it is built.
+ * How many cells a sheet's merges may make. A merge holds a cell only for a covered slot with something of its own,
+ * but a top-left cell with a format gives every slot its style, and so a cell: a text file can name, in a few bytes, a
+ * formatted range that would take more memory than the machine has (`rowspan="0"` down a long table,
+ * `ss:MergeAcross="16383" ss:MergeDown="1048575"`); that is refused before the merge builds any of it.
  */
 export const MAX_MERGED_CELLS = 1 << 22;
 
-/** The cells a sheet's merges cover so far, beyond their top-left cells; see {@link takeMergedCells}. */
+/** The cells a sheet's merges have made so far; see {@link takeMergedCells}. */
 export interface MergedCellBudget {
   used: number;
 }
 
-/** Account for a merge of `rows` × `cols`, refusing past {@link MAX_MERGED_CELLS}. */
-export function takeMergedCells(budget: MergedCellBudget, rows: number, cols: number): void {
-  budget.used += rows * cols - 1;
+/** Account for `cells` a merge is about to make, refusing past {@link MAX_MERGED_CELLS}. */
+export function takeMergedCells(budget: MergedCellBudget, cells: number): void {
+  budget.used += cells;
   if (budget.used > MAX_MERGED_CELLS) {
     throw new ExcelLimitExceededError("merged cell", MAX_MERGED_CELLS);
   }

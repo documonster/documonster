@@ -154,6 +154,32 @@ describe("sheet_write", () => {
     ]);
   });
 
+  it("merges a whole sheet without building a cell for every slot", async () => {
+    // A merge holds no cell for a covered slot with nothing of its own, so a range a model names this large costs one
+    // record to keep and to write; a style over part of it touches only the cells it names, under its own limit.
+    const fx = await fixture();
+    const started = performance.now();
+    for (const name of ["all.xlsx", "all.xlsb"]) {
+      await write(fx, {
+        path: name,
+        sheets: [
+          {
+            name: "S",
+            rows: [["all"]],
+            merges: ["A1:XFD1048576"],
+            styles: [{ range: "A1:D1", style: { bold: true } }]
+          }
+        ]
+      });
+      const ws = Workbook.getWorksheet(await reopen(fx, name), "S")!;
+      expect(Worksheet.getMergedRegions(ws)).toEqual([
+        { top: 1, left: 1, bottom: 1_048_576, right: 16_384 }
+      ]);
+      expect(Cell.getValue(ws, "XFD1048576")).toBe("all");
+    }
+    expect(performance.now() - started).toBeLessThan(10_000);
+  });
+
   it("applies widths, freeze panes, merges and styles", async () => {
     const fx = await fixture();
     await write(fx, {

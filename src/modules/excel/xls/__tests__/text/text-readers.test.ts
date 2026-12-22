@@ -332,15 +332,39 @@ describe("HTML cells", () => {
     );
   });
 
-  it("refuses merges that would cover more cells than a sheet can hold in memory", () => {
-    const html = `<table><tr>${"<td rowspan=0>x".repeat(300)}${"<tr><td>y".repeat(20000)}</table>`;
+  it("counts an HTML table's rows and cells as they are written, its merges' slots among them", () => {
+    const table = `<table><tr><td rowspan=5 colspan=2>m</td><td>x</td></tr>${"<tr><td>y</td></tr>".repeat(4)}</table>`;
+    expect(() => loaded(parseHtmlWorkbook(encode(table), { maxRows: 4 }))).toThrow(
+      expect.objectContaining({ limit: "maxRows" })
+    );
+    expect(() => loaded(parseHtmlWorkbook(encode(table), { maxCols: 2 }))).toThrow(
+      expect.objectContaining({ limit: "maxCols" })
+    );
+    expect(() =>
+      loaded(parseHtmlWorkbook(encode(table), { maxRows: 5, maxCols: 3 }))
+    ).not.toThrow();
+  });
+
+  it("reads merges over more cells than a sheet could hold, when they make none", () => {
+    // A merge holds no cell for a covered slot with nothing of its own, so 300 columns merged down 20,000 rows cost 300
+    // records — they used to be refused, as if each slot were a cell.
+    const ws = read(
+      `<table><tr>${"<td rowspan=0>x".repeat(300)}${"<tr><td>y".repeat(20000)}</table>`
+    );
+    expect(getMergedRegions(ws)).toHaveLength(300);
+    expect(getValue(ws, "KN20001")).toBe("x");
+  });
+
+  it("refuses formatted merges that would make more cells than a sheet can hold in memory", () => {
+    // A formatted top-left cell gives every covered slot its style, and so a cell.
+    const html = `<table><tr>${"<td rowspan=0><b>x</b>".repeat(300)}${"<tr><td>y".repeat(20000)}</table>`;
     let error: unknown;
     try {
       loaded(parseHtmlWorkbook(encode(html)));
     } catch (caught) {
       error = caught;
     }
-    // The merged-cell budget, not the grid: the refusal comes from counting the merges, before any is applied.
+    // The merged-cell budget, not the grid: the refusal comes from counting a merge's cells, before it makes them.
     expect(error).toBeInstanceOf(ExcelLimitExceededError);
     expect((error as ExcelLimitExceededError).allowed).toBe(MAX_MERGED_CELLS);
   });
@@ -680,11 +704,21 @@ describe("SpreadsheetML in memory", () => {
     ).toThrow(XlsParseError);
   });
 
-  it("refuses a merge too large to hold before building it", () => {
-    // 16 384 × 1 048 576 cells: built first, the read would exhaust memory long before it could refuse.
+  it("reads a merge over the whole sheet as one record", () => {
+    const { ws } = readSml(
+      `<Worksheet ss:Name="S"><Table><Row><Cell ss:MergeAcross="16383" ss:MergeDown="1048575"><Data ss:Type="String">all</Data></Cell></Row></Table></Worksheet>`
+    );
+    expect(getMergedRegions(ws).map(range => rangeToString(range))).toEqual(["A1:XFD1048576"]);
+    expect(getValue(ws, "XFD1048576")).toBe("all");
+  });
+
+  it("refuses a formatted merge too large to hold before building it", () => {
+    // 16 384 × 1 048 576 cells, each given the top-left cell's style: built first, the read would exhaust memory long
+    // before it could refuse.
     expect(() =>
       readSml(
-        `<Worksheet ss:Name="S"><Table><Row><Cell ss:MergeAcross="16383" ss:MergeDown="1048575"/></Row></Table></Worksheet>`
+        `<Worksheet ss:Name="S"><Table><Row><Cell ss:StyleID="b" ss:MergeAcross="16383" ss:MergeDown="1048575"/></Row></Table></Worksheet>`,
+        `<Style ss:ID="b"><Font ss:Bold="1"/></Style>`
       )
     ).toThrow(ExcelLimitExceededError);
   });
@@ -701,6 +735,40 @@ describe("SpreadsheetML in memory", () => {
         )
       )
     ).toThrow(ExcelLimitExceededError);
+  });
+
+  it("counts the rows and cells a sheet holds against maxRows and maxCols, not their positions", () => {
+    // The same limits as every other reader: a sheet whose one row sits at row 5000, in column Z, holds one row of one
+    // cell. Compared with the position, it was refused here and read from the same sheet saved as XLSX.
+    const sparse = sml(
+      `<Worksheet ss:Name="S"><Table><Row ss:Index="5000"><Cell ss:Index="26"><Data ss:Type="Number">1</Data></Cell></Row></Table></Worksheet>`
+    );
+    const { workbook } = loaded(parseSpreadsheetMl(sparse, { maxRows: 1, maxCols: 1 }));
+    expect(getValue(getWorksheets(workbook)[0]!, "Z5000")).toBe(1);
+
+    // A merge holds a cell for every slot it covers, so those count.
+    const merged = (down: number, across: number) =>
+      sml(
+        `<Worksheet ss:Name="S"><Table><Row><Cell ss:MergeDown="${down}" ss:MergeAcross="${across}"><Data ss:Type="String">m</Data></Cell></Row></Table></Worksheet>`
+      );
+    expect(() => loaded(parseSpreadsheetMl(merged(9, 0), { maxRows: 9 }))).toThrow(
+      expect.objectContaining({ limit: "maxRows" })
+    );
+    expect(() => loaded(parseSpreadsheetMl(merged(0, 4), { maxCols: 4 }))).toThrow(
+      expect.objectContaining({ limit: "maxCols" })
+    );
+    expect(() =>
+      loaded(parseSpreadsheetMl(merged(9, 4), { maxRows: 10, maxCols: 5 }))
+    ).not.toThrow();
+
+    // And a row held for a setting of its own counts as a row.
+    const styled = sml(
+      `<Worksheet ss:Name="S"><Table><Row><Cell><Data ss:Type="Number">1</Data></Cell></Row><Row ss:Index="9" ss:Height="30"/></Table></Worksheet>`
+    );
+    expect(() => loaded(parseSpreadsheetMl(styled, { maxRows: 1 }))).toThrow(
+      expect.objectContaining({ limit: "maxRows" })
+    );
+    expect(() => loaded(parseSpreadsheetMl(styled, { maxRows: 2 }))).not.toThrow();
   });
 
   it("reports a formula reference outside the grid", () => {

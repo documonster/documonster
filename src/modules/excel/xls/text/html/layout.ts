@@ -11,9 +11,10 @@
  * `rowspan` (0–65534, 0 meaning "to the end of the row group") occupy the slots below and to the right, and a
  * spanned cell becomes a merged range. A `colspan` that would run into a slot a cell above already spans down into
  * is cut short at that slot, which is how a browser draws the overlap, and the cut is reported; a `rowspan` never
- * passes the end of its row group. The read's `maxRows`/`maxCols` and Excel's grid are checked for every cell
- * *before* its slots are taken, so a span that could not fit on a sheet fails at that cell rather than after the
- * grid has been built. Row groups are placed as a browser renders them: the first `thead` first, the
+ * passes the end of its row group. Excel's grid is checked for every cell *before* its slots are taken, so a span
+ * that could not fit on a sheet fails at that cell rather than after the grid has been built; the read's
+ * `maxRows`/`maxCols` count what the sheet holds, and are applied as the cells are written (`read.ts`). Row groups are
+ * placed as a browser renders them: the first `thead` first, the
  * first `tfoot` last, everything else in source order. A `caption` takes the row above the table, merged across its
  * width.
  *
@@ -37,7 +38,7 @@ import { parseCssLength } from "@excel/xls/text/html/css";
 import type { ComputedStyle } from "@excel/xls/text/html/style";
 import { computeStyle, whiteSpaceOf } from "@excel/xls/text/html/style";
 import type { HtmlElement, HtmlNode } from "@excel/xls/text/html/tree";
-import { checkGridLimits } from "@excel/xls/text/read-common";
+import { checkGrid } from "@excel/xls/text/read-common";
 
 /** How deep nested tables are expanded into the grid. */
 const MAX_TABLE_DEPTH = 16;
@@ -153,24 +154,14 @@ const BLOCKS = new Set([
   "th"
 ]);
 
-/** The bounds a page is laid out within: the read's `maxRows`/`maxCols`. */
-export interface LayoutLimits {
-  readonly maxRows?: number;
-  readonly maxCols?: number;
-}
-
 /**
  * Lay out the whole page.
  *
  * The walks here recurse once per element level, which the tree bounds (`MAX_TABLE_TREE_DEPTH`).
  *
- * @throws {ExcelLimitExceededError} when a table cell reaches past `limits` or Excel's grid.
+ * @throws {ExcelLimitExceededError} when a table cell reaches past Excel's grid.
  */
-export function layoutPage(
-  root: HtmlElement,
-  sheet: StyleSheet,
-  limits: LayoutLimits = {}
-): Region {
+export function layoutPage(root: HtmlElement, sheet: StyleSheet): Region {
   const region: Region = {
     rows: 0,
     cols: 0,
@@ -211,7 +202,7 @@ export function layoutPage(
       const childStyle = computeStyle(child, style, sheet);
       if (child.tag === "table") {
         flushLine(false);
-        const table = layoutTable(child, childStyle, sheet, 1, limits);
+        const table = layoutTable(child, childStyle, sheet, 1);
         mergeRegion(region, table, region.rows, 0);
         region.rows += table.rows;
         continue;
@@ -287,8 +278,7 @@ function layoutTable(
   table: HtmlElement,
   tableStyle: ComputedStyle,
   sheet: StyleSheet,
-  depth: number,
-  limits: LayoutLimits
+  depth: number
 ): Region {
   const borderAttribute = table.attributes.get("border");
   const tableBorder =
@@ -382,12 +372,12 @@ function layoutTable(
       const rowSpan = wantRows === 0 ? groupRows : Math.min(wantRows, groupRows);
       // A row or column at a logical index is at least that far down or across the sheet, so a cell that cannot fit
       // here cannot fit there; refusing now keeps a page of huge spans from being laid out at all.
-      checkGridLimits(r + rowSpan, c + 1, limits);
+      checkGrid(r + rowSpan, c + 1);
       const colSpan = occupied.freeRun(r, c, wantCols);
-      checkGridLimits(r + rowSpan, c + colSpan, limits);
+      checkGrid(r + rowSpan, c + colSpan);
       occupied.take(c, colSpan, r + rowSpan);
       const style = computeStyle(child, entry.style, sheet);
-      const segments = cellSegments(child, style, sheet, depth, tableBorder, limits);
+      const segments = cellSegments(child, style, sheet, depth, tableBorder);
       let height = 0;
       let width = 1;
       for (const segment of segments) {
@@ -575,8 +565,7 @@ function cellSegments(
   style: ComputedStyle,
   sheet: StyleSheet,
   depth: number,
-  tableBorder: boolean,
-  limits: LayoutLimits
+  tableBorder: boolean
 ): Segment[] {
   const segments: Segment[] = [];
   let builder = new TextBuilder();
@@ -605,7 +594,7 @@ function cellSegments(
           flush(false);
           segments.push({
             kind: "table",
-            region: layoutTable(table, tableStyle, sheet, depth + 1, limits)
+            region: layoutTable(table, tableStyle, sheet, depth + 1)
           });
         };
   collectText(

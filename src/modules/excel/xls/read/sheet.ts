@@ -457,7 +457,7 @@ export function readWorksheet(
     if (blankRuns === undefined) {
       push({ row, col, xf, value: null });
     } else {
-      countCell(row);
+      // Put in a rectangle, not held as a cell: it counts against neither `maxCols` nor `maxRows`.
       blankRuns.add(row, col, xf);
     }
   };

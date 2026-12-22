@@ -43,9 +43,17 @@
 import type { DefinedNameModel } from "@excel/core/defined-names";
 import { linkFromDestination } from "@excel/core/hyperlink";
 import { applyPrintName, type PrintSetup, splitPrintAreaInput } from "@excel/core/print-names";
+import {
+  holdCells,
+  holdNewCell,
+  holdRows,
+  holdsCell,
+  startWorksheetHoldings
+} from "@excel/core/read-holdings";
 import { attachHyperlink } from "@excel/core/sheet-hyperlinks";
 import { getWorksheets, type WorkbookData } from "@excel/core/workbook-core";
 import { addWorksheet, createWorkbook, setDefaultFont } from "@excel/core/workbook.browser";
+import { mergeRangeReserving } from "@excel/core/worksheet";
 import {
   setColumnFormatAsRead,
   setRowFormatAsRead,
@@ -61,7 +69,7 @@ import {
   isHidden as isRowHidden,
   setHidden as setRowHidden
 } from "@excel/surface/row";
-import { freeze, merge, setAutoFilter } from "@excel/surface/worksheet";
+import { freeze, setAutoFilter } from "@excel/surface/worksheet";
 import type {
   Alignment,
   BorderStyle,
@@ -90,7 +98,7 @@ import type {
   TextWorkbookReadInput
 } from "@excel/xls/text/read-common";
 import {
-  checkGridLimits,
+  checkGrid,
   ERROR_TEXTS,
   MAX_SHEET_COLS,
   MAX_SHEET_ROWS,
@@ -749,6 +757,7 @@ class Reader {
     /** For each column, the last row a `MergeDown` above covers it to (0: none). */
     const mergedTo = new Int32Array(MAX_SHEET_COLS + 1);
     const merged: MergedCellBudget = { used: 0 };
+    const holdings = startWorksheetHoldings(ws as WorksheetData, this.options);
     let col = 0;
     let row = 0;
     let columnNumber = 0;
@@ -759,7 +768,7 @@ class Reader {
         const at = `${sheetName}: Table/Column[${columnNumber}]`;
         col = position(element, "Index", col, MAX_SHEET_COLS, at);
         const span = extent(element, "Span", col, MAX_SHEET_COLS, at);
-        checkGridLimits(1, col + span, this.options);
+        checkGrid(1, col + span);
         const width = num(ss(element, "Width"));
         const hidden = flag(ss(element, "Hidden"));
         const styleId = ss(element, "StyleID");
@@ -784,12 +793,13 @@ class Reader {
         const rowAt = `${sheetName}: Table/Row[${rowNumber}]`;
         row = position(element, "Index", row, MAX_SHEET_ROWS, rowAt);
         const span = extent(element, "Span", row, MAX_SHEET_ROWS, rowAt);
-        checkGridLimits(row + span, 1, this.options);
+        checkGrid(row + span, 1);
         const height = num(ss(element, "Height"));
         const hidden = flag(ss(element, "Hidden"));
         const rowStyle = ss(element, "StyleID");
         const style = rowStyle === undefined ? undefined : (this.style(rowStyle) ?? {});
         if (height !== undefined || hidden || rowStyle !== undefined) {
+          holdRows(holdings, row, row + span);
           for (let r = row; r <= row + span; r++) {
             if (height !== undefined) {
               setRowHeight(ws, r, Math.min(MAX_ROW_HEIGHT, height));
@@ -814,7 +824,7 @@ class Reader {
           c = position(cell, "Index", c, MAX_SHEET_COLS, at);
           const across = extent(cell, "MergeAcross", c, MAX_SHEET_COLS, at);
           const down = extent(cell, "MergeDown", row, MAX_SHEET_ROWS, at);
-          checkGridLimits(row + down, c + across, this.options);
+          checkGrid(row + down, c + across);
           // A cell where a merge above still covers the column is a file Excel refuses to open.
           for (let k = c; k <= c + across; k++) {
             if (mergedTo[k]! >= row) {
@@ -827,11 +837,19 @@ class Reader {
           if (down > 0) {
             mergedTo.fill(row + down, c, c + across + 1);
           }
-          takeMergedCells(merged, down + 1, across + 1);
           const styleId = ss(cell, "StyleID") ?? rowStyle ?? columnStyles.get(c) ?? tableStyle;
+          const had = holdsCell(ws, row, c);
           this.readCell(ws, sheetName, cell, row, c, styleId);
+          if (!had && holdsCell(ws, row, c)) {
+            holdNewCell(holdings, row);
+          }
           if (across > 0 || down > 0) {
-            merge(ws, { top: row, left: c, bottom: row + down, right: c + across });
+            holdCells(holdings, row, c, row + down, c + across);
+            mergeRangeReserving(
+              ws as WorksheetData,
+              { top: row, left: c, bottom: row + down, right: c + across },
+              cells => takeMergedCells(merged, cells)
+            );
           }
           c += across;
         }

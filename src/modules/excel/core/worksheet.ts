@@ -36,8 +36,6 @@ import {
   cellDetachSharedFollowers,
   cellReadValue,
   checkSharedFormulaWrites,
-  cellIsMerged,
-  cellMaster,
   cellMerge,
   cellSetComment,
   cellSetValue,
@@ -66,7 +64,14 @@ import type { SheetHyperlink } from "@excel/core/hyperlink";
 import type { WorksheetImage, ImageModel, ImageModelInput } from "@excel/core/image";
 import { applyImageModel, imageClone, imageCreate, imageModel } from "@excel/core/image";
 import type { KeptAttributesByTag } from "@excel/core/kept-attributes";
-import { addToMergeIndex, mergeOverlaps, removeFromMergeIndex } from "@excel/core/merge-index";
+import {
+  addToMergeIndex,
+  coveredRowsOf,
+  isMasterSlot,
+  mergeOverlaps,
+  mergesMeeting,
+  removeFromMergeIndex
+} from "@excel/core/merge-index";
 import type { OpaqueRelationship } from "@excel/core/opaque-part";
 import {
   isPivotChartSource,
@@ -77,9 +82,16 @@ import { checkNotPivotSource, checkPivotPlacement } from "@excel/core/pivot-sour
 import type { PivotTable, PivotTableModel } from "@excel/core/pivot-table";
 import { makePivotTable } from "@excel/core/pivot-table";
 import type { RangeData, RangeInput } from "@excel/core/range";
-import { rangeCreate, rangeExpand, rangeIntersects, rangeRange } from "@excel/core/range";
+import { rangeCreate, rangeExpand, rangeRange } from "@excel/core/range";
 import type { RowData, RowModel } from "@excel/core/row";
-import { rowCellCount, rowDimensions, rowFindCell, rowGetModel, rowHidden } from "@excel/core/row";
+import {
+  rowCellCount,
+  rowDimensions,
+  rowFindCell,
+  rowGetModel,
+  rowHasValues,
+  rowHidden
+} from "@excel/core/row";
 import {
   copyRowHyperlinks,
   dropRowsHyperlinks,
@@ -131,8 +143,7 @@ import {
   columnCreate,
   columnSetDefn,
   columnSetKey,
-  eachRow,
-  findCell,
+  eachHeldCellIn,
   getCell,
   getColumn,
   get_lastRowNumber,
@@ -148,8 +159,14 @@ import {
   rowEachCell,
   rowGetCell,
   rowReplaceValues,
+  readCell as readHeldCell,
+  eachMergeCoveredColumn,
+  eachRowHoldingValues,
+  mergeCellsOf,
   rowSplice,
+  rowView,
   settleStyledBlankRow,
+  sheetMergeExtent,
   styledBlankExtent
 } from "@excel/core/worksheet-core";
 import {
@@ -195,7 +212,6 @@ import { DeferredList } from "@excel/utils/deferred-list";
 import type { ExcelDisplayLocale } from "@excel/utils/display-locale";
 import { isExternalImage } from "@excel/utils/drawing-utils";
 import { headerImagePages, type HeaderFooterPages } from "@excel/utils/header-image-section";
-import { applyMergeBorders, collectMergeBorders } from "@excel/utils/merge-borders";
 import type { LineEdit } from "@excel/utils/reference-rewrite";
 import { MAX_ROW_HEIGHT } from "@excel/utils/row-height";
 import {
@@ -509,10 +525,10 @@ export function spliceColumns(
       depth: 2,
       after: (row, col) =>
         col < start
-          ? findCell(ws, row, col)
+          ? readHeldCell(ws, row, col)
           : col < start + inserts.length
             ? undefined
-            : findCell(ws, row, col - shift)
+            : readHeldCell(ws, row, col - shift)
     },
     write =>
       inserts.forEach((column, j) =>
@@ -597,9 +613,10 @@ function lastLineInUse(ws: WorksheetData, kind: "rows" | "columns"): number {
     while (last > 0 && ws._rows[last - 1] === undefined) {
       last--;
     }
-    return Math.max(last, blanks?.lastRow ?? 0);
+    // A merge moves with the lines it covers, whether or not the sheet holds cells in them.
+    return Math.max(last, blanks?.lastRow ?? 0, sheetMergeExtent(ws)?.bottom ?? 0);
   }
-  let last = Math.max(ws._columns.length, blanks?.lastCol ?? 0);
+  let last = Math.max(ws._columns.length, blanks?.lastCol ?? 0, sheetMergeExtent(ws)?.right ?? 0);
   ws._rows.forEach((row, index) => {
     if (row !== undefined && row.cells.length > last) {
       last = Math.max(last, lastCellColumn(ws, index + 1));
@@ -676,19 +693,7 @@ function _spliceColumnCells(
   count: number,
   inserts: CellValue[][]
 ): void {
-  // Before splicing cells, release all cell-level merge references so that
-  // row.splice copies plain values instead of merge proxies.
-  // _spliceMerges (called later) will rebuild cell-level refs at new coordinates.
-  for (const merge of Object.values(ws._merges)) {
-    for (let r = merge.top; r <= merge.bottom; r++) {
-      for (let c = merge.left; c <= merge.right; c++) {
-        const cell = findCell(ws, r, c);
-        if (cell && cellType(cell) === Enums.ValueType.Merge) {
-          cellUnmerge(cell);
-        }
-      }
-    }
-  }
+  const merges = _releaseMerges(ws);
 
   if (inserts.length > 0) {
     // Every row the sheet has or an inserted column reaches, whether it exists yet or not: stopping at the sheet's last
@@ -741,7 +746,7 @@ function _spliceColumnCells(
   }
 
   // account for merges
-  _spliceMerges(ws, "col", start, count, inserts.length);
+  _spliceMerges(ws, merges, "col", start, count, inserts.length);
 }
 
 /**
@@ -852,9 +857,7 @@ export function duplicateRow(
     const rDst = ws._rows[rowNum + i];
     rDst.style = copyStyle(rSrc.style) ?? {};
     rDst.height = rSrc.height;
-    rowEachCell(rSrc, { includeEmpty: true }, (cell: CellData, colNumber: number) => {
-      rowGetCell(rDst, colNumber).style = copyStyle(cell.style) ?? {};
-    });
+    copyHeldCellStyles(rSrc, rDst, false);
   }
 
   // Duplicate single-row merges from source row into each new row
@@ -864,14 +867,8 @@ export function duplicateRow(
 
       // In overwrite mode, clear any existing merges in the target row
       if (!insert) {
-        const toRemove: string[] = [];
-        for (const [key, merge] of Object.entries(ws._merges)) {
-          if (merge.top <= dstRow && merge.bottom >= dstRow) {
-            toRemove.push(key);
-          }
-        }
-        for (const key of toRemove) {
-          _unMergeMaster(ws, getCell(ws, key));
+        for (const key of mergesMeeting(ws._merges, rangeCreate(dstRow, 1, dstRow, 16384))) {
+          _unMergeMaster(ws, key);
         }
       }
 
@@ -934,19 +931,7 @@ function _spliceRowCells(
 ): void {
   // same problem as row.splice, except worse.
 
-  // Before splicing rows, release all cell-level merge references so that
-  // row value copies work on plain values instead of merge proxies.
-  // _spliceMerges (called later) will rebuild cell-level refs at new coordinates.
-  for (const merge of Object.values(ws._merges)) {
-    for (let r = merge.top; r <= merge.bottom; r++) {
-      for (let c = merge.left; c <= merge.right; c++) {
-        const cell = findCell(ws, r, c);
-        if (cell && cellType(cell) === Enums.ValueType.Merge) {
-          cellUnmerge(cell);
-        }
-      }
-    }
-  }
+  const merges = _releaseMerges(ws);
 
   const nKeep = start + count;
   const nInserts = inserts.length;
@@ -958,13 +943,6 @@ function _spliceRowCells(
     let rSrc: RowData | undefined;
     if (nExpand < 0) {
       // remove rows
-      // A block that reaches past the last row has nothing below it to move up, so the loop below never runs:
-      // clear what it deletes here. The rows it overwrites with `inserts` are written further down.
-      if (nKeep > nEnd) {
-        for (i = start + nInserts; i <= nEnd; i++) {
-          ws._rows[i - 1] = undefined!;
-        }
-      }
       for (i = nKeep; i <= nEnd; i++) {
         rSrc = ws._rows[i - 1];
         if (rSrc) {
@@ -972,15 +950,18 @@ function _spliceRowCells(
           rowReplaceValues(rDst, rowValuesForStructuralCopy(rSrc));
           rDst.style = (copyStyle(rSrc.style) as Partial<Style>) ?? {};
           rDst.height = rSrc.height;
-          rowEachCell(rSrc, { includeEmpty: true }, (cell: CellData, colNumber: number) => {
-            const target = rowGetCell(rDst, colNumber);
-            target.style = (copyStyle(cell.style) as Partial<Style>) ?? {};
-            cellSetComment(target, cellComment(cell));
-          });
+          copyHeldCellStyles(rSrc, rDst, true);
           ws._rows[i - 1] = undefined!;
         } else {
           ws._rows[i + nExpand - 1] = undefined!;
         }
+      }
+      // The rows that moved up leave the sheet's last |nExpand| rows behind them; each that no move wrote over is a row
+      // the splice deleted, or one that moved away. Clearing only those a row moved out of left a deleted row in place
+      // whenever fewer rows followed the block than it removed: `Row.splice(ws, 2, 3)` on five rows kept rows 3 and 4.
+      // The rows `inserts` take are written further down.
+      for (i = Math.max(start + nInserts, nEnd + nExpand + 1); i <= nEnd; i++) {
+        ws._rows[i - 1] = undefined!;
       }
     } else if (nExpand > 0) {
       // insert new cells
@@ -991,11 +972,7 @@ function _spliceRowCells(
           rowReplaceValues(rDst, rowValuesForStructuralCopy(rSrc));
           rDst.style = (copyStyle(rSrc.style) as Partial<Style>) ?? {};
           rDst.height = rSrc.height;
-          rowEachCell(rSrc, { includeEmpty: true }, (cell: CellData, colNumber: number) => {
-            const target = rowGetCell(rDst, colNumber);
-            target.style = (copyStyle(cell.style) as Partial<Style>) ?? {};
-            cellSetComment(target, cellComment(cell));
-          });
+          copyHeldCellStyles(rSrc, rDst, true);
         } else {
           ws._rows[i + nExpand - 1] = undefined!;
         }
@@ -1011,7 +988,7 @@ function _spliceRowCells(
   });
 
   // account for merges
-  _spliceMerges(ws, "row", start, count, nInserts);
+  _spliceMerges(ws, merges, "row", start, count, nInserts);
 }
 
 /**
@@ -1044,58 +1021,41 @@ export function mergeCellsWithoutStyle(ws: WorksheetData, ...cells: RangeInput[]
   _mergeCellsInternal(ws, dimensions, true);
 }
 
+/**
+ * Merge `range` as a file read back stores it: every cell keeps its own style, and a covered cell that holds a value
+ * keeps that too (see `mergeCellsOf`). What the XLSX, XLSB and `.xls` readers apply a sheet's merges with.
+ */
+export function mergeCellsAsRead(ws: WorksheetData, ...cells: RangeInput[]): void {
+  _mergeCellsInternal(ws, rangeCreate(cells), true, undefined, true);
+}
+
 function _mergeCellsInternal(
   ws: WorksheetData,
   dimensions: RangeData,
-  ignoreStyle?: boolean
+  ignoreStyle?: boolean,
+  reserve?: (cells: number) => void,
+  keepValues?: boolean
 ): void {
   // check cells aren't already merged — through a row-band index, so n merges cost n lookups rather than n² checks
-  if (mergeOverlaps(ws._merges, dimensions, rangeIntersects)) {
+  if (mergeOverlaps(ws._merges, dimensions)) {
     throw new ExcelMergeConflictError();
   }
 
-  const { top, left, bottom, right } = dimensions;
-
-  // Collect perimeter borders BEFORE merge overwrites slave styles
-  const collected = ignoreStyle
-    ? undefined
-    : collectMergeBorders(top, left, bottom, right, (r, c) => findCell(ws, r, c));
-
-  // Apply merge — slave cells inherit the master's full style
-  const master = getCell(ws, dimensions.top, dimensions.left);
-  // A merge turns the top-left cell into user-owned content. It must no
-  // longer be treated as a derived spill ghost during cleanup/serialization.
-  master._formulaGhostOwner = undefined;
-  for (let i = top; i <= bottom; i++) {
-    for (let j = left; j <= right; j++) {
-      if (i > top || j > left) {
-        cellMerge(getCell(ws, i, j), master, ignoreStyle);
-      }
-    }
-  }
-
-  // Reconstruct position-aware borders (like Excel):
-  // outer borders survive, inner borders are cleared.
-  if (collected) {
-    applyMergeBorders(top, left, bottom, right, collected, (r, c) => getCell(ws, r, c));
-  }
+  const master = mergeCellsOf(ws, dimensions, { ignoreStyle, reserve, keepValues });
 
   // index merge
   ws._merges[master.address] = dimensions;
   addToMergeIndex(ws._merges, master.address, dimensions);
 }
 
-function _unMergeMaster(ws: WorksheetData, master: CellData): void {
-  // master is always top left of a rectangle
-  const merge = ws._merges[master.address];
+/** Unmerge the merge whose master is at `key`, leaving its cells as they are. */
+function _unMergeMaster(ws: WorksheetData, key: string): void {
+  const merge = ws._merges[key];
   if (merge) {
-    for (let i = merge.top; i <= merge.bottom; i++) {
-      for (let j = merge.left; j <= merge.right; j++) {
-        cellUnmerge(getCell(ws, i, j));
-      }
-    }
-    delete ws._merges[master.address];
-    removeFromMergeIndex(ws._merges, master.address, merge);
+    // A covered slot the sheet holds no cell for has nothing to give back; it is simply no longer covered.
+    eachHeldCellIn(ws, merge, cell => cellUnmerge(cell));
+    delete ws._merges[key];
+    removeFromMergeIndex(ws._merges, key, merge);
   }
 }
 
@@ -1154,7 +1114,7 @@ export function planRowCellSpliceMerges(
 
 /** Unmerge the merge `range` (one of the sheet's own), leaving its cells as they are. */
 export function unmergeRange(ws: WorksheetData, range: RangeData): void {
-  _unMergeMaster(ws, getCell(ws, range.top, range.left));
+  _unMergeMaster(ws, colCache.encodeAddress(range.top, range.left));
 }
 
 /** Merge `range`, leaving every cell's own style as it is — for a range already checked. */
@@ -1162,8 +1122,56 @@ export function mergeRangeWithoutStyle(ws: WorksheetData, range: RangeData): voi
   _mergeCellsInternal(ws, range, true);
 }
 
+/**
+ * Merge `range` as `Worksheet.merge` does — for a range already checked — telling `reserve` first how many cells the
+ * merge will make, so a reader can refuse one that would build more than it allows.
+ */
+export function mergeRangeReserving(
+  ws: WorksheetData,
+  range: RangeData,
+  reserve: (cells: number) => void
+): void {
+  _mergeCellsInternal(ws, range, false, reserve);
+}
+
+/**
+ * Give each cell `src` holds its style — and its note, with `notes` — at the same column of `dst`. Only the cells it
+ * holds: visiting every slot up to its last cell made a cell in each slot of both rows that held nothing, so a moved or
+ * duplicated row came back with an empty cell in every gap, inside a merge too.
+ */
+function copyHeldCellStyles(src: RowData, dst: RowData, notes: boolean): void {
+  src.cells.forEach((cell, index) => {
+    if (cell !== undefined) {
+      const target = rowGetCell(dst, index + 1);
+      target.style = (copyStyle(cell.style) as Partial<Style>) ?? {};
+      if (notes) {
+        cellSetComment(target, cellComment(cell));
+      }
+    }
+  });
+}
+
+/**
+ * Take the sheet's merges off it for a splice, giving every merged cell it holds its own value back so the cells move
+ * as plain cells. With no merges on the sheet while they move, a cell the move makes is not merged into a merge that is
+ * about to move too; {@link _spliceMerges} puts the moved merges back.
+ */
+function _releaseMerges(ws: WorksheetData): WorksheetData["_merges"] {
+  const merges = ws._merges;
+  for (const merge of Object.values(merges)) {
+    eachHeldCellIn(ws, merge, cell => {
+      if (cellType(cell) === Enums.ValueType.Merge) {
+        cellUnmerge(cell);
+      }
+    });
+  }
+  ws._merges = {};
+  return merges;
+}
+
 function _spliceMerges(
   ws: WorksheetData,
+  merges: WorksheetData["_merges"],
   axis: "row" | "col",
   start: number,
   count: number,
@@ -1179,7 +1187,7 @@ function _spliceMerges(
   // A splice is its deletion followed by its insertion at the same place, and a merge is carried through both in
   // turn. Folding the two into one net shift moved a merge below the splice as if nothing had been removed and
   // stretched one spanning it, so an overwriting splice (`Row.duplicate`) left merges overlapping.
-  for (const merge of Object.values(ws._merges)) {
+  for (const merge of Object.values(merges)) {
     let lo = isRow ? merge.top : merge.left;
     let hi = isRow ? merge.bottom : merge.right;
 
@@ -1219,18 +1227,15 @@ function _spliceMerges(
 
   ws._merges = newMerges;
 
-  // Rebuild cell-level merge references for all merges.
-  // Pre-unmerge in spliceRows/spliceColumns clears all cell refs,
-  // so we must rebuild every merge, not just moved/resized ones.
+  // Rebuild cell-level merge references for all merges: `_releaseMerges` cleared every one, so every merge is rebuilt,
+  // not just the moved or resized ones — over the cells the sheet holds, as a merge is made.
   for (const m of Object.values(newMerges)) {
     const master = getCell(ws, m.top, m.left);
-    for (let r = m.top; r <= m.bottom; r++) {
-      for (let c = m.left; c <= m.right; c++) {
-        if (r > m.top || c > m.left) {
-          cellMerge(getCell(ws, r, c), master, true);
-        }
+    eachHeldCellIn(ws, m, (cell, r, c) => {
+      if (!isMasterSlot(m, r, c)) {
+        cellMerge(cell, master, true);
       }
-    }
+    });
   }
 }
 
@@ -1238,20 +1243,9 @@ export function unMergeCells(ws: WorksheetData, ...cells: RangeInput[]): void {
   checkWorksheetAttached(ws);
   const dimensions = rangeCreate(cells);
 
-  // find any cells in that range and unmerge them
-  for (let i = dimensions.top; i <= dimensions.bottom; i++) {
-    for (let j = dimensions.left; j <= dimensions.right; j++) {
-      const cell = findCell(ws, i, j);
-      if (cell) {
-        if (cellType(cell) === Enums.ValueType.Merge) {
-          // this cell merges to another master
-          _unMergeMaster(ws, cellMaster(cell));
-        } else if (ws._merges[cell.address]) {
-          // this cell is a master
-          _unMergeMaster(ws, cell);
-        }
-      }
-    }
+  // Every merge the range reaches is unmerged — found from the merges, since a slot one covers need hold no cell.
+  for (const key of mergesMeeting(ws._merges, dimensions)) {
+    _unMergeMaster(ws, key);
   }
 }
 
@@ -2883,7 +2877,7 @@ function _anyColumnVisible(ws: WorksheetData, left: number, right: number): bool
  * being dropped.
  */
 function _mergeRangeOf(ws: WorksheetData, cell: CellData): RangeData | undefined {
-  return cellIsMerged(cell) ? ws._merges[cell.address] : undefined;
+  return ws._merges[cell.address];
 }
 
 function _autoFitColumnImpl(
@@ -3083,8 +3077,9 @@ export function toJSON(
   // `toJSON` is a getter, so it must not materialise the rectangle it walks.
   // A cell that does not exist has no value, and formats to "" — which the
   // callers below already treat as empty.
+  // A covered slot of a merge reads as its merged cell, whether or not the sheet holds one there.
   const readValue = (row: number, col: number): CellValue => {
-    const cell = findCell(ws, row, col);
+    const cell = readHeldCell(ws, row, col);
     if (!cell) {
       return null;
     }
@@ -3094,7 +3089,7 @@ export function toJSON(
     if (o.raw !== false) {
       return readValue(row, col);
     }
-    const cell = findCell(ws, row, col);
+    const cell = readHeldCell(ws, row, col);
     return cell ? getCellDisplayText(cellShownView(cell, o.locale), o.dateFormat).trim() : null;
   };
 
@@ -3319,8 +3314,10 @@ export function toAOA(ws: WorksheetData): CellValue[][] {
   // a missing row is `[]`, while a missing cell inside a row is `null`. Index by
   // slot because the hole branch has no row to read a number from; a row always
   // sits at `row.number - 1`, so the two agree.
-  for (let i = 0; i < ws._rows.length; i++) {
-    const row = ws._rows[i];
+  // Each row through `rowView`, which answers for the slots a merge covers whether or not the sheet holds cells there.
+  const n = Math.max(ws._rows.length, sheetMergeExtent(ws)?.bottom ?? 0);
+  for (let i = 0; i < n; i++) {
+    const row = rowView(ws, i + 1);
     if (!row) {
       result[i] = [];
       continue;
@@ -3388,7 +3385,20 @@ export function getSheetDimensions(ws: WorksheetData): RangeData {
       }
     }
   });
+  // A merge holds a cell in every slot it covers, whether or not the sheet holds one there.
+  eachMergeCoveringSlots(ws, merge =>
+    rangeExpand(dimensions, merge.top, merge.left, merge.bottom, merge.right)
+  );
   return dimensions;
+}
+
+/** Visit each of the sheet's merges that covers a slot besides its master — a merge of more than one cell. */
+function eachMergeCoveringSlots(ws: WorksheetData, visit: (merge: RangeData) => void): void {
+  for (const merge of Object.values(ws._merges)) {
+    if (coveredRowsOf(merge) !== undefined) {
+      visit(merge);
+    }
+  }
 }
 
 /**
@@ -3444,32 +3454,47 @@ export function getLastColumn(ws: WorksheetData): ColumnView {
  * O(rows); {@link getActualColumnCount} additionally ignores gaps.
  */
 export function getColumnCount(ws: WorksheetData): number {
+  checkWorksheet(ws);
   let maxCount = 0;
-  eachRow(ws, row => {
-    maxCount = Math.max(maxCount, rowCellCount(row));
+  ws._rows.forEach(row => {
+    if (row && rowHasValues(row)) {
+      maxCount = Math.max(maxCount, rowCellCount(row));
+    }
+  });
+  // A merge holds a cell in every slot it covers (see `getSheetDimensions`).
+  eachMergeCoveringSlots(ws, merge => {
+    maxCount = Math.max(maxCount, merge.right);
   });
   return maxCount;
 }
 
 export function getActualColumnCount(ws: WorksheetData): number {
+  checkWorksheet(ws);
   // performance nightmare - for each row, counts all the columns used
   const counts: boolean[] = [];
   let count = 0;
-  eachRow(ws, row => {
-    rowEachCell(row, (_cell: CellData, col: number) => {
-      if (!counts[col]) {
-        counts[col] = true;
-        count++;
-      }
-    });
+  const use = (col: number) => {
+    if (!counts[col]) {
+      counts[col] = true;
+      count++;
+    }
+  };
+  ws._rows.forEach(row => {
+    if (row) {
+      rowEachCell(row, (_cell: CellData, col: number) => use(col));
+    }
   });
+  // Every column a merge spans holds one of its cells, unless its only one is the master — which holds a value of its
+  // own or none, and was counted above if it does.
+  eachMergeCoveredColumn(ws, use);
   return count;
 }
 
 export function getLastRow(ws: WorksheetData): RowData | undefined {
-  // A splice that deletes the last rows leaves holes at the end of `_rows`; the last row is the last one there.
+  // A splice that deletes the last rows leaves holes at the end of `_rows`; the last row is the last one there — or
+  // one only a merge reaches, which is made, as this deprecated handle getter makes what it names.
   const n = get_lastRowNumber(ws);
-  return n > 0 ? ws._rows[n - 1] : undefined;
+  return n > 0 ? (ws._rows[n - 1] ?? getRow(ws, n)) : undefined;
 }
 
 export function getRowCount(ws: WorksheetData): number {
@@ -3477,9 +3502,10 @@ export function getRowCount(ws: WorksheetData): number {
 }
 
 export function getActualRowCount(ws: WorksheetData): number {
-  // counts actual rows that have actual data
+  checkWorksheet(ws);
+  // counts actual rows that have actual data — a row a merge covers among them (see `rowHoldsValues`)
   let count = 0;
-  eachRow(ws, () => {
+  eachRowHoldingValues(ws, () => {
     count++;
   });
   return count;
@@ -3648,6 +3674,10 @@ function buildSheetModel(ws: WorksheetData, deferRows: boolean): WorksheetModel 
     }
     model.rows = rows;
   }
+  // A merge is part of the used range wherever it reaches, whether or not the sheet holds cells in its covered slots.
+  eachMergeCoveringSlots(ws, merge =>
+    rangeExpand(dimensions, merge.top, merge.left, merge.bottom, merge.right)
+  );
   model.dimensions = dimensions;
 
   // ==========================================================

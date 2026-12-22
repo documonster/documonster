@@ -62,7 +62,6 @@ import {
   checkSharedFormulaRows,
   checkWorksheetAttached,
   coverFormattedColumns,
-  eachRow,
   findRow,
   getRow,
   get_nextRow,
@@ -73,6 +72,10 @@ import {
   rowSplice,
   rowUnshareSplicedFormulas,
   lastCellColumn,
+  mergesOnRowOf,
+  eachRowHoldingValues,
+  readCell,
+  rowView,
   settleStyledBlankRow
 } from "@excel/core/worksheet-core";
 import type { WorksheetData } from "@excel/core/worksheet-core";
@@ -229,6 +232,19 @@ function heldRow(
   const r = findRow(ws as WorksheetData, row);
   checkStreamRowsHeld(ws, where, row);
   return r;
+}
+
+/**
+ * {@link heldRow} for a reader of the row's cells: a covered slot of a merge holds its merged cell whether or not the
+ * sheet holds one there, so a row a merge reaches is read through `rowView`, which answers for them.
+ */
+function viewedRow(
+  ws: WorksheetData | StreamWorksheet,
+  where: string,
+  row: number
+): RowData | undefined {
+  heldRow(ws, where, row);
+  return rowView(ws as WorksheetData, row);
 }
 
 /**
@@ -427,8 +443,7 @@ export function spliceCells(
       where,
       values: inserts,
       depth: 1,
-      after: (r, c) =>
-        r === row && c >= start ? undefined : findRow(ws as WorksheetData, r)?.cells[c - 1]
+      after: (r, c) => (r === row && c >= start ? undefined : readCell(ws as WorksheetData, r, c))
     },
     write => inserts.forEach((value, i) => write(row, start + i, value, `inserts[${i}]`))
   );
@@ -436,8 +451,9 @@ export function spliceCells(
   editRow(ws, where, row, false);
   const writer = asStreamWorksheet(ws);
   const sheet = ws as WorksheetData;
+  // Only the merges reaching the row can be reached by the edit; the index finds them without visiting the rest.
   const plan = planRowCellSpliceMerges(
-    writer ? writer._mergeList() : Object.values(sheet._merges),
+    mergesOnRowOf(sheet, row),
     where,
     row,
     start,
@@ -531,7 +547,7 @@ export function getLast(ws: WorksheetData): number | undefined {
 
 /** Whether row `row` exists. Never creates it. */
 export function has(ws: WorksheetData | StreamWorksheet, row: number): boolean {
-  return heldRow(ws, "Row.has", row) !== undefined;
+  return viewedRow(ws, "Row.has", row) !== undefined;
 }
 
 /**
@@ -555,7 +571,9 @@ export function each(
     }
     return;
   }
-  eachRow(ws, (_row, rowNumber) => callback(rowNumber));
+  // By number, never building the rows: a row a merge covers holds its merged cells without the sheet holding them,
+  // and a view of it would make one for every slot.
+  eachRowHoldingValues(ws, callback);
 }
 
 /**
@@ -573,7 +591,7 @@ export function eachAddress(
   if (typeof callback !== "function") {
     argumentChecks("Row.eachAddress").fail("callback", "a function", callback);
   }
-  const r = heldRow(ws, "Row.eachAddress", row);
+  const r = viewedRow(ws, "Row.eachAddress", row);
   if (!r) {
     return;
   }
@@ -593,7 +611,7 @@ export function eachAddress(
  * none; asking never creates it.
  */
 export function hasValues(ws: WorksheetData | StreamWorksheet, row: number): boolean {
-  const r = heldRow(ws, "Row.hasValues", row);
+  const r = viewedRow(ws, "Row.hasValues", row);
   return r !== undefined && rowHasValues(r);
 }
 
@@ -602,13 +620,13 @@ export function hasValues(ws: WorksheetData | StreamWorksheet, row: number): boo
  * empty or not. `0` for a row that does not exist.
  */
 export function getCellCount(ws: WorksheetData | StreamWorksheet, row: number): number {
-  const r = heldRow(ws, "Row.getCellCount", row);
+  const r = viewedRow(ws, "Row.getCellCount", row);
   return r ? rowCellCount(r) : 0;
 }
 
 /** How many cells of row `row` actually hold a value. `0` for a row that does not exist. */
 export function getActualCellCount(ws: WorksheetData | StreamWorksheet, row: number): number {
-  const r = heldRow(ws, "Row.getActualCellCount", row);
+  const r = viewedRow(ws, "Row.getActualCellCount", row);
   return r ? rowActualCellCount(r) : 0;
 }
 
@@ -620,7 +638,7 @@ export function getDimensions(
   ws: WorksheetData | StreamWorksheet,
   row: number
 ): RowDimensions | undefined {
-  const r = heldRow(ws, "Row.getDimensions", row);
+  const r = viewedRow(ws, "Row.getDimensions", row);
   return (r && rowDimensions(r)) ?? undefined;
 }
 
@@ -794,7 +812,7 @@ export function getValues(
   options?: ValuesOptions
 ): CellValue[] {
   checkBase("Row.getValues", options);
-  const r = heldRow(ws, "Row.getValues", row);
+  const r = viewedRow(ws, "Row.getValues", row);
   if (!r) {
     return [];
   }
@@ -825,7 +843,7 @@ export function setValues(
   // The row is replaced, so a master to the left of a dependent must be among the values given.
   const sheet = ws as WorksheetData;
   checkSharedFormulaRows(sheet, "Row.setValues", row, [laid], () => "values", {
-    after: (r, c) => (r === row ? undefined : findRow(sheet, r)?.cells[c - 1]),
+    after: (r, c) => (r === row ? undefined : readCell(sheet, r, c)),
     fieldIndex:
       options && Array.isArray(values)
         ? index => numberedSourceIndex(index, options.base)
@@ -1040,7 +1058,18 @@ export function eachCell(
   maybeCallback?: (cell: CellData, colNumber: number) => void
 ): void {
   // An absent row has no cells to visit, with or without `includeEmpty`; do not create it to find that out.
-  const r = heldRow(ws, "Row.eachCell", row);
+  let r = heldRow(ws, "Row.eachCell", row);
+  // Except that a covered slot of a merge holds its merged cell whether or not the sheet holds one there; this form
+  // hands out the cells themselves, so it gives each such slot its cell, as the handle getters make what they name.
+  const merges = mergesOnRowOf(ws as WorksheetData, row);
+  if (merges.length > 0) {
+    r = editRow(ws, "Row.eachCell", row);
+    for (const merge of merges) {
+      for (let col = merge.left; col <= merge.right; col++) {
+        rowGetCell(r, col);
+      }
+    }
+  }
   if (r) {
     rowEachCell(r, optOrCallback as never, maybeCallback);
   }

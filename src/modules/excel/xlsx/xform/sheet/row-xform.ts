@@ -154,6 +154,28 @@ export function readRowModel(
   return model;
 }
 
+/**
+ * Whether a parsed `<row>` is one the sheet holds: it has a cell, or a setting of its own — the same test
+ * `rowCarriesSettings` applies on write, asked of the parsed model. `spans` and `x14ac:dyDescent` are hints Excel writes
+ * on every row and say nothing about it.
+ *
+ * A row that fails it is not modelled, and so is not counted against `maxRows`. Excel writes such a row around the
+ * styled blanks `blankCells: "collapse"` takes out of it, and counting the `<row>` elements meant a sheet of three rows
+ * of data under a formatted region was refused as one of thousands, though the read held three (issue #305). The XLSB
+ * and `.xls` readers model and count rows this way already.
+ */
+function rowModelIsHeld(model: RowModel): boolean {
+  return (
+    model.cells.length > 0 ||
+    !!model.styleId ||
+    model.height !== undefined ||
+    model.hidden === true ||
+    (model.outlineLevel ?? 0) > 0 ||
+    model.collapsed === true ||
+    keptAttributesOf(model, "row") !== undefined
+  );
+}
+
 class RowXform extends BaseXform<RowModel> {
   declare private maxItems?: number;
   declare private options?: RowXformOptions;
@@ -387,4 +409,4 @@ class RowXform extends BaseXform<RowModel> {
   }
 }
 
-export { RowXform };
+export { RowXform, rowModelIsHeld };

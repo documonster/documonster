@@ -26,18 +26,56 @@ export interface CollectedBorders {
  *
  * Only iterates the four edges of the range, not the full rectangle.
  * For perimeter edges where the cell has no border, falls back to the master's border.
+ *
+ * `eachCellIn`, when given, visits the cells there are in a range: with no border on the master, the ones on the four
+ * edges decide alone whether there is anything to collect, so a merge with none costs what its edges hold rather than
+ * its perimeter — a whole column's is two million slots.
  */
 export function collectMergeBorders(
   top: number,
   left: number,
   bottom: number,
   right: number,
-  findCell: (r: number, c: number) => { style: Partial<Style> } | undefined
+  findCell: (r: number, c: number) => { style: Partial<Style> } | undefined,
+  eachCellIn?: (
+    range: { top: number; left: number; bottom: number; right: number },
+    visit: (cell: { style: Partial<Style> }, r: number, c: number) => void
+  ) => void
 ): CollectedBorders | undefined {
   const masterBorder: (Partial<Borders> & { color?: Partial<Color> }) | undefined = findCell(
     top,
     left
   )?.style?.border;
+  if (
+    eachCellIn !== undefined &&
+    !masterBorder?.top &&
+    !masterBorder?.bottom &&
+    !masterBorder?.left &&
+    !masterBorder?.right &&
+    !masterBorder?.diagonal
+  ) {
+    let found = false;
+    const edges = [
+      { top, left, bottom: top, right },
+      { top: bottom, left, bottom, right },
+      { top, left, bottom, right: left },
+      { top, left: right, bottom, right }
+    ];
+    for (const edge of edges) {
+      eachCellIn(edge, (cell, r, c) => {
+        const border = cell.style?.border;
+        found ||= Boolean(
+          (r === top && border?.top) ||
+          (r === bottom && border?.bottom) ||
+          (c === left && border?.left) ||
+          (c === right && border?.right)
+        );
+      });
+    }
+    if (!found) {
+      return undefined;
+    }
+  }
 
   const width = right - left + 1;
   const height = bottom - top + 1;

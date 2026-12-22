@@ -81,6 +81,7 @@ import {
   inheritedNumFmt,
   locateCell,
   previewCell,
+  readCell,
   resolveAddress
 } from "@excel/core/worksheet-core";
 import type { WorksheetData } from "@excel/core/worksheet-core";
@@ -221,7 +222,8 @@ function target(
 
 /**
  * {@link target} for a reader that answers with a value: fails on the same malformed references, but never creates
- * the row or the cell — `undefined` when nothing is there, and the reader answers as for an empty cell.
+ * the row or the cell — `undefined` when nothing is there, and the reader answers as for an empty cell. A covered slot
+ * of a merge answers as its merged cell, whether or not the sheet holds one there (`findMergeMaster`).
  *
  * A read must not change what the workbook saves — materialising widened `rowCount` and `<dimension>`,
  * and in a styled row or column wrote a styled empty cell into the file. {@link getStyle} is the one
@@ -237,7 +239,7 @@ function peek(
   checkSheet(ws);
   const [r, c] = ref(where, addr, col, col);
   readAt(ws, where, r, c);
-  return locateCell(ws, r, c);
+  return readCell(ws, r, c);
 }
 
 /** The address arguments resolved to an address, for a reader that answers from the address alone. */
@@ -878,7 +880,7 @@ export function getMergeMasterAddress(
 ): string {
   const at = addressOf(ws, "Cell.getMergeMasterAddress", addr, col);
   readAt(ws as WorksheetData, "Cell.getMergeMasterAddress", at.row, at.col);
-  const cell = locateCell(ws as WorksheetData, at.address);
+  const cell = readCell(ws as WorksheetData, at.address);
   return cell ? cellMaster(cell).address : at.address;
 }
 
@@ -899,7 +901,7 @@ export function getMergeMaster(
   col?: number
 ): CellData {
   checkSheet(ws);
-  // A merged cell always exists, so an absent one is its own master: preview it rather than create it.
+  // Previewed rather than created: an absent cell is its own master, or a covered slot's merged cell (`findMergeMaster`).
   const [r, c] = ref("Cell.getMergeMaster", addr, col, col);
   readAt(ws, "Cell.getMergeMaster", r, c);
   return cellMaster(previewCell(ws, r, c));
