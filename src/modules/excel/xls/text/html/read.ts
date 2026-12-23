@@ -53,7 +53,9 @@
  * written into a scratch workbook, so a refusal leaves the caller's as it was.
  */
 
+import type { RangeData } from "@excel/core/range";
 import {
+  finishSheetHoldings,
   holdCells,
   holdNewCell,
   holdRows,
@@ -63,8 +65,8 @@ import {
 import { attachHyperlink } from "@excel/core/sheet-hyperlinks";
 import type { WorkbookData } from "@excel/core/workbook-core";
 import { addWorksheet, createWorkbook } from "@excel/core/workbook.browser";
-import { mergeRangeReserving } from "@excel/core/worksheet";
-import type { WorksheetData } from "@excel/core/worksheet-core";
+import { mergeRange } from "@excel/core/worksheet";
+import { mergeCellCount, type WorksheetData } from "@excel/core/worksheet-core";
 import { setStyle, setValue } from "@excel/surface/cell";
 import { setWidth as setColumnWidth } from "@excel/surface/column";
 import { setHeight as setRowHeight } from "@excel/surface/row";
@@ -105,18 +107,17 @@ import {
 } from "@excel/xls/text/number-formats";
 import { asciiView, isMhtml } from "@excel/xls/text/prefix";
 import type {
-  MergedCellBudget,
   TextReadReport,
   TextWorkbookReadDiagnostics,
   TextWorkbookReadInput
 } from "@excel/xls/text/read-common";
 import {
   checkGrid,
+  checkMergedCells,
   ERROR_TEXTS,
   createReport,
   finishReport,
-  reportDropped,
-  takeMergedCells
+  reportDropped
 } from "@excel/xls/text/read-common";
 import { parse as parseFormula } from "@formula/syntax/parser";
 import { tokenize as tokenizeFormula } from "@formula/syntax/tokenizer";
@@ -256,7 +257,6 @@ function readPage(
     }
   }
   const region = layoutPage(root, parseStyleSheet(styleTexts));
-  const merged: MergedCellBudget = { used: 0 };
   for (const placement of region.placements) {
     checkGrid(placement.row + placement.rowSpan, placement.col + placement.colSpan);
   }
@@ -273,6 +273,7 @@ function readPage(
   );
   const columns = columnTypings(region.placements, conventions);
   const holdings = startWorksheetHoldings(ws, options);
+  const merges: RangeData[] = [];
   for (const placement of region.placements) {
     const row = placement.row + 1;
     const col = placement.col + 1;
@@ -293,10 +294,20 @@ function readPage(
       const bottom = row + placement.rowSpan - 1;
       const right = col + placement.colSpan - 1;
       holdCells(holdings, row, col, bottom, right);
-      mergeRangeReserving(ws, { top: row, left: col, bottom, right }, cells =>
-        takeMergedCells(merged, cells)
-      );
+      merges.push({ top: row, left: col, bottom, right });
     }
+  }
+  // Every merge's cells are counted before any is built: merge by merge, a page of many merges each within the budget
+  // built all it allowed — seconds of work, and the memory — before the one past it was refused. Counted after every
+  // cell is written and merged after, which changes nothing: a page has no row or column format, no cell lies inside
+  // another's merge, and making one merge's cells changes no other's count, since each makes cells only in its range.
+  let mergedCells = 0;
+  for (const range of merges) {
+    mergedCells += mergeCellCount(ws, range);
+    checkMergedCells(mergedCells);
+  }
+  for (const range of merges) {
+    mergeRange(ws, range);
   }
   for (const [col, { ambiguousRows }] of columns) {
     if (ambiguousRows.length > 0) {
@@ -311,6 +322,7 @@ function readPage(
     holdRows(holdings, row + 1, row + 1);
     setRowHeight(ws, row + 1, Math.min(MAX_ROW_HEIGHT, height));
   }
+  finishSheetHoldings(holdings);
   for (const [col, width] of region.colWidths) {
     setColumnWidth(ws, col + 1, Math.min(255, pixelToCharWidth(pointsToPixel(width), 7)));
   }

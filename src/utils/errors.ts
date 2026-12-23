@@ -102,6 +102,21 @@ export class FontParseError extends BaseError {
 }
 
 /**
+ * Bytes are not DER (ITU-T X.690): truncated, an indefinite or non-minimal length, a length
+ * longer than any buffer, a tag number from 31, or — where one element is expected — bytes after
+ * it.
+ *
+ * At Layer 0 for the same reason as {@link FontParseError}: the DER codec (`@utils/der`) serves
+ * `Der`, `X509` and `Pkcs7` in `documonster/utils` and PDF's and Word's signature readers alike.
+ * Each public entry reports it as its own error: `Der.parse` as `UtilsArgumentError`, and
+ * `documonster/pdf` as `PdfStructureError` at its boundary (`@pdf/core/asn1`), which is what
+ * `Pdf.Signature.parseAsn1` has always documented.
+ */
+export class DerParseError extends BaseError {
+  override name = "DerParseError";
+}
+
+/**
  * Error thrown when an operation is aborted.
  */
 export class AbortError extends BaseError {

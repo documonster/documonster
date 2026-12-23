@@ -188,7 +188,7 @@ Layer 4:  excel, word → formula, draw, archive, xml, csv, markdown, stream, ut
 Layer 3:  formula  → utils    (independent calc engine; no excel imports); draw → utils, archive (only api/png.ts)
 Layer 2:  csv, archive → stream, utils
 Layer 1:  xml, markdown, stream → utils
-Layer 0:  utils    (no module dependencies; owns the shared TTF parser and font discovery)
+Layer 0:  utils    (no module dependencies; owns the shared TTF parser and font discovery, and the DER codec, X.509 and CMS signing)
 ```
 
 ### The `draw` module

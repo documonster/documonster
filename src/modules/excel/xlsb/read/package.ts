@@ -30,7 +30,12 @@ import { adoptWorkbookContents, loadDefinedNamesModel } from "@excel/core/model-
 import { noteAsRead } from "@excel/core/note";
 import type { OpaqueSourceRelationship } from "@excel/core/opaque-part";
 import { applyPrintName, isPrintName, type PrintSetup } from "@excel/core/print-names";
-import { holdCells, startWorksheetHoldings } from "@excel/core/read-holdings";
+import {
+  finishSheetHoldings,
+  holdCells,
+  sheetLimits,
+  startWorksheetHoldings
+} from "@excel/core/read-holdings";
 import { attachHyperlink } from "@excel/core/sheet-hyperlinks";
 import { markStoredSpills } from "@excel/core/stored-spills";
 import { shareCellStyle } from "@excel/core/style-sharing";
@@ -307,6 +312,8 @@ export interface XlsbReadOptions {
   readonly zip?: ContainerReadOptions;
   /** Refuse a worksheet with more rows than this, as the XLSX reader does (`ExcelLimitExceededError`). */
   readonly maxRows?: number;
+  /** Refuse a worksheet with more rows that hold no cell than this, as the XLSX reader does. */
+  readonly maxEmptyRows?: number;
   /** Refuse a worksheet with more columns than this, as the XLSX reader does (`ExcelLimitExceededError`). */
   readonly maxCols?: number;
 }
@@ -1029,10 +1036,7 @@ async function readEntries(
       // The same epoch the cells are read against, so a date bound and the cells it constrains agree.
       date1904,
       dynamicArrayCellMetadata,
-      {
-        ...(options.maxRows === undefined ? {} : { maxRows: options.maxRows }),
-        ...(options.maxCols === undefined ? {} : { maxCols: options.maxCols })
-      }
+      sheetLimits(options)
     );
     // **`"error"` is enforced per sheet, as soon as that sheet is read.** Checking the accumulated diagnostics at the
     // end would work, but it would first build the whole workbook the caller has just said they do not want, and the
@@ -1681,6 +1685,7 @@ async function readEntries(
       // As the XLSX reader merges: each covered cell keeps the format and any value the file gave it.
       mergeCellsAsRead(worksheet, range);
     }
+    finishSheetHoldings(holdings);
 
     // Page setup and the sheet's own defaults. Merged into whatever the freshly-created worksheet
     // already holds rather than replacing it, so a field this reader does not carry keeps the

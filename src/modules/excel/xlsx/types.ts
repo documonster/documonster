@@ -67,15 +67,30 @@ export interface XlsxReadOptions {
    *
    * Applied by every reader: XLSX, XLSB, and each kind of `.xls` (BIFF8, HTML and SpreadsheetML).
    *
-   * **What it counts is the rows the read holds**, the same in every container: a row with a cell, or with a setting
-   * of its own — a height, a format, hidden, an outline level — wherever the file put them, and not the row records
-   * it spells out. A row formatted as a whole counts, because the sheet keeps it and a later write needs it. Every row a
-   * merged range covers counts, because the sheet holds a cell for each slot of it. A row that only carried styled
-   * blanks `blankCells: "collapse"` put in rectangles does not, because nothing of it is kept as a row — so a sheet
-   * whose formatting runs thousands of rows past its data is not refused under `"collapse"` for rows it does not hold.
-   * Nor does a row's position: a sheet whose one row is row 5,000 holds one row.
+   * **What it counts is the rows the read holds a cell in**, the same in every container, and not the row records the
+   * file spells out. Every row a merged range covers counts, because each slot of it reads as the merge's cell. A row
+   * that only carried styled blanks `blankCells: "collapse"` put in rectangles does not, because nothing of it is kept
+   * as a row. Nor does a row held only for a setting of its own — a height, a format, hidden, an outline level —
+   * which {@link maxEmptyRows} bounds instead: so a sheet whose formatting runs thousands of rows past its data is
+   * not refused for rows that hold none. Nor does a row's position: a sheet whose one row is row 5,000 holds one row.
    */
   maxRows?: number;
+  /**
+   * Refuse a worksheet with more rows than this that hold no cell — a row the sheet keeps only for a setting of its
+   * own (a height, a format, hidden, an outline level), which a later write needs — by throwing
+   * `ExcelLimitExceededError` with `limit: "maxEmptyRows"`.
+   *
+   * The guard {@link maxRows} does not give, because those rows are not what it counts, yet each costs memory: a
+   * file of a few megabytes can spell out a million of them. When `maxRows` is set and this is not, it is the larger of
+   * `maxRows` and 100,000 — so setting `maxRows` alone still bounds them, and refuses no sheet it accepted when they
+   * counted against `maxRows`. Unset with `maxRows` unset, nothing bounds them. Applied by every reader `maxRows` is.
+   *
+   * A row without a cell may gain one after it is read — a merge or a note can reach it — and then counts against
+   * `maxRows` instead, so whether a sheet is within this is known once it is read whole. One with more rows than
+   * `maxRows` and this together can never be, and is refused under this as soon as it is read that far; with
+   * `maxRows` unset there is no such bound, and this is checked only once the sheet is read.
+   */
+  maxEmptyRows?: number;
   /**
    * Refuse a worksheet with a row of more cells than this, by throwing `ExcelLimitExceededError`.
    *

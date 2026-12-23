@@ -343,6 +343,15 @@ describe("HTML cells", () => {
     expect(() =>
       loaded(parseHtmlWorkbook(encode(table), { maxRows: 5, maxCols: 3 }))
     ).not.toThrow();
+
+    // A row with a height and no cell counts against `maxEmptyRows`, not `maxRows`.
+    const sized = "<table><tr><td>1</td></tr><tr height=30></tr><tr height=30></tr></table>";
+    expect(() => loaded(parseHtmlWorkbook(encode(sized), { maxRows: 1, maxEmptyRows: 1 }))).toThrow(
+      expect.objectContaining({ limit: "maxEmptyRows" })
+    );
+    expect(() =>
+      loaded(parseHtmlWorkbook(encode(sized), { maxRows: 1, maxEmptyRows: 2 }))
+    ).not.toThrow();
   });
 
   it("reads merges over more cells than a sheet could hold, when they make none", () => {
@@ -761,14 +770,14 @@ describe("SpreadsheetML in memory", () => {
       loaded(parseSpreadsheetMl(merged(9, 4), { maxRows: 10, maxCols: 5 }))
     ).not.toThrow();
 
-    // And a row held for a setting of its own counts as a row.
+    // And a row held for a setting of its own counts against `maxEmptyRows`, not `maxRows`.
     const styled = sml(
       `<Worksheet ss:Name="S"><Table><Row><Cell><Data ss:Type="Number">1</Data></Cell></Row><Row ss:Index="9" ss:Height="30"/></Table></Worksheet>`
     );
-    expect(() => loaded(parseSpreadsheetMl(styled, { maxRows: 1 }))).toThrow(
-      expect.objectContaining({ limit: "maxRows" })
+    expect(() => loaded(parseSpreadsheetMl(styled, { maxRows: 1, maxEmptyRows: 0 }))).toThrow(
+      expect.objectContaining({ limit: "maxEmptyRows" })
     );
-    expect(() => loaded(parseSpreadsheetMl(styled, { maxRows: 2 }))).not.toThrow();
+    expect(() => loaded(parseSpreadsheetMl(styled, { maxRows: 1, maxEmptyRows: 1 }))).not.toThrow();
   });
 
   it("reports a formula reference outside the grid", () => {

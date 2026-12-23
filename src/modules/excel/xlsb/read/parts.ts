@@ -20,6 +20,7 @@
  */
 
 import type { KeptAttributes } from "@excel/core/kept-attributes";
+import { type SheetHoldingLimits, startRowTally, tallyRow } from "@excel/core/read-holdings";
 import { StyledBlankRuns, type StyledBlankRange } from "@excel/core/styled-blanks";
 import { ExcelLimitExceededError, XlsbParseError } from "@excel/errors";
 import type { Font, HeaderFooter, IgnoredError, Margins } from "@excel/types";
@@ -1021,12 +1022,13 @@ export function readWorksheetPart(
   /** The `BrtCellMeta` indices that mark a dynamic array, from the metadata part. */
   dynamicArrayCellMetadata: ReadonlySet<number> = new Set(),
   /**
-   * The read's `maxRows` / `maxCols`, counted as the XLSX reader counts them: the rows the sheet holds — a row with a
-   * cell or a setting of its own, not every row header — and the cell records in one row, less the blanks
-   * `blankCells: "collapse"` puts in rectangles. Past either the read throws `ExcelLimitExceededError` before reading
-   * further.
+   * The read's `maxRows` / `maxEmptyRows` / `maxCols`, counted as the XLSX reader counts them: the rows the sheet holds
+   * a cell in, and those it holds only for a setting of their own — not every row header — and the cell records in one
+   * row, less the blanks `blankCells: "collapse"` puts in rectangles. Past `maxRows` or `maxCols` the read throws
+   * `ExcelLimitExceededError` before reading further; past `maxEmptyRows` once the package has added the sheet's merges
+   * and notes (`core/read-holdings`).
    */
-  limits: { readonly maxRows?: number; readonly maxCols?: number } = {}
+  limits: SheetHoldingLimits = {}
 ): ReadWorksheet {
   const cells: ReadCell[] = [];
   const blankRuns = new StyledBlankRuns();
@@ -1083,20 +1085,12 @@ export function readWorksheetPart(
   // that says whether the first one is a row or a column.
   let breakAxis: "row" | "column" | undefined;
   let currentRow: number | undefined;
-  let rowCount = 0;
   let cellsInRow = 0;
-  /** Whether the current row has been counted against `maxRows` — once it holds a cell or a setting, not before. */
-  let rowHeld = false;
-  const holdRow = (): void => {
-    if (rowHeld) {
-      return;
-    }
-    rowHeld = true;
-    rowCount++;
-    if (limits.maxRows !== undefined && rowCount > limits.maxRows) {
-      throw new ExcelLimitExceededError("row", limits.maxRows, { limit: "maxRows" });
-    }
-  };
+  /**
+   * The rows counted against `maxRows` and `maxEmptyRows` — once a row holds a cell or a setting, not before. A
+   * sheet held to `maxEmptyRows` is refused for it once the package has added its merges (`core/read-holdings`).
+   */
+  const rowTally = startRowTally(limits);
   // The `BrtCellMeta` index applying to the next cell record, which it immediately precedes.
   let cellMetadata: number | undefined;
 
@@ -1549,7 +1543,6 @@ export function readWorksheetPart(
     if (spec.category === "row") {
       const decoded = decodeRecord(record, part);
       currentRow = numberField(decoded, "rw");
-      rowHeld = false;
       cellsInRow = 0;
       // `rw` is at most 1,048,575 (MS-XLSB 2.4.726). Past it the row has no cell to hold, and modelling it put a row
       // at that index of the row array — a length of a billion that every later walk over the rows paid for.
@@ -1566,14 +1559,14 @@ export function readWorksheetPart(
       // every row — the `fUnsynced` flag is what distinguishes the two.
       if (currentRow !== undefined && height !== undefined && (flags & ROW_FLAG_UNSYNCED) !== 0) {
         rowHeights.set(currentRow + 1, height / TWIPS_PER_POINT);
-        holdRow();
+        tallyRow(rowTally, currentRow + 1, false);
       }
       // The row's format applies only with `fGhostDirty`, as an XLSX row's `s` only with `customFormat`.
       const rowStyle =
         (flags & ROW_FLAG_GHOST_DIRTY) !== 0 ? (numberField(decoded, "ixfe") ?? 0) : 0;
       if (currentRow !== undefined && rowStyle !== 0) {
         rowStyles.set(currentRow + 1, rowStyle);
-        holdRow();
+        tallyRow(rowTally, currentRow + 1, false);
       }
       // The three flags that share the byte with `fUnsynced`: `iOutLevel` in the low three bits,
       // `fCollapsed` at 3, `fDyZero` at 4. Only non-default values are recorded, so a sheet where Excel
@@ -1587,7 +1580,7 @@ export function readWorksheetPart(
         };
         if (Object.keys(settings).length > 0) {
           rowSettings.set(currentRow + 1, settings);
-          holdRow();
+          tallyRow(rowTally, currentRow + 1, false);
         }
       }
       continue;
@@ -1717,7 +1710,7 @@ export function readWorksheetPart(
       continue;
     }
     const numberFormat = styles?.numberFormats[cell.styleIndex];
-    holdRow();
+    tallyRow(rowTally, currentRow + 1, true);
     cells.push({
       row: currentRow,
       column: cell.column,

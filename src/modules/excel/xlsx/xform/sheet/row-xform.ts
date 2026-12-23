@@ -159,10 +159,10 @@ export function readRowModel(
  * `rowCarriesSettings` applies on write, asked of the parsed model. `spans` and `x14ac:dyDescent` are hints Excel writes
  * on every row and say nothing about it.
  *
- * A row that fails it is not modelled, and so is not counted against `maxRows`. Excel writes such a row around the
- * styled blanks `blankCells: "collapse"` takes out of it, and counting the `<row>` elements meant a sheet of three rows
- * of data under a formatted region was refused as one of thousands, though the read held three (issue #305). The XLSB
- * and `.xls` readers model and count rows this way already.
+ * A row that fails it is not modelled, and so is counted against neither `maxRows` nor `maxEmptyRows`. Excel writes
+ * such a row around the styled blanks `blankCells: "collapse"` takes out of it, and counting the `<row>` elements meant
+ * a sheet of three rows of data under a formatted region was refused as one of thousands, though the read held three
+ * (issue #305). The XLSB and `.xls` readers model and count rows this way already.
  */
 function rowModelIsHeld(model: RowModel): boolean {
   return (
@@ -409,4 +409,4 @@ class RowXform extends BaseXform<RowModel> {
   }
 }
 
-export { RowXform, rowModelIsHeld };
+export { RowXform, rowModelIsHeld, type RowModel };

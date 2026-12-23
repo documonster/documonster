@@ -163,7 +163,7 @@ export * as Signature from "@pdf/surface/signature";
  * @deprecated Use `Pdf.Signature.buildDictPlaceholder`. Removed in 1.0.
  */
 export const buildSignatureDictPlaceholder = SignatureNs.buildDictPlaceholder;
-/** @deprecated Use `Pdf.Signature.parseAsn1`. Removed in 1.0. */
+/** @deprecated Use `Der.parse` from `documonster/utils`. Removed in 1.0. */
 export const asn1Parse = SignatureNs.parseAsn1;
 
 // --- Drawing (`documonster/draw` backend) ---

@@ -268,8 +268,8 @@ Crypto's `QuotaExceededError` for them.
   `ExcelLimitExceededError` — so `isExcelError` sees it — with the archive's error as `cause`. It threw the
   `ArchiveLimitExceededError` / `ArchiveFileTooLargeError` itself. **A `catch` testing for the archive class no longer
   matches; test for `ExcelLimitExceededError`, or read `error.cause`.**
-- `ExcelLimitExceededError` gains `limit` (`"maxRows"`, `"maxCols"` or the `zip` option) and `allowed`; `maxItems` is a
-  deprecated alias of `allowed`. New types `ExcelLimit`, `ExcelLimitExceededErrorOptions`.
+- `ExcelLimitExceededError` gains `limit` (`"maxRows"`, `"maxEmptyRows"`, `"maxCols"` or the `zip` option) and
+  `allowed`; `maxItems` is a deprecated alias of `allowed`. New types `ExcelLimit`, `ExcelLimitExceededErrorOptions`.
 - `DocxLimitExceededError` gains `allowed`; `maximum` is a deprecated alias of it.
 - New `CsvLimitExceededError` (`limit: "maxRowBytes"`) for an oversized row, and `XmlLimitExceededError` for `maxDepth`
   / `maxEntityExpansions` (`limit: "depth" | "entityExpansions"`, plus `allowed`). Each subclasses the class thrown
@@ -299,10 +299,16 @@ that is present and empty, and the reader cannot always tell the two apart.
   `read` / `readWithDiagnostics` / `readFile` accepted them and read the package anyway (`checkCrc32: false` was
   ignored too), and a streamed XLSX `readStream` on Node applied no container limit at all; each now refuses with
   `ExcelLimitExceededError` as the buffered XLSX reader does. `maxRows` / `maxCols` count what the read holds, the
-  same in every reader: a row counts for a cell or a setting of its own, a merge for every slot it covers, and a blank
-  `blankCells: "collapse"` folds into a rectangle not at all. Format detection applies `zip.maxEntries` too, before it
-  walks the directory. **A file these used to accept past a limit is now refused** — including one whose merges or
-  notes reach past it — and a collapsed template with formatted blanks below its data, refused before, is now read.
+  same in every reader: a row counts for a cell, a merge for every slot it covers, and a blank `blankCells:
+  "collapse"` folds into a rectangle not at all. Format detection applies `zip.maxEntries` too, before it walks the
+  directory. **A file these used to accept past a limit is now refused** — including one whose merges or notes reach
+  past it — and a collapsed template with formatted blanks below its data, refused before, is now read.
+- **A row held only for a setting of its own counts against the new `maxEmptyRows`, not `maxRows`** (issue #305).
+  A row formatted, sized, hidden or outlined as a whole holds no cell; the sheet keeps it, because a later write needs
+  it, but a template formatted thousands of rows past three rows of data was refused by `maxRows: 3`. Such rows now
+  count against `maxEmptyRows` (`ExcelLimitExceededError` with `limit: "maxEmptyRows"`), which is the larger of
+  `maxRows` and 100,000 when `maxRows` is set and it is not — so a read setting only `maxRows` still bounds them, and
+  for these rows refuses no sheet `maxRows` accepted before. Set `maxEmptyRows` to bound them more tightly, or `Infinity` to lift it.
 - **A merge costs one record, however much of the sheet it covers.** A covered cell is held only when it has something
   of its own — a record the file wrote, a format — and every reader answers for the rest as for the merged cell it
   would have been, so values, counts, iteration and CSV/Markdown export read as before. A merge over a whole sheet used
@@ -1920,6 +1926,9 @@ element is ignored by `createXmlDataSource`; fields missing from `mailMerge` dat
   with `DocxArgumentError`. The file-encryption password is checked by `WordCrypto.verifyPassword`.
 - `DigitalSignatureInfo.claimedSigner` holds the signature's display name (`SignatureText`), the name PDF's report
   uses for an unverified identity; `signer` is deprecated and holds the same value until 1.0.
+- New: `DocxDigitalSignatureInfo.certificate`, `certificateCommonName` and `certificateValidity` report the signer's
+  X.509 certificate from the signature's `<X509Certificate>` — the one its XAdES `SigningCertificate` names by serial
+  number, else the first — with the subject's `CN` and the validity it declares, unverified, as PDF's report does.
 - New: `Document.listUnrecognizedValues(doc)` lists the values a read kept outside their vocabulary, as they are kept
   now, each a `DocxUnrecognizedValue` (`{ path, value }`, exported); `Document.discardUnrecognizedValues`'s `filter`
   takes the same type.
@@ -2247,6 +2256,13 @@ element is ignored by `createXmlDataSource`; fields missing from `mailMerge` dat
   with the builder's names, types, checks and behavior; `onWarning` reports the auto-embedded face and any character
   no face could draw. With `fonts` set, `editor.embedFont(…)` is refused, since the configuration already names the
   faces. `EditorCopyPagesOptions` declares its own `password` instead of extending `EditorReadOptions`.
+- The DER codec, X.509 reading and CMS signing that PDF signatures are written and read with moved to
+  `documonster/utils`, where they are public as `Der`, `X509` (issuing certificates) and `Pkcs7.signDetached`.
+  `Pdf.Signature.parseAsn1` and `PdfAsn1Node` are deprecated for `Der.parse` and `UtilsDerNode`; the signatures PDF
+  writes are byte for byte what they were. The decoder now refuses what is not DER where it used to misread it: a
+  length not in its fewest octets (re-encoding it changed the bytes of the certificate a verification reports) and a
+  tag number from 31 (whose next identifier octet was read as a length). `Pdf.Signature.parseAsn1` reports both as
+  `PdfStructureError`, and `Pdf.verifySignatures` reports such a signature as not intact, with the reason.
 - `DocumentMetadata.keywords` (so `Pdf.Builder#setMetadata` and `Pdf.Editor#setMetadata`, where `null` removes it)
   and `PdfExportOptions.keywords` write `/Keywords` and, in an XMP packet, `pdf:Keywords`.
 - Widened: `Pdf.extract` and `Pdf.verifySignatures` also take a `Blob` (a browser `File`), whose bytes they read;
@@ -3267,7 +3283,7 @@ through):
 | Deprecated                          | Use instead                                                                                                                      |
 | ----------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
 | `createPdfDrawSurface`              | Use `Pdf.createDrawSurface(page, rect, { scale })`.                                                                              |
-| `Pdf.asn1Parse`                     | Use `Pdf.Signature.parseAsn1`.                                                                                                   |
+| `Pdf.asn1Parse`                     | Use `Der.parse` from `documonster/utils`.                                                                                        |
 | `Pdf.buildSignatureDictPlaceholder` | Use `Pdf.Signature.buildDictPlaceholder`.                                                                                        |
 | `Pdf.create`                        | Use `Pdf.fromTable`. `create` is the name every other namespace uses for a handle constructor, and this returns bytes.           |
 | `Pdf.read`                          | Use `Pdf.extract`. `read` is the verb that opens a document as its editable object (`Pdf.Editor.read`); this extracts content.   |
@@ -4526,7 +4542,7 @@ to its own namespace (`Use place` under `Image.*` means `Image.place`).
 | `Pdf.verifySignature`               | Use `Pdf.Signature.verify`, or `Pdf.verifySignatures` to find and check every signature in a file. Removed in 1.0.                                                                      |
 | `Pdf.sign`                          | Use `Pdf.Signature.fillPlaceholder(bytes, { certificate, privateKey })` — this only completes a placeholder already in the file. Removed in 1.0.                                        |
 | `Pdf.buildSignatureDictPlaceholder` | Use `Pdf.Signature.buildDictPlaceholder`. Removed in 1.0.                                                                                                                               |
-| `Pdf.asn1Parse`                     | Use `Pdf.Signature.parseAsn1`. Removed in 1.0.                                                                                                                                          |
+| `Pdf.asn1Parse`                     | Use `Der.parse` from `documonster/utils`. Removed in 1.0.                                                                                                                               |
 | `ChartToPdfOptions`                 | Use `PdfFromChartOptions`. Removed in 1.0.                                                                                                                                              |
 | `ExcelToPdfOptions`                 | Use `PdfFromExcelOptions`. Removed in 1.0.                                                                                                                                              |
 | `ExcelToPdfOptions.font?`           | Use `PdfDocumentOptions.fonts` (`{ fonts: { default: { regular: bytes } } }`). Removed in 1.0.                                                                                          |
@@ -4576,7 +4592,7 @@ to its own namespace (`Use place` under `Image.*` means `Image.place`).
 | `SignatureVerificationResult`       | What the deprecated `Pdf.verifySignature` returns; `Pdf.Signature.verify` returns `PdfSignatureCheck`. Removed in 1.0.                                                                  |
 | `CmsSignedData`                     | No public function takes or returns this. Removed in 1.0.                                                                                                                               |
 | `SignOptions`                       | No public function takes this; signing options are `PdfSignOptions`(`Pdf.Signature.fillPlaceholder`) and `PdfSignatureOptions` (`sign`). Removed in 1.0.                                |
-| `Asn1Node`                          | Use `PdfAsn1Node`. Removed in 1.0.                                                                                                                                                      |
+| `Asn1Node`                          | Use `UtilsDerNode` from `documonster/utils`. Removed in 1.0.                                                                                                                            |
 | `createPdfDrawSurface`              | Use `Pdf.createDrawSurface(page, rect, { scale })`. Removed in 1.0.                                                                                                                     |
 | `DrawSurfaceRect`                   | Use `PdfDrawSurfaceRect`. Removed in 1.0.                                                                                                                                               |
 

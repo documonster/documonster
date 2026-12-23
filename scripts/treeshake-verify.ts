@@ -287,6 +287,12 @@ const OFFICE_ENCRYPTION = [
 ];
 
 /**
+ * What `Der`, `X509` and `Pkcs7` bring into `documonster/utils`, and a consumer of `Bytes` alone must not pay for.
+ * `utils/x509` matches both `x509.js` and `x509-create.js`.
+ */
+const UTILS_SIGNER_MODULES = ["utils/cms.", "utils/der.", "utils/x509", "utils/crypto."];
+
+/**
  * What packaging or reading an unencrypted ZIP — every workbook and document — must not load eagerly. A bundler
  * splits chunks by module, so each of these used to ride along because a module on that path shared a file with it:
  *
@@ -557,6 +563,26 @@ const scenarios: Scenario[] = [
   ns("xml", "Xml", []),
   ns("markdown", "Markdown", []),
   ns("utils", "Bytes", []),
+  // `Der`, `X509` and `Pkcs7` are signing material no document format owns: they reach `utils`
+  // only, never the `pdf/` tree whose signatures `Pkcs7` also writes.
+  ns("utils", "Der", []),
+  ns("utils", "X509", []),
+  ns("utils", "Pkcs7", []),
+  {
+    // `Der` encodes and decodes; it signs nothing, so it carries no CMS and no crypto library.
+    name: "/utils: Der carries no signer (CMS, X.509 issuing or the crypto library)",
+    importFrom: `${PKG_NAME}/utils`,
+    imports: ["Der"],
+    mustNotInclude: ["utils/cms.", "utils/x509", "utils/crypto."],
+    lazySplit: true
+  },
+  {
+    name: "/utils: Bytes carries no signer (CMS, DER, X.509 or the crypto library)",
+    importFrom: `${PKG_NAME}/utils`,
+    imports: ["Bytes"],
+    mustNotInclude: UTILS_SIGNER_MODULES,
+    lazySplit: true
+  },
   ns("formula", "Formula", []),
   {
     // No `excludeBundlers`: `/formula` no longer references the engine at all,
@@ -809,6 +835,17 @@ const scenarios: Scenario[] = [
   ns("xml", "Xml", [], "browser"),
   ns("markdown", "Markdown", [], "browser"),
   ns("utils", "Bytes", [], "browser"),
+  ns("utils", "Der", [], "browser"),
+  ns("utils", "X509", [], "browser"),
+  ns("utils", "Pkcs7", [], "browser"),
+  {
+    name: "browser /utils: Bytes carries no signer (CMS, DER, X.509 or the crypto library)",
+    importFrom: `${PKG_NAME}/utils`,
+    imports: ["Bytes"],
+    mustNotInclude: UTILS_SIGNER_MODULES,
+    platform: "browser",
+    lazySplit: true
+  },
   ns("formula", "Formula", [], "browser"),
   {
     name: "browser /formula: syntax namespace has no calculation engine",

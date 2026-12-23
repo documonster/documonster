@@ -10,7 +10,7 @@
  * Office-specific OfficeObject extensions per MS-OFFCRYPTO.
  *
  * This module provides:
- * - Detection and extraction of signature metadata
+ * - Detection and extraction of signature metadata, and of the signer's X.509 certificate
  * - Preservation of signatures through round-trip (via opaqueParts)
  *
  * Note: This module does NOT validate signature integrity (would require
@@ -22,6 +22,13 @@
  *   - XMLDSig: https://www.w3.org/TR/xmldsig-core/
  */
 
+import { decodeBase64 } from "@utils/base64";
+import {
+  certificateCommonName,
+  certificateProblem,
+  certificateSerialNumber,
+  certificateValidity
+} from "@utils/x509";
 import { utf8Decoder } from "@word/core/internal-utils";
 import { getFileName, isSignatureXmlPart } from "@word/core/opc-paths";
 import { xmlDecode } from "@xml/encode";
@@ -56,6 +63,26 @@ export interface DigitalSignatureInfo {
   readonly certificateIssuer?: string;
   /** Certificate serial number. */
   readonly certificateSerialNumber?: string;
+  /**
+   * The signer's certificate (DER), decoded from the signature's `<X509Certificate>`: the one
+   * whose serial number is {@link certificateSerialNumber} when the signature names one (XAdES
+   * `SigningCertificate`) and a certificate carries it, else the first. Unverified, like
+   * everything here — see {@link cryptographicStatus}; evaluate it against your trust store to
+   * authenticate the signer.
+   */
+  readonly certificate?: Uint8Array<ArrayBuffer>;
+  /**
+   * Common name (`CN`) from the subject of {@link certificate}. A claim, not an identity: a
+   * self-signed certificate can carry any name. The counterpart of PDF's
+   * `PdfSignatureReport.claimedSigner`; here {@link claimedSigner} is the name the signature
+   * text states.
+   */
+  readonly certificateCommonName?: string;
+  /**
+   * The validity period {@link certificate} declares. Reported, not judged: comparing it with
+   * {@link signDate} (itself a claim) or the current time is a trust-policy decision.
+   */
+  readonly certificateValidity?: { readonly notBefore: Date; readonly notAfter: Date };
   /** Hash of the signature (base64). */
   readonly signatureValue?: string;
   /**
@@ -166,7 +193,57 @@ export function parseSignatureXml(xmlStr: string, fileName: string): DigitalSign
     info.certificateSerialNumber = xmlDecode(certSerial);
   }
 
+  const certificate = signerCertificate(xmlStr, info.certificateSerialNumber);
+  if (certificate) {
+    info.certificate = certificate;
+    const commonName = certificateCommonName(certificate);
+    if (commonName !== undefined) {
+      info.certificateCommonName = commonName;
+    }
+    const validity = certificateValidity(certificate);
+    if (validity) {
+      info.certificateValidity = validity;
+    }
+  }
+
   return info;
+}
+
+/**
+ * The signer's certificate among the signature's `<X509Certificate>` elements. XMLDSig puts no
+ * order on them (§4.4.4) and a signature may carry the chain, so the serial number the signature
+ * names its signing certificate by is preferred over position. A body that is not base64, or not
+ * a DER certificate, is skipped.
+ */
+function signerCertificate(
+  xml: string,
+  serialText: string | undefined
+): Uint8Array<ArrayBuffer> | undefined {
+  const certificates: Uint8Array<ArrayBuffer>[] = [];
+  for (let from = 0; ;) {
+    const found = findTextElement(xml, "X509Certificate", from, { allowAngleBrackets: true });
+    if (!found) {
+      break;
+    }
+    from = found.end;
+    // Office writes the base64 wrapped, and may escape its line breaks (`&#xD;`).
+    const der = decodeBase64(xmlDecode(found.text));
+    if (der && certificateProblem(der) === undefined) {
+      certificates.push(der);
+    }
+  }
+  const serial = parseSerial(serialText);
+  return (
+    (serial === undefined
+      ? undefined
+      : certificates.find(cert => certificateSerialNumber(cert) === serial)) ?? certificates[0]
+  );
+}
+
+/** XMLDSig and XAdES write a serial number as a decimal integer. */
+function parseSerial(text: string | undefined): bigint | undefined {
+  const trimmed = text?.trim();
+  return trimmed !== undefined && /^-?\d+$/.test(trimmed) ? BigInt(trimmed) : undefined;
 }
 
 /**
@@ -192,8 +269,21 @@ function extractTextElement(
   tagName: string,
   options: { allowAngleBrackets?: boolean } = {}
 ): string | undefined {
+  return findTextElement(xml, tagName, 0, options)?.text;
+}
+
+/**
+ * {@link extractTextElement} from offset `start`, with the offset just past what it read — so a
+ * caller can collect every occurrence.
+ */
+function findTextElement(
+  xml: string,
+  tagName: string,
+  start: number,
+  options: { allowAngleBrackets?: boolean } = {}
+): { text: string; end: number } | undefined {
   const n = xml.length;
-  let from = 0;
+  let from = start;
   while (from < n) {
     const lt = xml.indexOf("<", from);
     if (lt < 0) {
@@ -222,7 +312,7 @@ function extractTextElement(
     }
     // Self-closing? Then the element has no text content.
     if (xml.charCodeAt(openEnd - 1) === 0x2f /* '/' */) {
-      return "";
+      return { text: "", end: openEnd + 1 };
     }
     const bodyStart = openEnd + 1;
     if (options.allowAngleBrackets) {
@@ -231,14 +321,14 @@ function extractTextElement(
       if (closeIdx < 0) {
         return undefined;
       }
-      return xml.slice(bodyStart, closeIdx);
+      return { text: xml.slice(bodyStart, closeIdx), end: closeIdx };
     }
     // Default behaviour: text content has no `<`. Stop at the next `<`.
     const lt2 = xml.indexOf("<", bodyStart);
     if (lt2 < 0) {
       return undefined;
     }
-    return xml.slice(bodyStart, lt2);
+    return { text: xml.slice(bodyStart, lt2), end: lt2 };
   }
   return undefined;
 }

@@ -11,6 +11,7 @@
  * strings, rich text runs, notes, page breaks, drawing objects, and the `ExternSheet` table its formulas refer through.
  */
 
+import { startRowTally, tallyRow } from "@excel/core/read-holdings";
 import { StyledBlankRuns, type StyledBlankRange } from "@excel/core/styled-blanks";
 import { ExcelLimitExceededError, XlsParseError } from "@excel/errors";
 import type { Color, DataValidationRule } from "@excel/types";
@@ -266,6 +267,7 @@ export interface XlsSheetReadOptions {
   /** Collect styled blank cells into rectangles rather than one cell each. */
   readonly collapseBlanks?: boolean;
   readonly maxRows?: number;
+  readonly maxEmptyRows?: number;
   readonly maxCols?: number;
   readonly date1904: boolean;
   readonly palette: readonly string[] | undefined;
@@ -386,7 +388,11 @@ export function readWorksheet(
   let windowFlags = 0;
   let zoom: number | undefined;
   let pane: { x: number; y: number; topRow: number; leftCol: number; active: number } | undefined;
-  const rowSeen = new Set<number>();
+  /**
+   * The rows counted against `maxRows` and `maxEmptyRows`; the workbook refuses a sheet past the second once its merges
+   * are added (`core/read-holdings`).
+   */
+  const rowTally = startRowTally(options);
   const cellsPerRow = new Map<number, number>();
   const unmodelled = new Set<string>();
   let wsBool: number | undefined;
@@ -439,18 +445,9 @@ export function readWorksheet(
     const count = (cellsPerRow.get(row) ?? 0) + 1;
     cellsPerRow.set(row, count);
     if (options.maxCols !== undefined && count > options.maxCols) {
-      throw limitError("column", options.maxCols);
+      throw new ExcelLimitExceededError("column", options.maxCols, { limit: "maxCols" });
     }
-    countRow(row);
-  };
-  /** A row the model will hold — one with a cell, or a `Row` record that formats, sizes, hides or outlines it. */
-  const countRow = (row: number): void => {
-    if (!rowSeen.has(row)) {
-      rowSeen.add(row);
-      if (options.maxRows !== undefined && rowSeen.size > options.maxRows) {
-        throw limitError("row", options.maxRows);
-      }
-    }
+    tallyRow(rowTally, row, true);
   };
   const blankRuns = options.collapseBlanks === true ? new StyledBlankRuns() : undefined;
   const pushBlank = (row: number, col: number, xf: number): void => {
@@ -670,7 +667,8 @@ export function readWorksheet(
         if (outlineLevel === 0 && !collapsed && !hidden && !customHeight && !formatted) {
           continue;
         }
-        countRow(row);
+        // A row the model will hold for a setting of its own: it formats, sizes, hides or outlines it.
+        tallyRow(rowTally, row, false);
         sheet.rows.push({
           row,
           ...(customHeight ? { height: (height & 0x7fff) / 20 } : {}),
@@ -1435,13 +1433,6 @@ function readRichString5(
     runs.push([text.decode(bytes.subarray(0, position)).length, font]);
   }
   return { text: decoded, runs };
-}
-
-/** The limit error the XLSX and XLSB readers throw for the same option. */
-function limitError(kind: "row" | "column", allowed: number): ExcelLimitExceededError {
-  return new ExcelLimitExceededError(kind, allowed, {
-    limit: kind === "row" ? "maxRows" : "maxCols"
-  });
 }
 
 /**

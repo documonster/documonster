@@ -440,11 +440,12 @@ export class ExcelImageError extends ExcelError {
 }
 
 /**
- * A read option an {@link ExcelLimitExceededError} reports: `maxRows` / `maxCols` of the read, or one of the
- * container limits under `zip` (`maxEntrySize`, `maxTotalUncompressedSize`, `maxEntries`).
+ * A read option an {@link ExcelLimitExceededError} reports: `maxRows` / `maxEmptyRows` / `maxCols` of the read, or
+ * one of the container limits under `zip` (`maxEntrySize`, `maxTotalUncompressedSize`, `maxEntries`).
  */
 export type ExcelLimit =
   | "maxRows"
+  | "maxEmptyRows"
   | "maxCols"
   | "maxEntrySize"
   | "maxTotalUncompressedSize"
@@ -457,9 +458,10 @@ export interface ExcelLimitExceededErrorOptions extends BaseErrorOptions {
 }
 
 /**
- * Error thrown when a read exceeds a declared limit — `maxRows` / `maxCols`, or a container limit under `zip` — the
- * counterpart of `DocxLimitExceededError` and `PdfLimitExceededError`. `limit` names the option and `allowed` is its
- * value, as on the other modules' limit errors; a container limit keeps the archive's error as `cause`.
+ * Error thrown when a read exceeds a declared limit — `maxRows` / `maxEmptyRows` / `maxCols`, or a container limit
+ * under `zip` — the counterpart of `DocxLimitExceededError` and `PdfLimitExceededError`. `limit` names the option and
+ * `allowed` is its value, as on the other modules' limit errors; a container limit keeps the archive's error as
+ * `cause`.
  */
 export class ExcelLimitExceededError extends ExcelError {
   override name = "ExcelLimitExceededError";
@@ -487,6 +489,9 @@ export class ExcelLimitExceededError extends ExcelError {
 function limitMessage(itemType: string, allowed: number, limit: ExcelLimit | undefined): string {
   if (limit === "maxEntrySize" || limit === "maxTotalUncompressedSize") {
     return `The ${itemType} exceeds ${limit} (${allowed} bytes)`;
+  }
+  if (limit === "maxEmptyRows") {
+    return `Max count of rows without a cell (${allowed}) exceeded (maxEmptyRows)`;
   }
   if (limit === "maxEntries") {
     return `Max ${itemType} count (${allowed}) exceeded (maxEntries)`;

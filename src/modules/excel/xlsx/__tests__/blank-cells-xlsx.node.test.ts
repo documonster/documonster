@@ -350,7 +350,7 @@ describe("collapse gives a styled blank with a hyperlink or a comment its cell b
 });
 
 describe("a <row> that holds nothing", () => {
-  it("is not modelled, and does not count against maxRows, whatever blankCells says", async () => {
+  it("is not modelled, and does not count against maxRows or maxEmptyRows, whatever blankCells says", async () => {
     // One row with a cell, one with only the hints Excel writes on every row, and one with a height of its own. Only
     // the first and the last are something the sheet holds — as the XLSB and `.xls` readers model the same sheet.
     const handle = Workbook.create();
@@ -364,16 +364,17 @@ describe("a <row> that holds nothing", () => {
         )
     );
     for (const blankCells of ["keep", "collapse"] as const) {
-      const read = await Workbook.read(bytes, { blankCells, maxRows: 2 });
+      const read = await Workbook.read(bytes, { blankCells, maxRows: 1, maxEmptyRows: 1 });
       const sheet = Workbook.listWorksheets(read)[0];
       expect(Worksheet.actualRowCount(sheet), blankCells).toBe(1);
       expect(physicalRows(read), blankCells).toBe(2);
       expect(Row.getHeight(sheet, 9), blankCells).toBe(30);
+      // Row 9 holds no cell: it counts against `maxEmptyRows`, row 5 against nothing.
       await expect(
-        Workbook.read(bytes, { blankCells, maxRows: 1 }),
+        Workbook.read(bytes, { blankCells, maxRows: 1, maxEmptyRows: 0 }),
         blankCells
       ).rejects.toMatchObject({
-        limit: "maxRows"
+        limit: "maxEmptyRows"
       });
     }
   });

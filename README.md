@@ -96,9 +96,9 @@ Twenty-one Mermaid diagram types — flowchart, state, class, ER, sequence, Gant
 - [Documentation](src/modules/mermaid/README.md) | [中文](src/modules/mermaid/README_zh.md)
 - [Examples](src/modules/mermaid/examples/)
 
-### Utils — Bytes and Text Across Platforms
+### Utils — Bytes, Text, Certificates and Signatures Across Platforms
 
-Base64, hex, concatenation, random bytes and text encoding with one behaviour everywhere: base64 is ES2026 and absent from Node 22 and 24, and the decoders that stand in for it disagree about malformed text. Native where the platform has it.
+Base64, hex, concatenation, random bytes and text encoding with one behaviour everywhere: base64 is ES2026 and absent from Node 22 and 24, and the decoders that stand in for it disagree about malformed text. Native where the platform has it. `Der` encodes and decodes DER, `X509.create` issues test certificates and chains, and `Pkcs7.signDetached` writes a detached CMS (PKCS #7) SignedData — SHA-256 + RSA, with the intermediates a verifier needs — for an Apple Wallet pass, a `.p7s` file, or anything else signed outside a document; it is the same signer PDF signing uses.
 
 - [Documentation](src/utils/README.md) | [中文](src/utils/README_zh.md)
 

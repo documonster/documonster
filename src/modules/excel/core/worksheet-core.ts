@@ -955,6 +955,96 @@ export function eachHeldCellIn(
 }
 
 /**
+ * Which slots of a merge of `range` hold a cell, as {@link mergeCellsOf} decides it: every slot (`everySlot`), or the
+ * held cells, every slot of a row `givesWholeRow` accepts, and every slot of `formattedColumns`. `master` is the
+ * master cell as {@link previewCell} answers for it — the one {@link getCell} would make, made or not.
+ */
+interface MergeHoldings {
+  readonly collected: ReturnType<typeof collectMergeBorders>;
+  readonly everySlot: boolean;
+  readonly givesWholeRow: (row: RowData) => boolean;
+  readonly formattedColumns: readonly number[];
+}
+
+function mergeHoldings(
+  ws: WorksheetData,
+  range: RangeData,
+  master: CellData,
+  ignoreStyle: boolean,
+  wholeHeldRows: boolean,
+  /** Whether the perimeter's borders are wanted when a formatted master gives every slot a cell anyway. */
+  borders: boolean
+): MergeHoldings {
+  const { top, left, bottom, right } = range;
+  const formatted = !ignoreStyle && styleHasFormat(master.style);
+  // Collect perimeter borders BEFORE merge overwrites slave styles
+  const collected =
+    ignoreStyle || (formatted && !borders)
+      ? undefined
+      : collectMergeBorders(
+          top,
+          left,
+          bottom,
+          right,
+          (r, c) => findCell(ws, r, c),
+          (edge, visit) => eachHeldCellIn(ws, edge, visit)
+        );
+  const everySlot = formatted || collected !== undefined;
+  // Whether a held row gives every slot of it a cell, and the columns of a format the master's style is copied over.
+  const givesWholeRow = (row: RowData) =>
+    wholeHeldRows || (!ignoreStyle && styleHasFormat(row.style));
+  const formattedColumns: number[] = [];
+  for (let c = left, last = ignoreStyle ? 0 : Math.min(right, ws._columns.length); c <= last; c++) {
+    if (styleHasFormat(ws._columns[c - 1]?.style)) {
+      formattedColumns.push(c);
+    }
+  }
+  return { collected, everySlot, givesWholeRow, formattedColumns };
+}
+
+/**
+ * How many cells merging `range` as `Worksheet.merge` does ({@link mergeCellsOf}, its style copied over the slots)
+ * would make — the slots given a cell, less those that hold one already — without making any. For a reader that
+ * refuses merges that would build more than it allows, before it builds one.
+ */
+export function mergeCellCount(ws: WorksheetData, range: RangeData): number {
+  const { top, left, bottom, right } = range;
+  const { everySlot, givesWholeRow, formattedColumns } = mergeHoldings(
+    ws,
+    range,
+    previewCell(ws, top, left),
+    false,
+    false,
+    false
+  );
+  // A whole row's slots, and a formatted column's in the rows not given whole, each counted once.
+  const width = right - left + 1;
+  const height = bottom - top + 1;
+  let wholeRows = 0;
+  let held = 0;
+  let masterGiven = everySlot || formattedColumns.includes(left);
+  eachHeldRowIn(ws, top, bottom, row => {
+    if (everySlot || givesWholeRow(row)) {
+      wholeRows++;
+      masterGiven ||= row.number === top;
+      for (let c = left, last = Math.min(right, row.cells.length); c <= last; c++) {
+        held += row.cells[c - 1] === undefined ? 0 : 1;
+      }
+    } else {
+      for (const c of formattedColumns) {
+        held += row.cells[c - 1] === undefined ? 0 : 1;
+      }
+    }
+  });
+  const given = everySlot
+    ? width * height
+    : wholeRows * width + formattedColumns.length * (height - wholeRows);
+  // The merge makes its master whatever else it gives a cell, so a master the slots above leave out is made too.
+  const master = !masterGiven && findCell(ws, top, left) === undefined ? 1 : 0;
+  return given - held + master;
+}
+
+/**
  * Give the merge of `range` the cells it holds, and return its master: the covered slots that have something of their
  * own ({@link findMergeMaster}) become its merged cells — taking the master's style unless `ignoreStyle` — and the
  * merge alone stands for the rest. The caller checks the range and records the merge.
@@ -963,9 +1053,7 @@ export function eachHeldCellIn(
  * slots — when its row or column would otherwise give it a format the master's lacks. A formatted master, or borders
  * to rebuild around the perimeter, gives every slot a style, so every one holds a cell. `wholeHeldRows` gives every
  * slot of a row the sheet holds a cell, as a streaming writer's merge always gave the rows it holds.
- *
- * `reserve`, when given, is told how many cells the merge will make — before it makes any but the master — so a reader
- * can refuse a merge that would build more than it allows.
+ * {@link mergeCellCount} says how many cells that is, before any is made.
  *
  * `keepValues` leaves a covered cell that holds a value its value, as a file read back does: a file can store one there
  * (this library writes what `Row.setValues` gave such a slot), and merging it away lost it on every read.
@@ -976,23 +1064,21 @@ export function mergeCellsOf(
   options: {
     ignoreStyle?: boolean;
     wholeHeldRows?: boolean;
-    reserve?: (cells: number) => void;
     keepValues?: boolean;
   } = {}
 ): CellData {
   const { top, left, bottom, right } = range;
   const ignoreStyle = options.ignoreStyle === true;
-  // Collect perimeter borders BEFORE merge overwrites slave styles
-  const collected = ignoreStyle
-    ? undefined
-    : collectMergeBorders(
-        top,
-        left,
-        bottom,
-        right,
-        (r, c) => findCell(ws, r, c),
-        (edge, visit) => eachHeldCellIn(ws, edge, visit)
-      );
+  // Decided before the master is made, as `mergeCellCount` decides it: making it must not add its borders to the ones
+  // the perimeter is rebuilt with.
+  const { collected, everySlot, givesWholeRow, formattedColumns } = mergeHoldings(
+    ws,
+    range,
+    previewCell(ws, top, left),
+    ignoreStyle,
+    options.wholeHeldRows === true,
+    true
+  );
   const master = getCell(ws, top, left);
   // A merge turns the top-left cell into user-owned content. It must no
   // longer be treated as a derived spill ghost during cleanup/serialization.
@@ -1006,40 +1092,6 @@ export function mergeCellsOf(
       cellMerge(cell, master, ignoreStyle);
     }
   };
-  const everySlot = !ignoreStyle && (collected !== undefined || styleHasFormat(master.style));
-  // Whether a held row gives every slot of it a cell, and the columns of a format the master's style is copied over.
-  const givesWholeRow = (row: RowData) =>
-    options.wholeHeldRows === true || (!ignoreStyle && styleHasFormat(row.style));
-  const formattedColumns: number[] = [];
-  for (let c = left, last = ignoreStyle ? 0 : Math.min(right, ws._columns.length); c <= last; c++) {
-    if (styleHasFormat(ws._columns[c - 1]?.style)) {
-      formattedColumns.push(c);
-    }
-  }
-  if (options.reserve !== undefined) {
-    // The slots given a cell, less those that hold one already: a whole row's, and a formatted column's in the rows
-    // not given whole, each counted once.
-    const width = right - left + 1;
-    const height = bottom - top + 1;
-    let wholeRows = 0;
-    let held = 0;
-    eachHeldRowIn(ws, top, bottom, row => {
-      if (everySlot || givesWholeRow(row)) {
-        wholeRows++;
-        for (let c = left, last = Math.min(right, row.cells.length); c <= last; c++) {
-          held += row.cells[c - 1] === undefined ? 0 : 1;
-        }
-      } else {
-        for (const c of formattedColumns) {
-          held += row.cells[c - 1] === undefined ? 0 : 1;
-        }
-      }
-    });
-    const given = everySlot
-      ? width * height
-      : wholeRows * width + formattedColumns.length * (height - wholeRows);
-    options.reserve(given - held);
-  }
   if (everySlot) {
     for (let r = top; r <= bottom; r++) {
       for (let c = left; c <= right; c++) {

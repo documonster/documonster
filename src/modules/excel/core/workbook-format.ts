@@ -36,6 +36,7 @@
  */
 
 import { startsLikeZip } from "@archive/core/read-failure";
+import { sheetLimits } from "@excel/core/read-holdings";
 import { refuseReadLosses, refuseUnsupported } from "@excel/core/unsupported";
 import type { WorkbookData } from "@excel/core/workbook-core";
 import { getWorkbookModel } from "@excel/core/workbook-model";
@@ -178,6 +179,7 @@ export interface XlsbReadInput {
   readonly blankCells?: "keep" | "collapse";
   readonly formulas?: "preserve" | "cached" | "error";
   readonly maxRows?: number;
+  readonly maxEmptyRows?: number;
   readonly maxCols?: number;
   readonly zip?: ContainerReadOptions;
 }
@@ -197,8 +199,7 @@ export function xlsbReadOptions(options: XlsbReadInput | undefined): XlsbReadInp
   return {
     ...(options?.blankCells === undefined ? {} : { blankCells: options.blankCells }),
     ...(options?.formulas === undefined ? {} : { formulas: options.formulas }),
-    ...(options?.maxRows === undefined ? {} : { maxRows: options.maxRows }),
-    ...(options?.maxCols === undefined ? {} : { maxCols: options.maxCols }),
+    ...sheetLimits(options ?? {}),
     ...(options?.zip === undefined ? {} : { zip: options.zip })
   };
 }
@@ -247,6 +248,7 @@ export interface XlsReadInput {
   readonly blankCells?: "keep" | "collapse";
   readonly formulas?: "preserve" | "cached" | "error";
   readonly maxRows?: number;
+  readonly maxEmptyRows?: number;
   readonly maxCols?: number;
   readonly password?: string;
   readonly unsupported?: "error" | "ignore";
@@ -316,10 +318,7 @@ async function parseXlsKind(
   source: string | undefined,
   options: XlsReadInput
 ): Promise<ParsedXlsBytes> {
-  const limits = {
-    ...(options.maxRows === undefined ? {} : { maxRows: options.maxRows }),
-    ...(options.maxCols === undefined ? {} : { maxCols: options.maxCols })
-  };
+  const limits = sheetLimits(options);
   const kind = xlsKind(bytes);
   switch (kind) {
     case "biff": {

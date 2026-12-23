@@ -27,7 +27,7 @@ Works in Node.js 22+ and modern browsers.
 - **Font embedding** — with automatic glyph subsetting
 - **Document protection** — read-only/comments/forms with password
 - **Encryption** — read and write password-protected DOCX (Agile Encryption, as Word writes it)
-- **Digital signatures** — detection and metadata extraction
+- **Digital signatures** — detection, metadata and signer-certificate extraction
 - **Conversion** — DOCX ↔ HTML, DOCX ↔ Markdown, Excel → Word, Word → PDF
 - **Flat OPC** — single-XML `.xml` representation round-trip
 - **Diff and merge** — compare two documents, combine multiple documents
@@ -699,6 +699,8 @@ const ok = await WordCrypto.verifyPassword(bytes, "password");
 
 // Inspect embedded XMLDSig signatures (read-only; no verification)
 const signatures = WordCrypto.listSignatures(doc);
+// Each carries the signer's certificate (DER) when the signature embeds it, with its
+// common name and validity: signatures[0]?.certificateCommonName
 ```
 
 The building blocks behind `decrypt` are public too, for custom pipelines, in
@@ -837,16 +839,16 @@ transparently normalized to their Transitional equivalents — no user action re
 
 ## Compatibility
 
-| Feature                | Support                                                        |
-| ---------------------- | -------------------------------------------------------------- |
-| .docx (read)           | ✅ Broad (common elements structured; unknown parts preserved) |
-| .docx (write)          | ✅ Broad (common elements; unknown parts written as opaque)    |
-| .dotx (template)       | ✅                                                             |
-| .docm (macro)          | ✅ Round-trip (VBA preserved, not executed/edited)             |
-| .dotm (macro template) | ✅ Round-trip                                                  |
-| Flat OPC (.xml)        | ✅                                                             |
-| ISO 29500 Strict       | ✅ Auto-normalized                                             |
-| Encrypted .docx        | ✅ Read and write with a password (Agile Encryption)           |
-| Digital Signatures     | 🔍 Detection & metadata extraction (no signing/verification)   |
-| Browser                | ✅ (same `documonster/word` import)                            |
-| Node.js 22+            | ✅                                                             |
+| Feature                | Support                                                               |
+| ---------------------- | --------------------------------------------------------------------- |
+| .docx (read)           | ✅ Broad (common elements structured; unknown parts preserved)        |
+| .docx (write)          | ✅ Broad (common elements; unknown parts written as opaque)           |
+| .dotx (template)       | ✅                                                                    |
+| .docm (macro)          | ✅ Round-trip (VBA preserved, not executed/edited)                    |
+| .dotm (macro template) | ✅ Round-trip                                                         |
+| Flat OPC (.xml)        | ✅                                                                    |
+| ISO 29500 Strict       | ✅ Auto-normalized                                                    |
+| Encrypted .docx        | ✅ Read and write with a password (Agile Encryption)                  |
+| Digital Signatures     | 🔍 Detection, metadata & signer certificate (no signing/verification) |
+| Browser                | ✅ (same `documonster/word` import)                                   |
+| Node.js 22+            | ✅                                                                    |

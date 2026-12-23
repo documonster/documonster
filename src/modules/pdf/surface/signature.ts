@@ -5,8 +5,9 @@
  * Most callers want `Pdf.Builder#sign` or `Pdf.Editor#sign`, which write a signature
  * in one step, and `Pdf.verifySignatures`, which finds and checks every signature in a
  * file. These are the building blocks those use: the signature dictionary with its
- * `/Contents` placeholder, filling that placeholder in, checking one signature whose
- * bytes the caller has located, and the DER decoder used to read a CMS structure back.
+ * `/Contents` placeholder, filling that placeholder in, and checking one signature whose
+ * bytes the caller has located. (`parseAsn1`, the DER decoder, is deprecated for `Der.parse`
+ * in `documonster/utils`.)
  */
 
 import { at, isByteArray, pdfBytes as readPdfBytes, readerBytes } from "@pdf/core/arguments";
@@ -80,8 +81,13 @@ export function buildDictPlaceholder(options?: {
  *
  * `data` is a `Uint8Array`, another `ArrayBufferView` or an `ArrayBuffer` (viewed, not copied).
  *
+ * The decoder belongs to no document format, so it is `Der.parse` in `documonster/utils`, which
+ * copies `data` and reports bytes that are not DER as `UtilsArgumentError`.
+ *
+ * @deprecated Use `Der.parse` from `documonster/utils`. Removed in 1.0.
  * @throws {PdfArgumentError} `data` is not bytes.
- * @throws {PdfStructureError} the bytes are not DER: truncated, or an indefinite length.
+ * @throws {PdfStructureError} the bytes are not DER: truncated, an indefinite or non-minimal
+ *   length, or a tag number from 31.
  */
 export function parseAsn1(data: Uint8Array | ArrayBuffer | ArrayBufferView): Asn1Node {
   return asn1Parse(readerBytes("Pdf.Signature.parseAsn1", "data", data, "DER bytes"));

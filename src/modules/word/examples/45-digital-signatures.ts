@@ -82,6 +82,9 @@ log(`    claimedSigner:          ${parsed.claimedSigner ?? "(none)"}`);
 log(`    signatureComments:      ${parsed.signatureComments ?? "(none)"}`);
 log(`    purpose:                ${parsed.purpose ?? "(none)"}`);
 log(`    providerUrl:            ${parsed.providerUrl ?? "(none)"}`);
+// The snippet's <X509Certificate> is a placeholder, so no certificate is decoded; a real
+// signature reports the signer certificate's common name and validity here.
+log(`    certificateCommonName:  ${parsed.certificateCommonName ?? "(none)"}`);
 log(`    cryptographicStatus:    ${parsed.cryptographicStatus}`);
 log(`    isWellFormedSignature:  ${WordCrypto.isWellFormedSignature(parsed)}`);
 

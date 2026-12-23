@@ -77,7 +77,7 @@ import type {
 } from "@pdf/builder/pdf-editor";
 import { checkDrawPage } from "@pdf/core/arguments";
 import type {
-  Asn1Node as PdfAsn1Node,
+  Asn1Node as PdfAsn1NodeModel,
   CmsSignedData as CmsSignedDataModel,
   SignOptions as SignOptionsModel,
   SignPdfOptions as PdfSignOptions,
@@ -229,7 +229,12 @@ export type { PdfContentStream } from "@pdf/core/pdf-stream";
 // =============================================================================
 
 export type { PdfSignatureCheck } from "@pdf/core/digital-signature";
-export type { PdfSignOptions, PdfAsn1Node };
+export type { PdfSignOptions };
+/**
+ * @deprecated What the deprecated `Pdf.Signature.parseAsn1` returns; `Der.parse` from
+ * `documonster/utils` returns `UtilsDerNode`, the same shape. Removed in 1.0.
+ */
+export type PdfAsn1Node = PdfAsn1NodeModel;
 /**
  * @deprecated What the deprecated `Pdf.verifySignature` returns; `Pdf.Signature.verify`
  * returns {@link PdfSignatureCheck}. Removed in 1.0.
@@ -239,7 +244,8 @@ export type SignatureVerificationResult = SignatureVerificationResultModel;
 export type CmsSignedData = CmsSignedDataModel;
 /**
  * @deprecated No public function takes this; signing options are {@link PdfSignOptions}
- * (`Pdf.Signature.fillPlaceholder`) and `PdfSignatureOptions` (`sign`). Removed in 1.0.
+ * (`Pdf.Signature.fillPlaceholder`) and `PdfSignatureOptions` (`sign`); over other bytes,
+ * `Pkcs7.signDetached` from `documonster/utils`. Removed in 1.0.
  */
 export type SignOptions = SignOptionsModel;
 export type { PdfSignatureReport } from "@pdf/reader/signature-verifier";
@@ -380,8 +386,8 @@ export type LoadOptions = PdfEditorReadOptions;
 export type EditorSaveOptions = PdfEditorWriteOptions;
 /** @deprecated Use {@link PdfSignOptions}. Removed in 1.0. */
 export type SignPdfOptions = PdfSignOptions;
-/** @deprecated Use {@link PdfAsn1Node}. Removed in 1.0. */
-export type Asn1Node = PdfAsn1Node;
+/** @deprecated Use `UtilsDerNode` from `documonster/utils`. Removed in 1.0. */
+export type Asn1Node = PdfAsn1NodeModel;
 /** @deprecated Use {@link PdfVerifySignaturesOptions}. Removed in 1.0. */
 export type VerifySignaturesOptions = PdfVerifySignaturesOptions;
 /** @deprecated Use {@link PdfDrawSurfaceRect}. Removed in 1.0. */

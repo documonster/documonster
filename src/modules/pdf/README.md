@@ -82,9 +82,8 @@ import { Pdf } from "documonster/pdf";
 ### Digital Signatures
 
 - **Signature Verification** — `Pdf.verifySignatures(bytes)` finds every signature field and checks each one's integrity (digest, RSA, `/ByteRange`, whole-file coverage) and reports the certificate it carries — no trust evaluation; `Pdf.Signature.verify` checks one signature you located yourself
-- **Signature Creation** — Create CMS SignedData signatures with ByteRange placeholder/backfill
-- **ASN.1 DER Codec** — Parse and encode ASN.1 structures (shared by verify and sign)
-- **X.509 Certificate** — Extract public keys from DER-encoded certificates
+- **Signature Creation** — Create CMS SignedData signatures with ByteRange placeholder/backfill (the CMS signer is `Pkcs7.signDetached` from `documonster/utils`, for a detached signature over anything else)
+- **DER, X.509 and CMS** — The codec, certificates and CMS signer behind signing and verification live in `documonster/utils` (`Der`, `X509`, `Pkcs7`)
 - **Platform-Native Crypto** — Uses `node:crypto` on Node.js, Web Crypto API in browsers
 
 ---
@@ -1402,7 +1401,7 @@ Runnable examples are in `src/modules/pdf/examples/`:
 | `pdf-reader.ts`        | Text extraction, metadata, images, encrypted PDFs, selective extraction                                      |
 | `pdf-reader-stress.ts` | Large-scale stress test: thousands of cells, encrypted roundtrip, benchmarks                                 |
 | `pdf-builder.ts`       | PdfDocumentBuilder, PdfEditor, annotations, forms, SVG paths, bookmarks, TOC, PDF/A, merge, incremental save |
-| `pdf-signatures.ts`    | Digital signature placeholders, ASN.1 parsing, signature verification                                        |
+| `pdf-signatures.ts`    | Digital signature placeholders, signing, signature verification                                              |
 
 Run any example:
 

@@ -279,6 +279,7 @@ const _zipReadLimitsMatch: SchemaMatches<typeof zipReadLimitsSchema, XlsxZipRead
 const xlsxReadShape = {
   base64: flag(),
   maxRows: limit(1),
+  maxEmptyRows: limit(0),
   maxCols: limit(1),
   // A string matched every node name containing it: `"sheetData"` dropped every cell of every sheet.
   ignoreNodes: s.array(s.string({ nonEmpty: true })).optional(),

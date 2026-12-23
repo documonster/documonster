@@ -1,5 +1,3 @@
-import { ExcelLimitExceededError } from "@excel/errors";
-import type { ExcelLimit } from "@excel/errors";
 import { BaseXform } from "@excel/xlsx/xform/base-xform";
 import type { ParseOpenTag, XmlAttributes, XmlSink } from "@xml/types";
 
@@ -30,14 +28,11 @@ interface ListXformOptions {
   // recovered through the class generic `TChild`. `any` here lets any concrete
   // child xform be supplied without forcing every caller to thread the generic.
   childXform: ListChildXform<any>;
-  maxItems?: number;
-  /** The read option `maxItems` came from, which a refusal names. */
-  limit?: ExcelLimit;
   /**
-   * Whether a parsed child is one the list holds. One it does not is dropped, and so is not counted against
-   * `maxItems`: the limit is on what the read holds, not on how many elements the file spells out.
+   * Whether a parsed child is one the list holds; one it does not is dropped. Asked of each child as it closes, so a
+   * read limit on what the list holds is counted here — it throws to refuse the read.
    */
-  holds?: (child: any) => boolean;
+  admit?: (child: any) => boolean;
 }
 
 class ListXform<TChild = unknown> extends BaseXform<TChild[]> {
@@ -48,9 +43,7 @@ class ListXform<TChild = unknown> extends BaseXform<TChild[]> {
   declare public $count: string;
   declare public $?: XmlAttributes;
   declare protected childXform: ListChildXform<TChild>;
-  declare protected maxItems?: number;
-  declare protected limit?: ExcelLimit;
-  declare protected holds?: (child: TChild) => boolean;
+  declare protected admit?: (child: TChild) => boolean;
   declare public parser?: ListChildXform<TChild>;
   /** Depth inside an element the child parser declined, whose subtree is skipped. */
   private skipping = 0;
@@ -65,9 +58,7 @@ class ListXform<TChild = unknown> extends BaseXform<TChild[]> {
     this.$count = options.$count ?? "count";
     this.$ = options.$;
     this.childXform = options.childXform as ListChildXform<TChild>;
-    this.maxItems = options.maxItems;
-    this.limit = options.limit;
-    this.holds = options.holds;
+    this.admit = options.admit;
   }
 
   prepare(model: TChild[], options: unknown): void {
@@ -136,16 +127,8 @@ class ListXform<TChild = unknown> extends BaseXform<TChild[]> {
       if (!this.parser.parseClose(name)) {
         const child = this.parser.model as TChild;
         this.parser = undefined;
-        if (this.holds !== undefined && !this.holds(child)) {
-          return true;
-        }
-        this.model!.push(child);
-
-        if (this.maxItems && this.model!.length > this.maxItems) {
-          // The concrete child may declare `tag` as a private member; probe it
-          // structurally for the diagnostic message.
-          const childTag = (this.childXform as unknown as { tag?: string }).tag ?? "";
-          throw new ExcelLimitExceededError(childTag, this.maxItems, { limit: this.limit });
+        if (this.admit === undefined || this.admit(child)) {
+          this.model!.push(child);
         }
       }
       return true;

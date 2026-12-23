@@ -96,9 +96,9 @@ ZIP 和 TAR 归档创建、读取、编辑、流式处理、加密和压缩工�
 - [文档](src/modules/mermaid/README.md) | [中文](src/modules/mermaid/README_zh.md)
 - [示例](src/modules/mermaid/examples/)
 
-### Utils — 跨平台的字节与文本
+### Utils — 跨平台的字节、文本、证书与签名
 
-base64、hex、拼接、随机字节和文本编码,在所有平台上行为一致:base64 属于 ES2026,Node 22 和 24 都没有,而替代它的解码器对不合法文本的处理各不相同。平台有原生实现时直接用原生的。
+base64、hex、拼接、随机字节和文本编码,在所有平台上行为一致:base64 属于 ES2026,Node 22 和 24 都没有,而替代它的解码器对不合法文本的处理各不相同。平台有原生实现时直接用原生的。`Der` 负责 DER 编解码,`X509.create` 签发测试用证书和证书链,`Pkcs7.signDetached` 生成分离式 CMS(PKCS #7)SignedData:SHA-256 + RSA,并可附带验证方需要的中间证书,适用于 Apple Wallet 通行证、`.p7s` 文件等文档之外的签名;PDF 签名用的也是同一个签名器。
 
 - [文档](src/utils/README.md) | [中文](src/utils/README_zh.md)
 

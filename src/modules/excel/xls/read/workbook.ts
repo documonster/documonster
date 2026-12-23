@@ -27,8 +27,10 @@ import {
   type PrintSetup
 } from "@excel/core/print-names";
 import {
+  finishSheetHoldings,
   holdCells,
   type SheetHoldingLimits,
+  sheetLimits,
   startWorksheetHoldings
 } from "@excel/core/read-holdings";
 import { attachHyperlink } from "@excel/core/sheet-hyperlinks";
@@ -122,6 +124,7 @@ export interface XlsReadInput {
   readonly blankCells?: "keep" | "collapse";
   readonly formulas?: "preserve" | "cached" | "error";
   readonly maxRows?: number;
+  readonly maxEmptyRows?: number;
   readonly maxCols?: number;
   /**
    * The read's `zip` limits, applied to the compound file's streams as the XLSX reader applies them to a package's
@@ -492,8 +495,7 @@ function readInto(
         date1904: globals.date1904,
         palette: globals.palette,
         onCell: (cell, sheet) => applier.cell(cell, sheet),
-        ...(options.maxRows === undefined ? {} : { maxRows: options.maxRows }),
-        ...(options.maxCols === undefined ? {} : { maxCols: options.maxCols })
+        ...sheetLimits(options)
       }
     );
     if (options.formulas === "error" && read.undecodedFormulas.length > 0) {
@@ -904,6 +906,7 @@ function applySheet(
     // As the XLSX reader merges: each covered cell keeps the format and any value the file gave it.
     mergeCellsAsRead(worksheet, range);
   }
+  finishSheetHoldings(holdings);
 
   // The rule's formulae are relative to the top-left of all its ranges; each entry the model keeps is relative to
   // its own, so a relative reference is slid to every range it is stored under, as the XLSB reader does.

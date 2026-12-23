@@ -27,13 +27,10 @@ import { decodeBase64, encodeBase64 } from "../base64";
 import { decodeHex, encodeHex } from "../hex";
 import { randomBytes } from "../random-bytes";
 import { check, s } from "../schema";
-import type { SchemaCheckOptions, SchemaMatches } from "../schema";
+import type { SchemaMatches } from "../schema";
+import { at, bytesSchema } from "./arguments";
 import { UtilsArgumentError } from "./errors";
 import type { UtilsFromBase64Options, UtilsToBase64Options, UtilsToTextOptions } from "./types";
-
-function at(where: string, field: string): SchemaCheckOptions {
-  return { where, field, error: (f, message) => new UtilsArgumentError(f, message) };
-}
 
 const alphabet = () => s.member<"base64" | "base64url">(["base64", "base64url"]).optional();
 
@@ -54,12 +51,6 @@ const toTextShape = s.object(
 );
 const _toTextMatch: SchemaMatches<typeof toTextShape, UtilsToTextOptions> = true;
 const toTextOptions = toTextShape.optional();
-
-/** Bytes: a `Uint8Array`, from any realm. */
-const bytesSchema = s.custom<Uint8Array>(
-  v => ArrayBuffer.isView(v) && Object.prototype.toString.call(v) === "[object Uint8Array]",
-  "a Uint8Array"
-);
 
 const textSchema = s.string();
 const partsSchema = s.readonlyArray(bytesSchema);

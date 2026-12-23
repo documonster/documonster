@@ -33,6 +33,8 @@ export interface TextWorkbookReadInput {
    * counts them — see `core/read-holdings`.
    */
   readonly maxRows?: number;
+  /** Refuse a sheet holding more rows with no cell than this (`limit: "maxEmptyRows"`), likewise. */
+  readonly maxEmptyRows?: number;
   /** Refuse a sheet with a row of more cells than this (`ExcelLimitExceededError`, `limit: "maxCols"`), likewise. */
   readonly maxCols?: number;
   /**
@@ -135,19 +137,14 @@ export function checkGrid(row: number, col: number): void {
  * How many cells a sheet's merges may make. A merge holds a cell only for a covered slot with something of its own,
  * but a top-left cell with a format gives every slot its style, and so a cell: a text file can name, in a few bytes, a
  * formatted range that would take more memory than the machine has (`rowspan="0"` down a long table,
- * `ss:MergeAcross="16383" ss:MergeDown="1048575"`); that is refused before the merge builds any of it.
+ * `ss:MergeAcross="16383" ss:MergeDown="1048575"`); that is refused before the merge past it builds any of it, and an
+ * HTML page's before any of its merges does. `mergeCellCount` (`core/worksheet-core`) counts them.
  */
 export const MAX_MERGED_CELLS = 1 << 22;
 
-/** The cells a sheet's merges have made so far; see {@link takeMergedCells}. */
-export interface MergedCellBudget {
-  used: number;
-}
-
-/** Account for `cells` a merge is about to make, refusing past {@link MAX_MERGED_CELLS}. */
-export function takeMergedCells(budget: MergedCellBudget, cells: number): void {
-  budget.used += cells;
-  if (budget.used > MAX_MERGED_CELLS) {
+/** Refuse a sheet whose merges would make more than {@link MAX_MERGED_CELLS} cells. */
+export function checkMergedCells(cells: number): void {
+  if (cells > MAX_MERGED_CELLS) {
     throw new ExcelLimitExceededError("merged cell", MAX_MERGED_CELLS);
   }
 }

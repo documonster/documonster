@@ -6,6 +6,7 @@
 import { readCfb, writeCfb } from "@archive/cfb/cfb";
 import { ArchiveLimitExceededError } from "@archive/core/errors";
 import { Archive } from "@archive/index";
+import { ExcelArgumentError } from "@excel/errors";
 import { Cell, ExcelLimitExceededError, Range, Row, Workbook, Worksheet } from "@excel/index";
 import { iterateBiffRecords } from "@excel/xls/biff/reader";
 import { BiffId } from "@excel/xls/biff/record-ids";
@@ -127,18 +128,101 @@ describe("maxRows and maxCols count what the read holds, in every container", ()
   );
 
   it.each(["xlsx", "xlsb", "xls"] as const)(
-    "%s: a row formatted as a whole counts, whatever blankCells says",
+    "%s: a row formatted as a whole counts against maxEmptyRows, whatever blankCells says",
     async format => {
-      // The sheet keeps such a row — its format is what a later write needs — so the guard counts it.
+      // Issue #305 as reported: rows formatted as a whole hold no cell, so `maxRows` does not count them. The sheet
+      // still keeps them — their format is what a later write needs — so `maxEmptyRows` bounds them instead.
       const bytes = await formattedPast(format, "rows");
       for (const blankCells of ["keep", "collapse"] as const) {
+        const read = await Workbook.read(bytes, { blankCells, maxRows: 3 });
+        const ws = Workbook.listWorksheets(read)[0];
+        expect(Worksheet.rowCount(ws)).toBe(20);
+        expect(Row.getFill(ws, 20)).toMatchObject({ fgColor: { argb: "FFEEEEEE" } });
         expectLimit(
-          await failure(() => Workbook.read(bytes, { blankCells, maxRows: 3 })),
+          await failure(() => Workbook.read(bytes, { blankCells, maxRows: 2 })),
           "maxRows",
-          3
+          2
         );
-        await expect(Workbook.read(bytes, { blankCells, maxRows: 20 })).resolves.toBeDefined();
+        expectLimit(
+          await failure(() => Workbook.read(bytes, { blankCells, maxRows: 3, maxEmptyRows: 16 })),
+          "maxEmptyRows",
+          16
+        );
+        await expect(
+          Workbook.read(bytes, { blankCells, maxRows: 3, maxEmptyRows: 17 })
+        ).resolves.toBeDefined();
+        await expect(
+          Workbook.read(bytes, { blankCells, maxRows: 3, maxEmptyRows: Infinity })
+        ).resolves.toBeDefined();
+        // Without `maxRows`, it is checked once the sheet is read.
+        expectLimit(
+          await failure(() => Workbook.read(bytes, { blankCells, maxEmptyRows: 16 })),
+          "maxEmptyRows",
+          16
+        );
+        await expect(Workbook.read(bytes, { blankCells, maxEmptyRows: 17 })).resolves.toBeDefined();
       }
+    }
+  );
+
+  it.each(["xlsx", "xlsb", "xls"] as const)(
+    "%s: a formatted row a note reaches holds a cell, and counts against maxRows instead",
+    async format => {
+      const wb = Workbook.create();
+      const ws = Workbook.addWorksheet(wb, "S");
+      Row.addMany(ws, [["a"], ["b"], ["c"]]);
+      const fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FFEEEEEE" } } as const;
+      for (let row = 4; row <= 20; row++) {
+        Row.setFill(ws, row, fill);
+      }
+      Cell.setNote(ws, "B20", "note");
+      const bytes = await Workbook.toBuffer(wb, { format });
+      await expect(Workbook.read(bytes, { maxRows: 4, maxEmptyRows: 16 })).resolves.toBeDefined();
+      expectLimit(
+        await failure(() => Workbook.read(bytes, { maxRows: 4, maxEmptyRows: 15 })),
+        "maxEmptyRows",
+        15
+      );
+      expectLimit(await failure(() => Workbook.read(bytes, { maxRows: 3 })), "maxRows", 3);
+    }
+  );
+
+  it("bounds the rows held for a setting by the larger of maxRows and 100,000 when maxEmptyRows is unset", async () => {
+    const wb = Workbook.create();
+    const ws = Workbook.addWorksheet(wb, "S");
+    Row.addMany(ws, [["a"]]);
+    for (let row = 2; row <= 100_002; row++) {
+      Row.setHeight(ws, row, 20);
+    }
+    const bytes = await Workbook.toBuffer(wb);
+    expectLimit(await failure(() => Workbook.read(bytes, { maxRows: 1 })), "maxEmptyRows", 100_000);
+    await expect(
+      Workbook.read(bytes, { maxRows: 1, maxEmptyRows: 100_001 })
+    ).resolves.toBeDefined();
+    for (const maxEmptyRows of [-1, 1.5]) {
+      await expect(Workbook.read(bytes, { maxEmptyRows })).rejects.toThrow(ExcelArgumentError);
+    }
+  });
+
+  it.each(["xlsx", "xlsb", "xls"] as const)(
+    "%s: a formatted row a merge reaches holds cells, and counts against maxRows instead",
+    async format => {
+      const wb = Workbook.create();
+      const ws = Workbook.addWorksheet(wb, "S");
+      Row.addMany(ws, [["a"], ["b"], ["c"]]);
+      const fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FFEEEEEE" } } as const;
+      for (let row = 4; row <= 20; row++) {
+        Row.setFill(ws, row, fill);
+      }
+      Worksheet.merge(ws, "B4:B20");
+      const bytes = await Workbook.toBuffer(wb, { format });
+      // The rows the merge reaches are counted without a cell as they are parsed, and with one once it is added.
+      await expect(Workbook.read(bytes, { maxRows: 20, maxEmptyRows: 0 })).resolves.toBeDefined();
+      expectLimit(
+        await failure(() => Workbook.read(bytes, { maxRows: 19, maxEmptyRows: 17 })),
+        "maxRows",
+        19
+      );
     }
   );
 

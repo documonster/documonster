@@ -44,6 +44,7 @@ import type { DefinedNameModel } from "@excel/core/defined-names";
 import { linkFromDestination } from "@excel/core/hyperlink";
 import { applyPrintName, type PrintSetup, splitPrintAreaInput } from "@excel/core/print-names";
 import {
+  finishSheetHoldings,
   holdCells,
   holdNewCell,
   holdRows,
@@ -53,8 +54,9 @@ import {
 import { attachHyperlink } from "@excel/core/sheet-hyperlinks";
 import { getWorksheets, type WorkbookData } from "@excel/core/workbook-core";
 import { addWorksheet, createWorkbook, setDefaultFont } from "@excel/core/workbook.browser";
-import { mergeRangeReserving } from "@excel/core/worksheet";
+import { mergeRange } from "@excel/core/worksheet";
 import {
+  mergeCellCount,
   setColumnFormatAsRead,
   setRowFormatAsRead,
   type WorksheetData
@@ -92,21 +94,20 @@ import { decodeTextWorkbook, xmlDeclaredEncoding } from "@excel/xls/text/charset
 import { parseCssColor } from "@excel/xls/text/html/css";
 import { resolveNamedFormat } from "@excel/xls/text/number-formats";
 import type {
-  MergedCellBudget,
   TextReadReport,
   TextWorkbookReadDiagnostics,
   TextWorkbookReadInput
 } from "@excel/xls/text/read-common";
 import {
   checkGrid,
+  checkMergedCells,
   ERROR_TEXTS,
   MAX_SHEET_COLS,
   MAX_SHEET_ROWS,
   countUnknown,
   createReport,
   finishReport,
-  reportDropped,
-  takeMergedCells
+  reportDropped
 } from "@excel/xls/text/read-common";
 import { r1c1ToA1 } from "@excel/xls/text/spreadsheetml/r1c1";
 import { getMaxDigitWidth } from "@utils/text-measure";
@@ -756,7 +757,8 @@ class Reader {
     const columnStyles = new Map<number, string>();
     /** For each column, the last row a `MergeDown` above covers it to (0: none). */
     const mergedTo = new Int32Array(MAX_SHEET_COLS + 1);
-    const merged: MergedCellBudget = { used: 0 };
+    /** The cells this sheet's merges have made so far, held to `MAX_MERGED_CELLS`. */
+    let mergedCells = 0;
     const holdings = startWorksheetHoldings(ws as WorksheetData, this.options);
     let col = 0;
     let row = 0;
@@ -845,11 +847,12 @@ class Reader {
           }
           if (across > 0 || down > 0) {
             holdCells(holdings, row, c, row + down, c + across);
-            mergeRangeReserving(
-              ws as WorksheetData,
-              { top: row, left: c, bottom: row + down, right: c + across },
-              cells => takeMergedCells(merged, cells)
-            );
+            // Merged as it is read, before the rows below it are: a row format read later applies over the merge's
+            // cells, as it always has. So each merge is counted as it is made, not all of them first as a page's are.
+            const range = { top: row, left: c, bottom: row + down, right: c + across };
+            mergedCells += mergeCellCount(ws as WorksheetData, range);
+            checkMergedCells(mergedCells);
+            mergeRange(ws as WorksheetData, range);
           }
           c += across;
         }
@@ -858,6 +861,7 @@ class Reader {
         countUnknown(this.report, `Table/${element.local}`);
       }
     }
+    finishSheetHoldings(holdings);
   }
 
   private readCell(

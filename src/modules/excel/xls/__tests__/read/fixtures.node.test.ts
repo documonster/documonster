@@ -285,17 +285,19 @@ describe("reading a legacy .xls", () => {
     expect((error as ExcelDecryptionError).reason).toBe("malformed");
   });
 
-  it("counts formatted rows without cells against maxRows", async () => {
+  it("counts formatted rows without cells against maxEmptyRows, not maxRows", async () => {
     const source = Workbook.create();
     const ws = Workbook.addWorksheet(source, "Rows");
     for (let row = 1; row <= 5; row++) {
       Row.setHeight(ws, row, 30);
     }
     const bytes = await Workbook.toBuffer(source, { format: "xls" });
-    await expect(parseXlsWorkbook(bytes, "x", { maxRows: 3 })).rejects.toBeInstanceOf(
-      ExcelLimitExceededError
-    );
-    await expect(parseXlsWorkbook(bytes, "x", { maxRows: 5 })).resolves.toBeDefined();
+    await expect(
+      parseXlsWorkbook(bytes, "x", { maxRows: 1, maxEmptyRows: 3 })
+    ).rejects.toMatchObject({ limit: "maxEmptyRows", allowed: 3 });
+    await expect(
+      parseXlsWorkbook(bytes, "x", { maxRows: 1, maxEmptyRows: 5 })
+    ).resolves.toBeDefined();
   });
 
   it("reports what it cannot hold, and refuses under unsupported: error", async () => {

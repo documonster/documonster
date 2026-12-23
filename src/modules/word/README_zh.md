@@ -27,7 +27,7 @@
 - **字体嵌入** — 自动字形子集化
 - **文档保护** — 只读/批注/表单，带密码
 - **加密** — 读写受密码保护的 DOCX（Agile Encryption，与 Word 写出的一致）
-- **数字签名** — 检测和元数据提取
+- **数字签名** — 检测、元数据与签名者证书提取
 - **转换** — DOCX ↔ HTML、DOCX ↔ Markdown、Excel → Word、Word → PDF
 - **Flat OPC** — 单一 XML `.xml` 表示形式往返
 - **比对和合并** — 比较两个文档、合并多个文档
@@ -617,6 +617,7 @@ const ok = await WordCrypto.verifyPassword(bytes, "password");
 
 // 检查嵌入的 XMLDSig 签名（只读；不做验证）
 const signatures = WordCrypto.listSignatures(doc);
+// 签名内嵌了签名者证书时，每项都带上该证书（DER）及其通用名和有效期：signatures[0]?.certificateCommonName
 ```
 
 `decrypt` 背后的底层构件同样公开，便于自定义流程，位于两个底层子命名空间：
@@ -755,6 +756,6 @@ const pdf = await Pdf.fromDocx(doc, {
 | Flat OPC（.xml） | ✅                                            |
 | ISO 29500 Strict | ✅ 自动归一化                                 |
 | 加密的 .docx     | ✅ 用密码读写（Agile Encryption）             |
-| 数字签名         | 🔍 检测与元数据提取（不签名/不验证）          |
+| 数字签名         | 🔍 检测、元数据与签名者证书（不签名/不验证）  |
 | 浏览器           | ✅（同一个 `documonster/word` 导入）          |
 | Node.js 22+      | ✅                                            |

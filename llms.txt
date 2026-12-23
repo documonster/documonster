@@ -179,6 +179,25 @@ console.log(csv, tree);
 Incremental readers end in `Stream`: `Csv.parseStream(source)` yields rows, `Xml.parseSaxStream(source)` yields SAX
 event batches, `Workbook.readStream(stream)` reads a workbook as it arrives.
 
+## Detached signatures
+
+```ts
+import { Pkcs7 } from "documonster/utils";
+
+declare const manifest: Uint8Array, cert: Uint8Array, key: Uint8Array, intermediate: Uint8Array;
+const signature = await Pkcs7.signDetached(manifest, {
+  certificate: cert, // DER X.509, RSA
+  privateKey: key, // DER PKCS #8, RSA
+  additionalCertificates: [intermediate]
+});
+```
+
+`Pkcs7.signDetached` writes a detached CMS (PKCS #7) SignedData in DER: SHA-256 + RSA PKCS #1 v1.5, signed
+attributes, the signer by issuer and serial number, the signer and `additionalCertificates` embedded — an Apple
+Wallet pass's `signature`, a `.p7s`. Keys and certificates are DER, not PEM. `signingTime` fixes the time.
+`X509.create({ subject, publicKey, signingKey, issuerCertificate?, ca? })` issues a test certificate (keys from
+`crypto.subtle.generateKey`); `Der.*` encodes and parses DER (`Der.sequence([...])`, `Der.oid("2.5.4.3")`, `Der.parse(bytes)`).
+
 ## More
 
 - [README.md](https://github.com/documonster/documonster/blob/main/README.md) — every module, with links to its own README

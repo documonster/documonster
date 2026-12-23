@@ -1026,14 +1026,13 @@ export function mergeCellsWithoutStyle(ws: WorksheetData, ...cells: RangeInput[]
  * keeps that too (see `mergeCellsOf`). What the XLSX, XLSB and `.xls` readers apply a sheet's merges with.
  */
 export function mergeCellsAsRead(ws: WorksheetData, ...cells: RangeInput[]): void {
-  _mergeCellsInternal(ws, rangeCreate(cells), true, undefined, true);
+  _mergeCellsInternal(ws, rangeCreate(cells), true, true);
 }
 
 function _mergeCellsInternal(
   ws: WorksheetData,
   dimensions: RangeData,
   ignoreStyle?: boolean,
-  reserve?: (cells: number) => void,
   keepValues?: boolean
 ): void {
   // check cells aren't already merged — through a row-band index, so n merges cost n lookups rather than n² checks
@@ -1041,7 +1040,7 @@ function _mergeCellsInternal(
     throw new ExcelMergeConflictError();
   }
 
-  const master = mergeCellsOf(ws, dimensions, { ignoreStyle, reserve, keepValues });
+  const master = mergeCellsOf(ws, dimensions, { ignoreStyle, keepValues });
 
   // index merge
   ws._merges[master.address] = dimensions;
@@ -1123,15 +1122,11 @@ export function mergeRangeWithoutStyle(ws: WorksheetData, range: RangeData): voi
 }
 
 /**
- * Merge `range` as `Worksheet.merge` does — for a range already checked — telling `reserve` first how many cells the
- * merge will make, so a reader can refuse one that would build more than it allows.
+ * Merge `range` as `Worksheet.merge` does — for a range already checked. `mergeCellCount` (`core/worksheet-core`) says
+ * how many cells it will make, for a reader that refuses merges that would build more than it allows.
  */
-export function mergeRangeReserving(
-  ws: WorksheetData,
-  range: RangeData,
-  reserve: (cells: number) => void
-): void {
-  _mergeCellsInternal(ws, range, false, reserve);
+export function mergeRange(ws: WorksheetData, range: RangeData): void {
+  _mergeCellsInternal(ws, range, false);
 }
 
 /**

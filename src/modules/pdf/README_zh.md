@@ -82,9 +82,8 @@ import { Pdf } from "documonster/pdf";
 ### 数字签名
 
 - **签名验证** —— `Pdf.verifySignatures(bytes)` 找出每个签名字段,逐一检查完整性(摘要、RSA、`/ByteRange`、是否覆盖整个文件)并报告其携带的证书 —— 不做信任评估;`Pdf.Signature.verify` 验证一个自行定位的签名
-- **签名创建** —— 创建 CMS SignedData 签名,带 ByteRange 占位符/回填
-- **ASN.1 DER 编解码** —— 解析和编码 ASN.1 结构(由验证和签名共享)
-- **X.509 证书** —— 从 DER 编码的证书中提取公钥
+- **签名创建** —— 创建 CMS SignedData 签名,带 ByteRange 占位符/回填(其 CMS 签名器即 `documonster/utils` 的 `Pkcs7.signDetached`,可对任意其他字节生成分离式签名)
+- **DER、X.509 与 CMS** —— 签名与验证所用的编解码、证书和 CMS 签名器位于 `documonster/utils`(`Der`、`X509`、`Pkcs7`)
 - **平台原生加密** —— 在 Node.js 上使用 `node:crypto`,在浏览器中使用 Web Crypto API
 
 ---
@@ -1299,7 +1298,7 @@ import { Pdf } from "documonster/pdf";
 | `pdf-reader.ts`        | 文本提取、元数据、图像、加密 PDF、选择性提取                                           |
 | `pdf-reader-stress.ts` | 大规模压力测试:数千个单元格、加密往返、基准测试                                        |
 | `pdf-builder.ts`       | PdfDocumentBuilder、PdfEditor、注释、表单、SVG 路径、书签、目录、PDF/A、合并、增量保存 |
-| `pdf-signatures.ts`    | 数字签名占位符、ASN.1 解析、签名验证                                                   |
+| `pdf-signatures.ts`    | 数字签名占位符、签名、签名验证                                                         |
 
 运行任意示例:
 

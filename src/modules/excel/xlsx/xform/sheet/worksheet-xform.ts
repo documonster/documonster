@@ -17,7 +17,15 @@ import {
   type KeptAttributes
 } from "@excel/core/kept-attributes";
 import { rangeCreate, rangeExpand } from "@excel/core/range";
-import { holdCells, type SheetHoldingLimits, startSheetHoldings } from "@excel/core/read-holdings";
+import {
+  finishSheetHoldings,
+  holdCells,
+  type RowTally,
+  type SheetHoldingLimits,
+  startRowTally,
+  startSheetHoldings,
+  tallyRow
+} from "@excel/core/read-holdings";
 import { StyledBlankRuns, takeStyledBlanks } from "@excel/core/styled-blanks";
 import { decodeCol, encodeCol } from "@excel/utils/address";
 import { colCache } from "@excel/utils/col-cache";
@@ -95,7 +103,7 @@ import { PageSetupXform } from "@excel/xlsx/xform/sheet/page-setup-xform";
 import { PictureXform } from "@excel/xlsx/xform/sheet/picture-xform";
 import { PrintOptionsXform } from "@excel/xlsx/xform/sheet/print-options-xform";
 import { RowBreaksXform } from "@excel/xlsx/xform/sheet/row-breaks-xform";
-import { RowXform, rowModelIsHeld } from "@excel/xlsx/xform/sheet/row-xform";
+import { type RowModel, RowXform, rowModelIsHeld } from "@excel/xlsx/xform/sheet/row-xform";
 import { SheetFormatPropertiesXform } from "@excel/xlsx/xform/sheet/sheet-format-properties-xform";
 import { SheetPropertiesXform } from "@excel/xlsx/xform/sheet/sheet-properties-xform";
 import { SheetProtectionXform } from "@excel/xlsx/xform/sheet/sheet-protection-xform";
@@ -445,14 +453,18 @@ function appendCommentCells(
 
 /**
  * Hold the sheet `reconcile` leaves — its rows, and the slots its merges will fill when it is loaded — to the read's
- * `maxRows` / `maxCols`, before anything is materialised. See `core/read-holdings`: counting `<row>` and `<c>` as they
- * were parsed missed every cell that arrives another way, a merge's above all.
+ * `maxRows` / `maxEmptyRows` / `maxCols`, before anything is materialised. See `core/read-holdings`: counting `<row>`
+ * and `<c>` as they were parsed missed every cell that arrives another way, a merge's above all.
  */
 function checkHoldings(
   model: { rows: ReconcileRowModel[]; mergeCells?: readonly string[] },
   limits: SheetHoldingLimits
 ): void {
-  if (limits.maxRows === undefined && limits.maxCols === undefined) {
+  if (
+    limits.maxRows === undefined &&
+    limits.maxEmptyRows === undefined &&
+    limits.maxCols === undefined
+  ) {
     return;
   }
   const byNumber = new Map(model.rows.map(row => [row.number, row]));
@@ -483,6 +495,7 @@ function checkHoldings(
       holdCells(holdings, range.row, range.col, range.row, range.col);
     }
   }
+  finishSheetHoldings(holdings);
 }
 
 /** A single cell's address as a `<c r>` spells it, which is the only form `attachAnnotations` matches. */
@@ -718,19 +731,23 @@ class WorkSheetXform extends BaseXform {
    */
   private readonly dataValidations = new DataValidationsXform();
 
-  /** The read's `maxRows` / `maxCols`, which `reconcile` holds the whole sheet to. */
+  /** The read's `maxRows` / `maxEmptyRows` / `maxCols`, which `reconcile` holds the whole sheet to. */
   private readonly limits: SheetHoldingLimits;
+
+  /** The rows of the sheet being parsed, counted to refuse one past the read's limits before it is all parsed. */
+  private rowTally?: RowTally;
 
   constructor(options?: {
     maxRows?: number;
+    maxEmptyRows?: number;
     maxCols?: number;
     ignoreNodes?: string[];
     blankCells?: "keep" | "collapse";
   }) {
     super();
 
-    const { maxRows, maxCols, ignoreNodes, blankCells } = options || {};
-    this.limits = { maxRows, maxCols };
+    const { maxRows, maxEmptyRows, maxCols, ignoreNodes, blankCells } = options || {};
+    this.limits = { maxRows, maxEmptyRows, maxCols };
     this.styledBlanks = blankCells === "collapse" ? new StyledBlankRuns() : undefined;
 
     this.ignoreNodes = ignoreNodes ?? [];
@@ -760,9 +777,7 @@ class WorkSheetXform extends BaseXform {
                 }
               })
         }),
-        maxItems: maxRows,
-        limit: "maxRows",
-        holds: rowModelIsHeld
+        admit: (row: RowModel) => this.admitRow(row)
       }),
       autoFilter: new AutoFilterXform(),
       sortState: new PreservedSubtreeXform(),
@@ -1762,6 +1777,19 @@ class WorkSheetXform extends BaseXform {
     xmlStream.closeNode();
   }
 
+  /**
+   * Whether `<sheetData>` keeps a parsed row ({@link rowModelIsHeld}), counting it — with a cell or without one —
+   * against the read's limits as it does. `reconcile` counts the sheet whole, the cells its merges and notes add
+   * included.
+   */
+  private admitRow(row: RowModel): boolean {
+    if (!rowModelIsHeld(row)) {
+      return false;
+    }
+    tallyRow(this.rowTally, row.number, row.cells.length > 0);
+    return true;
+  }
+
   parseOpen(node) {
     if (this.parser) {
       this.parser.parseOpen(node);
@@ -1772,6 +1800,7 @@ class WorkSheetXform extends BaseXform {
       Object.values(this.map).forEach((xform: BaseXform) => {
         xform.reset();
       });
+      this.rowTally = startRowTally(this.limits);
       this.namespaceAttributes = Object.fromEntries(
         Object.entries(node.attributes).filter(
           ([key]) => key.startsWith("xmlns:") && !(key in WorkSheetXform.WORKSHEET_ATTRIBUTES)

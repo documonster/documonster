@@ -181,6 +181,22 @@ describe("documonster/pdf namespace surface", () => {
     await expect(Pdf.sign(noPlaceholder, key, key)).rejects.toThrow(/ByteRange/);
   });
 
+  it("the deprecated Pdf.sign reports a certificate that is not DER as PdfStructureError", async () => {
+    const { dictString } = Pdf.Signature.buildDictPlaceholder();
+    const withPlaceholder = new TextEncoder().encode(
+      `%PDF-1.7\n1 0 obj\n${dictString}\nendobj\n%%EOF\n`
+    );
+    const { generateSelfSignedCertificate } =
+      await import("../examples/utils/self-signed-certificate");
+    const { privateKey } = await generateSelfSignedCertificate("Not DER");
+    const certificate = new Uint8Array([0x30, 0x05, 0x01]);
+    const error = await Pdf.sign(withPlaceholder, { certificate, privateKey }).catch(
+      (err: unknown) => err
+    );
+    expect(error).toBeInstanceOf(PdfMod.PdfStructureError);
+    expect(PdfMod.isPdfError(error)).toBe(true);
+  });
+
   it("error classes stay flat", () => {
     expect(typeof PdfMod.PdfError).toBe("function");
     expect(typeof PdfMod.isPdfError).toBe("function");

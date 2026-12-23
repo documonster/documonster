@@ -9,8 +9,8 @@ import { Cell, Column, Range, Row, Stream, Workbook, Worksheet } from "@excel";
 import { ExcelCsv } from "@excel/bridge/csv";
 import { ExcelMarkdown } from "@excel/bridge/markdown";
 import type { RangeData } from "@excel/core/range";
-import { mergeRangeReserving } from "@excel/core/worksheet";
-import type { WorksheetData } from "@excel/core/worksheet-core";
+import { mergeRange } from "@excel/core/worksheet";
+import { mergeCellCount, type WorksheetData } from "@excel/core/worksheet-core";
 import { iterateInterpretableRecords } from "@excel/xlsb/binary";
 import { recordSpec } from "@excel/xlsb/spec/records";
 import { describeWorkbook } from "@test/workbook-describe";
@@ -301,11 +301,51 @@ describe("a merge's reservation", () => {
     Cell.setValue(ws, "Z9", "outside");
     prepare(ws);
     const before = heldCells(ws);
-    let reserved: number | undefined;
-    mergeRangeReserving(ws, { top: 2, left: 2, bottom: 7, right: 6 } as RangeData, cells => {
-      reserved = cells;
-    });
-    expect(reserved).toBe(heldCells(ws) - before);
+    const range = { top: 2, left: 2, bottom: 7, right: 6 } as RangeData;
+    const counted = mergeCellCount(ws, range);
+    expect(heldCells(ws)).toBe(before);
+    mergeRange(ws, range);
+    expect(counted).toBe(heldCells(ws) - before);
+  });
+
+  it.each([
+    ["on an empty sheet", () => {}],
+    ["in a row held for its height", (ws: WorksheetData) => Row.setHeight(ws, 2, 30)],
+    ["in a formatted row", (ws: WorksheetData) => Row.setFont(ws, 2, { bold: true })],
+    ["in a formatted column", (ws: WorksheetData) => Column.setNumFmt(ws, "B", "0.0")]
+  ])("counts the master it makes when the sheet holds none, %s", (_, prepare) => {
+    // A merge always makes its master; a reader's budget counted only the slots it gave a cell.
+    const ws = Workbook.addWorksheet(Workbook.create(), "S");
+    prepare(ws);
+    const before = heldCells(ws);
+    const range = { top: 2, left: 2, bottom: 4, right: 3 } as RangeData;
+    const counted = mergeCellCount(ws, range);
+    mergeRange(ws, range);
+    expect(counted).toBe(heldCells(ws) - before);
+    expect(counted).toBeGreaterThan(0);
+  });
+
+  it("counts merges before any is made as each counts when it is made", () => {
+    // Formatted masters, formatted rows and columns, borders and cells of their own, across several merges: counted
+    // before any is made — as an HTML page's are — the total is what making them all adds.
+    const ws = Workbook.addWorksheet(Workbook.create(), "S");
+    Row.setFont(ws, 3, { bold: true });
+    Column.setNumFmt(ws, "F", "0%");
+    Cell.setValue(ws, "B2", "m");
+    Cell.setNumFmt(ws, "B2", "0.0");
+    Cell.setValue(ws, "E2", "n");
+    Cell.setValue(ws, "E5", 1);
+    Cell.setValue(ws, "H2", "o");
+    Cell.setBorder(ws, "I6", { right: { style: "thin" } });
+    const ranges = [
+      { top: 2, left: 2, bottom: 4, right: 3 },
+      { top: 2, left: 5, bottom: 7, right: 6 },
+      { top: 2, left: 8, bottom: 6, right: 9 }
+    ] as RangeData[];
+    const before = heldCells(ws);
+    const counted = ranges.reduce((n, range) => n + mergeCellCount(ws, range), 0);
+    ranges.forEach(range => mergeRange(ws, range));
+    expect(counted).toBe(heldCells(ws) - before);
   });
 });
 
