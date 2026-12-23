@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.36.0](https://github.com/documonster/documonster/compare/v0.35.0...v0.36.0) (2026-12-23)
+
+
+### ⚠ BREAKING CHANGES
+
+* maxEmptyRows for rows held only for a setting; Der, X509 and Pkcs7 in documonster/utils
+* **excel:** unmerge leaves nothing where nothing was held, the XLSX writer omits an unformatted covered `<c/>`, and a read's dimensions include its merges.
+
+### Features
+
+* MaxEmptyRows for rows held only for a setting; Der, X509 and Pkcs7 in documonster/utils ([bbd7d9e](https://github.com/documonster/documonster/commit/bbd7d9e914be24d8bdaaa391dbb53f62c84b2e61)), refs [#305](https://github.com/documonster/documonster/issues/305)
+
+
+### Bug Fixes
+
+* **excel:** A merge holds no cell for a covered slot with nothing of its own ([06745ab](https://github.com/documonster/documonster/commit/06745abbd58156e731b19af5ec8d50fc36af3817)), refs [#305](https://github.com/documonster/documonster/issues/305)
+* **vscode:** Add TypeScript SDK path to settings ([464a1c8](https://github.com/documonster/documonster/commit/464a1c8df00c830620d10dd7c3c8488817a4cffa))
+
 ## [0.35.0](https://github.com/documonster/documonster/compare/v0.34.0...v0.35.0) (2026-12-19)
 
 
