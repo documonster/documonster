@@ -154,8 +154,8 @@ export class CsvParserStream extends Transform {
   private chunkAborted: boolean = false;
 
   // Pre-processing flags
-  private beforeFirstChunkApplied: boolean = false;
-  private bomStripped: boolean = false;
+  /** Whether `beforeFirstChunk` and the BOM strip have run on the first text. */
+  private firstTextPrepared: boolean = false;
 
   // Stream control
   private toLineReached: boolean = false;
@@ -705,7 +705,7 @@ export class CsvParserStream extends Transform {
    * disagree.
    */
   private prepareFirstTextChunk(atEof = false): void {
-    if (this.bomStripped || (this.buffer === "" && !atEof)) {
+    if (this.firstTextPrepared || (this.buffer === "" && !atEof)) {
       return;
     }
 
@@ -714,8 +714,7 @@ export class CsvParserStream extends Transform {
       this.options.beforeFirstChunk,
       "new Csv.ParserStream"
     );
-    this.beforeFirstChunkApplied = true;
-    this.bomStripped = true;
+    this.firstTextPrepared = true;
 
     if (prepared === this.buffer) {
       return;

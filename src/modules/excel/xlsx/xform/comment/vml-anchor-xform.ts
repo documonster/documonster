@@ -22,7 +22,7 @@ interface RenderModel {
 
 // render the triangle in the cell for the comment
 class VmlAnchorXform extends BaseXform {
-  declare private text: string;
+  declare public text: string;
 
   constructor() {
     super();

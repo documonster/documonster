@@ -79,7 +79,6 @@ import type { ParseOpenTag, XmlSink } from "@xml/types";
 class RawXmlCapture {
   private depth = 0;
   private parts: string[] = [];
-  private rootTag = "";
   /** Track self-closing tags so the subsequent parseClose is skipped */
   private skipNextClose = false;
   /** Text views and the declarations the fragment needs — see `fragment-namespaces.ts`. */
@@ -93,7 +92,6 @@ class RawXmlCapture {
 
   start(node: ParseOpenTag): void {
     this.namespaces = new FragmentNamespaces();
-    this.rootTag = node.name;
     this.depth = 1;
     this.parts = [RawXmlCapture.tag(this.namespaces.open(node), ">")];
   }
@@ -539,8 +537,6 @@ class ChartSpaceXform extends BaseXform<ChartModel> {
   private rawCaptureContext: string | null = null;
   /** Whether we are currently inside c:plotArea during parsing */
   private insidePlotArea = false;
-  private rawSpPrXml: string | null = null;
-  private rawTxPrXml: string | null = null;
 
   get tag(): string {
     return "c:chartSpace";

@@ -606,7 +606,6 @@ function hasOverlay(page: PdfPageSnapshot): boolean {
  */
 export class PdfEditor {
   private _doc: PdfDocument;
-  private _password: string;
   private _pages: PdfEditorPage[] = [];
   /**
    * Pages added with {@link addPage} and {@link copyPagesFrom}, in the order they were added:
@@ -704,7 +703,6 @@ export class PdfEditor {
   private constructor(data: Uint8Array, options: EditorReadOptions) {
     this._doc = new PdfDocument(data);
     const password = options.password ?? "";
-    this._password = password;
     this._fontSettings = {
       disableFontAutoDiscovery: options.disableFontAutoDiscovery === true,
       preferSystemFonts: options.preferSystemFonts ? [...options.preferSystemFonts] : [],

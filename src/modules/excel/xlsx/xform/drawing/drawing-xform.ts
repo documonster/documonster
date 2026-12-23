@@ -46,7 +46,6 @@ class DrawingXform extends BaseXform<DrawingModel> {
   // mc:AlternateContent parse state
   private _inAlternateContent = false;
   private _acDepth = 0;
-  private _inChoice = false;
   private _inFallback = false;
   private _fallbackDepth = 0;
   private _choice: AlternateContentModel | undefined = undefined;
@@ -145,7 +144,6 @@ class DrawingXform extends BaseXform<DrawingModel> {
 
       case "mc:Choice":
         if (this._inAlternateContent) {
-          this._inChoice = true;
           this._choice = readChoice(node);
         }
         break;
@@ -233,15 +231,10 @@ class DrawingXform extends BaseXform<DrawingModel> {
             }
           }
           this._inAlternateContent = false;
-          this._inChoice = false;
           this._choice = undefined;
           this._fallbackParts = [];
           this._acDepth = 0;
         }
-        return true;
-
-      case "mc:Choice":
-        this._inChoice = false;
         return true;
 
       default:

@@ -3,7 +3,7 @@ import type { ParseOpenTag, XmlSink } from "@xml/types";
 
 class VmlProtectionXform extends BaseXform {
   declare private _model: { tag?: string };
-  declare private text: string;
+  declare public text: string;
 
   constructor(model?: { tag?: string }) {
     super();

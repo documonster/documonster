@@ -2243,11 +2243,6 @@ export class PdfDocumentBuilder {
     return this.setTextLanguage(language);
   }
 
-  /** @internal */
-  private _warn(message: string): void {
-    this._onWarning?.(message);
-  }
-
   /**
    * Enable PDF/A compliance output.
    *

@@ -251,7 +251,6 @@ function buildPreservedRawEntry(
 // oxlint-disable-next-line typescript/no-unsafe-declaration-merging
 export class ZipEditor {
   private readonly _remote: RemoteZipReader;
-  private readonly _reader: RandomAccessReader;
   private readonly _onWarning?: (warning: ZipEditWarning) => void;
 
   /** Original entries for quick lookup (never mutated). */
@@ -278,11 +277,7 @@ export class ZipEditor {
   };
   private readonly _stringCodec: ZipStringCodec;
 
-  private constructor(
-    input: { reader: RandomAccessReader; remote: RemoteZipReader },
-    options: ZipEditOptions
-  ) {
-    this._reader = input.reader;
+  private constructor(input: { remote: RemoteZipReader }, options: ZipEditOptions) {
     this._remote = input.remote;
 
     checkZipOptions("Archive.editZip", options);
@@ -369,7 +364,7 @@ export class ZipEditor {
       signal: options.signal,
       encoding: options.encoding
     });
-    return new ZipEditor({ reader, remote }, options);
+    return new ZipEditor({ remote }, options);
   }
 
   /**

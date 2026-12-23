@@ -83,9 +83,6 @@ class BrowserInflateRaw extends Duplex {
   private reading = false;
   private writeClosed = false;
   private _junkError = false;
-  private _bytesIn = 0;
-  private _bytesOut = 0;
-  private _readingDone = false;
   // Backpressure: when `push()` returns false, the reader loop parks on this
   // resolver. `_read()` (called by Node when the consumer wants more bytes)
   // resolves it so the loop continues. Without this, a slow consumer would
@@ -134,7 +131,6 @@ class BrowserInflateRaw extends Duplex {
       return;
     }
 
-    this._bytesIn += chunk.length;
     this._pendingWrites++;
 
     this.writer
@@ -206,8 +202,6 @@ class BrowserInflateRaw extends Duplex {
         if (done) {
           break;
         }
-        this._bytesOut += value.length;
-
         // Push to the Duplex's readable side. If the consumer is slow,
         // `push()` returns false; pause our reader-loop until the consumer
         // pulls. Without this, a fast WebStream decompressor could overrun
@@ -229,7 +223,6 @@ class BrowserInflateRaw extends Duplex {
         this.emit("error", toInflateError(e));
       }
     } finally {
-      this._readingDone = true;
       this._resolveReadingDone();
       // Signal end of readable side
       this.push(null);

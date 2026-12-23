@@ -284,7 +284,6 @@ class ContentInterpreter {
   // Text object state
   private textMatrix: number[] = [1, 0, 0, 1, 0, 0];
   private lineMatrix: number[] = [1, 0, 0, 1, 0, 0];
-  private inTextObject = false;
   // Form XObject recursion depth
   private formDepth = 0;
 
@@ -498,8 +497,7 @@ class ContentInterpreter {
       case "BT":
         this.beginText();
         break;
-      case "ET":
-        this.inTextObject = false;
+      case "ET": // End text object; the next BT resets the matrices
         break;
 
       // ---- Text Positioning ----
@@ -583,7 +581,6 @@ class ContentInterpreter {
   }
 
   private beginText(): void {
-    this.inTextObject = true;
     this.textMatrix = [1, 0, 0, 1, 0, 0];
     this.lineMatrix = [1, 0, 0, 1, 0, 0];
   }

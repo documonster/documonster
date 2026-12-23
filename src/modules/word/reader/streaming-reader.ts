@@ -912,8 +912,6 @@ class BodySubtreeBuilder {
 
   /** Element stack for the subtree currently under construction. */
   private _stack: XmlElement[] = [];
-  /** Depth within `<w:document>`: 0 = outside, 1 = body's children, etc. */
-  private _bodyDepth = -1;
   private _inBody = false;
   /** Depth of the elements open outside the body: 0 before the root, 1 inside it, … */
   private _outerDepth = 0;
@@ -1077,7 +1075,6 @@ class BodySubtreeBuilder {
         this._scopeAround(tag);
         this._inBody = true;
         this.sawBody = true;
-        this._bodyDepth = 0;
       } else if (tag.name === "w:body") {
         this.sawBody = true;
       }

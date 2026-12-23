@@ -10,16 +10,6 @@ interface NumFmtModel {
 
 // NumFmt encapsulates translation between number format and xlsx
 class NumFmtXform extends BaseXform {
-  declare private id?: number;
-  declare private formatCode?: string;
-
-  constructor(id?: number, formatCode?: string) {
-    super();
-
-    this.id = id;
-    this.formatCode = formatCode;
-  }
-
   get tag(): string {
     return "numFmt";
   }

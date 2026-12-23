@@ -402,7 +402,6 @@ class SaxParser {
   line: number = 1;
   /** 0-based column of the parser's current position (when `position` is on). */
   column: number = 0;
-  private positionAtNewLine: number = 0;
   /** Characters consumed before the chunk being read, or last read: `position` adds `i` to it. */
   private chunkPosition: number = 0;
 
@@ -774,7 +773,6 @@ class SaxParser {
     // Note: _closed is NOT reset here — it is managed by end() and write().
     this.line = 1;
     this.column = 0;
-    this.positionAtNewLine = 0;
     this.chunkPosition = 0;
     this.limit = 0;
     this.chunk = "";
@@ -1656,7 +1654,6 @@ class SaxParser {
         if (this.trackPosition) {
           this.line++;
           this.column = 0;
-          this.positionAtNewLine = this.position;
         }
         return NL;
       }
@@ -1666,7 +1663,6 @@ class SaxParser {
         if (this.trackPosition) {
           this.line++;
           this.column = 0;
-          this.positionAtNewLine = this.position;
         }
         return NL;
       }
@@ -2134,7 +2130,6 @@ class SaxParser {
         if (this.trackPosition) {
           this.line++;
           this.column = 0;
-          this.positionAtNewLine = this.position;
         }
         continue;
       }
@@ -2149,7 +2144,6 @@ class SaxParser {
         if (this.trackPosition) {
           this.line++;
           this.column = 0;
-          this.positionAtNewLine = this.position;
         }
         if (handler) {
           this.text += chunk.slice(start, this.prevI) + "\n";
@@ -2317,7 +2311,6 @@ class SaxParser {
           if (chunk.charCodeAt(k) === NL) {
             this.line++;
             this.column = 0;
-            this.positionAtNewLine = this.chunkPosition + k + 1;
           } else {
             this.column++;
           }
@@ -2859,7 +2852,6 @@ class SaxParser {
         if (code === NL && this.trackPosition) {
           this.line++;
           this.column = 0;
-          this.positionAtNewLine = this.position;
         } else if (this.trackPosition) {
           this.column++;
         }
@@ -2878,7 +2870,6 @@ class SaxParser {
         if (this.trackPosition) {
           this.line++;
           this.column = 0;
-          this.positionAtNewLine = this.position;
         }
         this.text += chunk.slice(start, this.prevI) + " ";
         start = this.i;

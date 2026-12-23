@@ -25,7 +25,6 @@ class ExtXform extends CompositeXform {
   declare public map: Record<string, BaseXform>;
   declare public model: ExtLstModel;
   declare private conditionalFormattings: ConditionalFormattingsExtXform;
-  declare private sparklineGroups: PreservedSubtreeXform;
   declare private dataValidations: DataValidationsXform;
 
   constructor() {
@@ -44,7 +43,7 @@ class ExtXform extends CompositeXform {
       //
       // Captured as a preserved subtree and handed to the same `parseSparklineGroups` the tests exercise,
       // rather than given a second SAX-based parser. Two parsers for one grammar is how the two drift.
-      "x14:sparklineGroups": (this.sparklineGroups = new PreservedSubtreeXform())
+      "x14:sparklineGroups": new PreservedSubtreeXform()
     };
   }
 

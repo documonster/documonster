@@ -181,7 +181,6 @@ class ChartsheetXform extends BaseXform<ChartsheetModel> {
     return CHARTSHEET_WRITER_NAMESPACES;
   }
 
-  private inSheetView = false;
   /**
    * Raw-capture state for elements the structured parser doesn't model.
    * When `parseOpen` sees one of the names in {@link RAW_CAPTURE_TAGS}
@@ -404,7 +403,6 @@ class ChartsheetXform extends BaseXform<ChartsheetModel> {
 
     switch (name) {
       case "sheetView":
-        this.inSheetView = true;
         if (this.model) {
           // Use the shared `xsd:boolean` parser — previously this
           // switch only accepted `"1"` and silently mapped `"true"`
@@ -575,9 +573,6 @@ class ChartsheetXform extends BaseXform<ChartsheetModel> {
     switch (name) {
       case "chartsheet":
         return false;
-      case "sheetView":
-        this.inSheetView = false;
-        return true;
       default:
         return true;
     }

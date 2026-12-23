@@ -456,7 +456,6 @@ class WorksheetWriter<TWorkbook = WorkbookWriterLike> {
   /** @deprecated Internal; not part of the public API. Removed in 1.0. */
   startedData: boolean;
   private _background?: { imageId?: number; rId?: string };
-  private _headerRowCount?: number;
   /** Watermark configuration */
   private _watermark: WatermarkOptions | null;
   /** The binary sheet part being written forward, when the target is XLSB. */
@@ -760,8 +759,8 @@ class WorksheetWriter<TWorkbook = WorkbookWriterLike> {
     this._writeAutoFilter();
     this._writeMergeCells();
 
-    // for some reason, Excel can't handle dimensions at the bottom of the file
-    // this._writeDimensions();
+    // No <dimension>: it must precede <sheetData>, the extent is not known until now, and Excel can't handle
+    // dimensions at the bottom of the file. The element is optional, so it is omitted.
 
     this._writeHyperlinks();
     this._writeConditionalFormatting();
@@ -830,12 +829,6 @@ class WorksheetWriter<TWorkbook = WorkbookWriterLike> {
   // set the columns from an array of column definitions.
   // Note: any headers defined will overwrite existing values.
   set columns(value: Partial<ColumnData>[]) {
-    // calculate max header row count
-    this._headerRowCount = value.reduce((pv, cv) => {
-      const headerCount = (cv.header && 1) || (Array.isArray(cv.header) && cv.header.length) || 0;
-      return Math.max(pv, headerCount);
-    }, 0);
-
     // construct Column objects
     let count = 1;
     const columns: ColumnData[] = (this._columns = []);
@@ -956,7 +949,11 @@ class WorksheetWriter<TWorkbook = WorkbookWriterLike> {
     }
   }
 
-  private _commitRow(cRow: RowData): void {
+  /**
+   * @internal The streaming hook `WorksheetData._commitRow` declares: core's `_commitRow` (behind `Row.commit`)
+   * dispatches to it, and its presence is how `streamingRows` and `surface/stream-targets.ts` recognise a writer.
+   */
+  _commitRow(cRow: RowData): void {
     // since rows must be written in order, we commit all rows up till and including cRow
     let found = false;
 
@@ -2246,12 +2243,6 @@ class WorksheetWriter<TWorkbook = WorkbookWriterLike> {
       xmlBuffer.addText(`<legacyDrawing r:id="${this._sheetCommentsWriter.vmlRelId}"/>`);
       this._sheetStream.write(xmlBuffer);
     }
-  }
-
-  private _writeDimensions(): void {
-    // for some reason, Excel can't handle dimensions at the bottom of the file
-    // and we don't know the dimensions until the commit, so don't write them.
-    // this._write('<dimension ref="' + this._dimensions + '"/>');
   }
 
   private _writeCloseWorksheet(): void {
