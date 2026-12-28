@@ -15,8 +15,12 @@
  *   depends on what that name is, now or after a later entry or extraction, so it is refused.
  *
  * Together they mean every link an extraction creates resolves inside the destination, so no
- * later entry or later extraction can use one to leave it. They do not defend against another
- * process changing the destination while an extraction runs.
+ * later entry or later extraction can use one to leave it. A TAR hard link is held to the
+ * same rule from the other side: it may only name a member below the root, reached through
+ * real directories, and only a regular file. Every refusal the archive itself can cause is
+ * made before anything is written (`refuseBeforeWriting` in `archive-file.ts`), so a refused
+ * extraction leaves the destination as it was. They do not defend against another process
+ * changing the destination while an extraction runs.
  *
  * @module
  */
@@ -84,15 +88,37 @@ function passDirectory(
   entryPath: string
 ): boolean {
   if (stats?.isSymbolicLink()) {
-    throw new ArchiveError(
-      `Path traversal detected: ${entryPath} ("${path.relative(guard.root, dir)}" is a symbolic link)`
-    );
+    throw linkOnPathError(guard, entryPath, dir);
   }
   if (!stats?.isDirectory()) {
     return false;
   }
   guard.realDirs.add(dir);
   return true;
+}
+
+function linkOnPathError(guard: ExtractGuard, entryPath: string, link: string): ArchiveError {
+  return new ArchiveError(
+    `Path traversal detected: ${entryPath} ("${path.relative(guard.root, link)}" is a symbolic link)`
+  );
+}
+
+/**
+ * Refuse an entry the archive places below one of its own symbolic links (`a -> sub` and
+ * `a/b`): once the link exists, writing the entry would go through it. `linkPaths` are the
+ * links the extraction will create; `dir` is as for {@link assertNoLinkOnPath}.
+ */
+export function assertNotBelowLinkEntry(
+  guard: ExtractGuard,
+  dir: string,
+  entryPath: string,
+  linkPaths: ReadonlySet<string>
+): void {
+  for (const current of directoriesBelowRoot(guard, dir)) {
+    if (linkPaths.has(current)) {
+      throw linkOnPathError(guard, entryPath, current);
+    }
+  }
 }
 
 /**
@@ -176,7 +202,29 @@ export function linkTargetRefusal(
     : outsideRefusal(linkTarget);
 }
 
-function needsClearing(existing: Stats | undefined, kind: "file" | "symlink"): boolean {
+/**
+ * Why a TAR hard link at `linkPath` to the archive member `linkname` must not be created, or
+ * `undefined` when `linkname` names a member below the root. A member name never needs `..`,
+ * and `link()` follows any symbolic link on the way, so `s/../x` could reach past the root
+ * while reading as `x`; the directories on the way are checked like any write's.
+ */
+export function hardLinkRefusal(
+  guard: ExtractGuard,
+  linkPath: string,
+  linkname: string
+): string | undefined {
+  const parts = linkname.split(path.sep === "\\" ? /[\\/]/ : "/");
+  const source = path.join(guard.root, linkname);
+  if (path.parse(linkname).root !== "" || parts.includes("..") || !isInside(guard, source)) {
+    return `Hard link target "${linkname}" is not a member path inside the extraction directory`;
+  }
+  if (source === linkPath || source === guard.root) {
+    return `Hard link target "${linkname}" is not another member of the archive`;
+  }
+  return undefined;
+}
+
+function needsClearing(existing: Stats | undefined, kind: "file" | "link"): boolean {
   if (!existing) {
     return false;
   }
@@ -185,13 +233,13 @@ function needsClearing(existing: Stats | undefined, kind: "file" | "symlink"): b
 
 /**
  * Clear an entry's own path of what writing there would go through or cannot replace: a link
- * for a file entry (writing would follow it), a link or a file for a link entry (`symlink()`
- * does not write over anything). The link is removed, never what it points to.
+ * for a file entry (writing would follow it), a link or a file for a link entry (neither
+ * `symlink()` nor `link()` writes over anything). A link is removed, never what it points to.
  */
 export async function clearEntryPath(
   targetPath: string,
   existing: Stats | undefined,
-  kind: "file" | "symlink"
+  kind: "file" | "link"
 ): Promise<void> {
   if (needsClearing(existing, kind)) {
     await unlinkFile(targetPath);
@@ -202,7 +250,7 @@ export async function clearEntryPath(
 export function clearEntryPathSync(
   targetPath: string,
   existing: Stats | undefined,
-  kind: "file" | "symlink"
+  kind: "file" | "link"
 ): void {
   if (needsClearing(existing, kind)) {
     unlinkFileSync(targetPath);

@@ -58,13 +58,16 @@ import type { ArchiveFormat } from "@archive/core/types";
 import type { AesKeyStrength } from "@archive/crypto/aes-format";
 import { aesEncryptedSize } from "@archive/crypto/aes-format";
 import { ZIP_CRYPTO_HEADER_SIZE } from "@archive/crypto/zip-crypto";
+import type { ExtractGuard } from "@archive/fs/extract-guard";
 import {
   assertEntryInside,
   assertNoLinkOnPath,
   assertNoLinkOnPathSync,
+  assertNotBelowLinkEntry,
   clearEntryPath,
   clearEntryPathSync,
   createExtractGuard,
+  hardLinkRefusal,
   linkTargetRefusal
 } from "@archive/fs/extract-guard";
 import type {
@@ -108,9 +111,10 @@ import {
 import { gzipTarStream, gzipTarSync } from "@archive/tar/gzip-tar-stream";
 import type { TarArchiveEntryOptions } from "@archive/tar/tar-archive";
 import { TarArchive, TarReader } from "@archive/tar/tar-archive";
+import type { TarType } from "@archive/tar/tar-constants";
 import { TAR_TYPE } from "@archive/tar/tar-constants";
 import type { TarEntryInfo } from "@archive/tar/tar-entry-info";
-import { isDirectory as isTarDirectory } from "@archive/tar/tar-entry-info";
+import { isDataEntry, isDirectory as isTarDirectory } from "@archive/tar/tar-entry-info";
 import { gunzipTarSync } from "@archive/tar/tar-gzip";
 import { parseTar, untarSync } from "@archive/tar/tar-parser";
 import type { ZipEntryRecord } from "@archive/unzip/zip-parser";
@@ -150,6 +154,8 @@ import {
   safeLinkStatsSync,
   createSymlink,
   createSymlinkSync,
+  createHardLink,
+  createHardLinkSync,
   chmod,
   chmodSync,
   supportsUnixPermissions
@@ -668,7 +674,7 @@ function shouldExtractCore(
       return true;
 
     case "error":
-      throw new ArchiveError(`File already exists: ${targetPath}`);
+      throw fileExistsError(targetPath);
 
     case "newer": {
       const stats = getStats();
@@ -730,6 +736,275 @@ function shouldReplace(
     targetPath,
     () => existing
   );
+}
+
+function fileExistsError(targetPath: string): ArchiveError {
+  return new ArchiveError(`File already exists: ${targetPath}`);
+}
+
+/**
+ * A path an extraction will touch, for the checks made before anything is written: a
+ * `"source"` is a file a hard link names, which is read through rather than written.
+ */
+interface PlannedPath {
+  entryPath: string;
+  path: string;
+  kind: "directory" | "file" | "symlink" | "source";
+}
+
+/** A link an extraction creates once its files and directories are written. */
+interface ExtractLink {
+  kind: "symlink" | "hardlink";
+  entryPath: string;
+  targetPath: string;
+  /** A symbolic link's target as stored, or the path of the file a hard link shares. */
+  link: string;
+  mtime: Date;
+}
+
+/** What creating an extraction's links needs from its options. */
+interface CreateLinksOptions {
+  overwrite: OverwriteStrategy;
+  signal: AbortSignal | undefined;
+  onWarning: WarningCallback;
+  /** Called for each link that was created. */
+  onCreated: (entryPath: string) => void;
+}
+
+function plannedLinkPaths(links: readonly ExtractLink[]): PlannedPath[] {
+  return links.flatMap(link => {
+    const own: PlannedPath = { entryPath: link.entryPath, path: link.targetPath, kind: "file" };
+    if (link.kind === "symlink") {
+      return [{ ...own, kind: "symlink" }];
+    }
+    return [own, { entryPath: link.entryPath, path: link.link, kind: "source" }];
+  });
+}
+
+/** A ZIP directory or file an extraction writes. */
+interface ZipExtractStep {
+  item: ZipExtractItem;
+  targetPath: string;
+}
+
+/** A TAR directory or file an extraction writes. */
+interface TarExtractStep {
+  v: TarViewEntry;
+  targetPath: string;
+}
+
+function zipPlannedPath({ item, targetPath }: ZipExtractStep): PlannedPath {
+  const kind = item.record.type === "directory" ? "directory" : "file";
+  return { entryPath: item.record.path, path: targetPath, kind };
+}
+
+function tarPlannedPath({ v, targetPath }: TarExtractStep): PlannedPath {
+  return { entryPath: v.name, path: targetPath, kind: v.isDirectory ? "directory" : "file" };
+}
+
+/** A TAR view entry's type and link name, which its header holds without reading any data. */
+function tarHeaderOf(v: TarViewEntry): { type?: TarType; linkname?: string } {
+  if (v.base) {
+    return v.base.info;
+  }
+  if (v.op?.type === "symlink") {
+    return { type: TAR_TYPE.SYMLINK, linkname: v.op.target };
+  }
+  return { type: v.found?.options.type, linkname: v.found?.options.linkname };
+}
+
+/** Where a planned path must be clear of links: a directory itself, anything else's parent. */
+function plannedDir(planned: PlannedPath): string {
+  return planned.kind === "directory" ? planned.path : path.dirname(planned.path);
+}
+
+function refusedByOverwrite(planned: PlannedPath, overwrite: OverwriteStrategy): boolean {
+  return overwrite === "error" && (planned.kind === "file" || planned.kind === "symlink");
+}
+
+/**
+ * Make every refusal the archive can cause before anything is written, so a refused
+ * extraction leaves the target directory as it was: a path through a symbolic link, already
+ * there or one the archive creates, and an existing file `overwrite: "error"` refuses.
+ */
+async function refuseBeforeWriting(
+  guard: ExtractGuard,
+  planned: readonly PlannedPath[],
+  overwrite: OverwriteStrategy
+): Promise<void> {
+  const linkPaths = new Set(planned.filter(p => p.kind === "symlink").map(p => p.path));
+  for (const p of planned) {
+    assertNotBelowLinkEntry(guard, plannedDir(p), p.entryPath, linkPaths);
+    await assertNoLinkOnPath(guard, plannedDir(p), p.entryPath);
+    if (refusedByOverwrite(p, overwrite) && (await safeLinkStats(p.path))) {
+      throw fileExistsError(p.path);
+    }
+  }
+}
+
+/** {@link refuseBeforeWriting}, synchronously. */
+function refuseBeforeWritingSync(
+  guard: ExtractGuard,
+  planned: readonly PlannedPath[],
+  overwrite: OverwriteStrategy
+): void {
+  const linkPaths = new Set(planned.filter(p => p.kind === "symlink").map(p => p.path));
+  for (const p of planned) {
+    assertNotBelowLinkEntry(guard, plannedDir(p), p.entryPath, linkPaths);
+    assertNoLinkOnPathSync(guard, plannedDir(p), p.entryPath);
+    if (refusedByOverwrite(p, overwrite) && safeLinkStatsSync(p.path)) {
+      throw fileExistsError(p.path);
+    }
+  }
+}
+
+/** A symbolic link entry to create, or `undefined` (with a warning) when its target is refused. */
+function planSymlink(
+  guard: ExtractGuard,
+  entryPath: string,
+  targetPath: string,
+  linkTarget: string,
+  mtime: Date,
+  onWarning: WarningCallback
+): ExtractLink | undefined {
+  const refusal = linkTargetRefusal(guard, targetPath, linkTarget);
+  if (refusal) {
+    emitExtractWarning(onWarning, entryPath, targetPath, new Error(refusal));
+    return undefined;
+  }
+  return { kind: "symlink", entryPath, targetPath, link: linkTarget, mtime };
+}
+
+/** A hard link entry to create, or `undefined` (with a warning) when what it names is refused. */
+function planHardLink(
+  guard: ExtractGuard,
+  entryPath: string,
+  targetPath: string,
+  linkname: string,
+  mtime: Date,
+  onWarning: WarningCallback
+): ExtractLink | undefined {
+  const refusal = hardLinkRefusal(guard, targetPath, linkname);
+  if (refusal) {
+    emitExtractWarning(onWarning, entryPath, targetPath, new Error(refusal));
+    return undefined;
+  }
+  return { kind: "hardlink", entryPath, targetPath, link: path.join(guard.root, linkname), mtime };
+}
+
+function notRegularFileWarning(guard: ExtractGuard, link: ExtractLink): Error {
+  return new Error(
+    `Hard link target "${path.relative(guard.root, link.link)}" is not a regular file in the extraction directory`
+  );
+}
+
+/**
+ * Create an extraction's links, in archive order, after its files and directories: a
+ * symbolic link may point at them, and a hard link needs the file it shares to exist.
+ */
+async function createLinks(
+  guard: ExtractGuard,
+  links: readonly ExtractLink[],
+  { overwrite, signal, onWarning, onCreated }: CreateLinksOptions
+): Promise<void> {
+  for (const link of links) {
+    if (signal?.aborted) {
+      throw createAbortError();
+    }
+    const { entryPath, targetPath } = link;
+    // A link the archive places on another's path was refused before writing; one whose
+    // name differs only in a way the file system ignores (case) is first seen here.
+    await assertNoLinkOnPath(guard, path.dirname(targetPath), entryPath);
+    if (link.kind === "hardlink") {
+      await assertNoLinkOnPath(guard, path.dirname(link.link), entryPath);
+      // Only a regular file: a hard link to a symbolic link would carry its target text to
+      // another directory, where it was never checked.
+      if (!(await safeLinkStats(link.link))?.isFile()) {
+        emitExtractWarning(onWarning, entryPath, targetPath, notRegularFileWarning(guard, link));
+        continue;
+      }
+    }
+    const existing = await safeLinkStats(targetPath);
+    if (!shouldReplace(existing, link.mtime, overwrite, targetPath)) {
+      continue;
+    }
+    if (
+      !(await tryFsOpWithWarning(
+        () => ensureDir(path.dirname(targetPath)),
+        onWarning,
+        entryPath,
+        targetPath
+      ))
+    ) {
+      continue;
+    }
+    const created = await tryFsOpWithWarning(
+      async () => {
+        await clearEntryPath(targetPath, existing, "link");
+        await (link.kind === "symlink"
+          ? createSymlink(link.link, targetPath)
+          : createHardLink(link.link, targetPath));
+      },
+      onWarning,
+      entryPath,
+      targetPath
+    );
+    if (created) {
+      onCreated(entryPath);
+    }
+  }
+}
+
+/** {@link createLinks}, synchronously. */
+function createLinksSync(
+  guard: ExtractGuard,
+  links: readonly ExtractLink[],
+  { overwrite, signal, onWarning, onCreated }: CreateLinksOptions
+): void {
+  for (const link of links) {
+    if (signal?.aborted) {
+      throw createAbortError();
+    }
+    const { entryPath, targetPath } = link;
+    assertNoLinkOnPathSync(guard, path.dirname(targetPath), entryPath);
+    if (link.kind === "hardlink") {
+      assertNoLinkOnPathSync(guard, path.dirname(link.link), entryPath);
+      if (!safeLinkStatsSync(link.link)?.isFile()) {
+        emitExtractWarning(onWarning, entryPath, targetPath, notRegularFileWarning(guard, link));
+        continue;
+      }
+    }
+    const existing = safeLinkStatsSync(targetPath);
+    if (!shouldReplace(existing, link.mtime, overwrite, targetPath)) {
+      continue;
+    }
+    if (
+      !tryFsOpWithWarningSync(
+        () => ensureDirSync(path.dirname(targetPath)),
+        onWarning,
+        entryPath,
+        targetPath
+      )
+    ) {
+      continue;
+    }
+    const created = tryFsOpWithWarningSync(
+      () => {
+        clearEntryPathSync(targetPath, existing, "link");
+        if (link.kind === "symlink") {
+          createSymlinkSync(link.link, targetPath);
+        } else {
+          createHardLinkSync(link.link, targetPath);
+        }
+      },
+      onWarning,
+      entryPath,
+      targetPath
+    );
+    if (created) {
+      onCreated(entryPath);
+    }
+  }
 }
 
 /**
@@ -3249,25 +3524,23 @@ export class ArchiveFile<F extends ArchiveFormat = "zip"> {
       onWarning
     } = options;
 
-    const resolvedTarget = path.resolve(targetDir);
-    const guard = createExtractGuard(resolvedTarget);
+    const guard = createExtractGuard(path.resolve(targetDir));
     const items = await this._zipExtractItems();
     const totalEntries = items.length;
     let extractedEntries = 0;
     let bytesWritten = 0;
     const effectivePassword = password ?? this._zip_password;
     const textDecoder = new TextDecoder();
+    const reportExtracted = (currentEntry: string): void => {
+      extractedEntries++;
+      onProgress?.({ currentEntry, totalEntries, extractedEntries, bytesWritten });
+    };
 
-    // Deferred symlinks - process after all files/dirs to ensure targets exist
-    const deferredSymlinks: Array<{
-      entry: ZipEntryRecord;
-      targetPath: string;
-      linkTarget: string;
-    }> = [];
-
-    for (let i = 0; i < items.length; i++) {
-      const { record: entry, read } = items[i]!;
-      // Check abort signal
+    // Plan what goes where; every refusal the archive can cause is made before anything is written.
+    const steps: ZipExtractStep[] = [];
+    const links: ExtractLink[] = [];
+    for (const item of items) {
+      const entry = item.record;
       if (signal?.aborted) {
         throw createAbortError();
       }
@@ -3277,12 +3550,46 @@ export class ArchiveFile<F extends ArchiveFormat = "zip"> {
         continue;
       }
 
-      const targetPath = path.join(resolvedTarget, entry.path);
+      const targetPath = path.join(guard.root, entry.path);
       assertEntryInside(guard, targetPath, entry.path);
+      if (entry.type !== "symlink") {
+        steps.push({ item, targetPath });
+        continue;
+      }
+      if (!createSymlinks) {
+        continue;
+      }
+      // The content of a symlink entry is its target
+      const data = await item.read(effectivePassword);
+      if (!data) {
+        continue;
+      }
+      const link = planSymlink(
+        guard,
+        entry.path,
+        targetPath,
+        textDecoder.decode(data),
+        entry.lastModified,
+        onWarning
+      );
+      if (link) {
+        links.push(link);
+      }
+    }
+    await refuseBeforeWriting(
+      guard,
+      [...steps.map(zipPlannedPath), ...plannedLinkPaths(links)],
+      overwrite
+    );
+
+    // Write directories and files in archive order, then the links that may point at them.
+    for (const { item, targetPath } of steps) {
+      const { record: entry, read } = item;
+      if (signal?.aborted) {
+        throw createAbortError();
+      }
 
       if (entry.type === "directory") {
-        // --- Directory ---
-        await assertNoLinkOnPath(guard, targetPath, entry.path);
         if (
           !(await tryFsOpWithWarning(
             () => ensureDir(targetPath),
@@ -3304,33 +3611,7 @@ export class ArchiveFile<F extends ArchiveFormat = "zip"> {
             targetPath
           );
         }
-      } else if (entry.type === "symlink") {
-        // --- Symlink ---
-        if (!createSymlinks) {
-          // Skip symlinks if disabled
-          continue;
-        }
-
-        // Extract symlink target (content of the entry is the link target path)
-        const data = await read(effectivePassword);
-        if (!data) {
-          continue;
-        }
-
-        const linkTarget = textDecoder.decode(data);
-
-        const refusal = linkTargetRefusal(guard, targetPath, linkTarget);
-        if (refusal) {
-          // Symlink may lead outside extraction directory - emit warning and skip
-          emitExtractWarning(onWarning, entry.path, targetPath, new Error(refusal));
-          continue;
-        }
-
-        // Defer symlink creation to ensure target exists
-        deferredSymlinks.push({ entry, targetPath, linkTarget });
       } else {
-        // --- Regular File ---
-        await assertNoLinkOnPath(guard, path.dirname(targetPath), entry.path);
         // Check overwrite strategy
         const existing = await safeLinkStats(targetPath);
         if (!shouldReplace(existing, entry.lastModified, overwrite, targetPath)) {
@@ -3352,12 +3633,10 @@ export class ArchiveFile<F extends ArchiveFormat = "zip"> {
         // Extract file content
         const data = await read(effectivePassword);
         if (data) {
-          let writeSuccess: boolean;
           try {
             await clearEntryPath(targetPath, existing, "file");
             await writeFileBytes(targetPath, data);
             bytesWritten += data.length;
-            writeSuccess = true;
           } catch (err) {
             if (isIgnorableFsError(err)) {
               emitExtractWarning(onWarning, entry.path, targetPath, err);
@@ -3366,95 +3645,33 @@ export class ArchiveFile<F extends ArchiveFormat = "zip"> {
             throw toFileError(targetPath, "write", err, "extracted");
           }
 
-          if (writeSuccess) {
-            // Set file permissions
-            if (preservePermissions) {
-              const fileMode = getEffectiveMode(entry.mode, "file");
-              await tryFsOpWithWarning(
-                () => chmod(targetPath, fileMode & 0o7777),
-                onWarning,
-                entry.path,
-                targetPath
-              );
-            }
+          // Set file permissions
+          if (preservePermissions) {
+            const fileMode = getEffectiveMode(entry.mode, "file");
+            await tryFsOpWithWarning(
+              () => chmod(targetPath, fileMode & 0o7777),
+              onWarning,
+              entry.path,
+              targetPath
+            );
+          }
 
-            // Set timestamps
-            if (preserveTimestamps) {
-              await tryFsOpWithWarning(
-                () => setFileTime(targetPath, entry.lastModified),
-                onWarning,
-                entry.path,
-                targetPath
-              );
-            }
+          // Set timestamps
+          if (preserveTimestamps) {
+            await tryFsOpWithWarning(
+              () => setFileTime(targetPath, entry.lastModified),
+              onWarning,
+              entry.path,
+              targetPath
+            );
           }
         }
       }
 
-      extractedEntries++;
-
-      // Report progress
-      if (onProgress) {
-        onProgress({
-          currentEntry: entry.path,
-          totalEntries,
-          extractedEntries,
-          bytesWritten
-        });
-      }
+      reportExtracted(entry.path);
     }
 
-    // Process deferred symlinks
-    for (let i = 0; i < deferredSymlinks.length; i++) {
-      const deferred = deferredSymlinks[i]!;
-      const { entry, targetPath, linkTarget } = deferred;
-      if (signal?.aborted) {
-        throw createAbortError();
-      }
-
-      await assertNoLinkOnPath(guard, path.dirname(targetPath), entry.path);
-      // Check overwrite strategy for symlink
-      const existing = await safeLinkStats(targetPath);
-      if (!shouldReplace(existing, entry.lastModified, overwrite, targetPath)) {
-        continue;
-      }
-
-      // Ensure parent directory exists
-      if (
-        !(await tryFsOpWithWarning(
-          () => ensureDir(path.dirname(targetPath)),
-          onWarning,
-          entry.path,
-          targetPath
-        ))
-      ) {
-        continue;
-      }
-
-      // Create symlink
-      const symlinkCreated = await tryFsOpWithWarning(
-        async () => {
-          await clearEntryPath(targetPath, existing, "symlink");
-          await createSymlink(linkTarget, targetPath);
-        },
-        onWarning,
-        entry.path,
-        targetPath
-      );
-
-      if (symlinkCreated) {
-        extractedEntries++;
-
-        if (onProgress) {
-          onProgress({
-            currentEntry: entry.path,
-            totalEntries,
-            extractedEntries,
-            bytesWritten
-          });
-        }
-      }
-    }
+    await createLinks(guard, links, { overwrite, signal, onWarning, onCreated: reportExtracted });
   }
 
   private _extractZipSync(targetDir: string, options: ExtractToOptions): void {
@@ -3470,40 +3687,69 @@ export class ArchiveFile<F extends ArchiveFormat = "zip"> {
       onWarning
     } = options;
 
-    const resolvedTarget = path.resolve(targetDir);
-    const guard = createExtractGuard(resolvedTarget);
+    const guard = createExtractGuard(path.resolve(targetDir));
     const items = this._zipExtractItemsSync();
     const totalEntries = items.length;
     let extractedEntries = 0;
     let bytesWritten = 0;
     const effectivePassword = password ?? this._zip_password;
     const textDecoder = new TextDecoder();
+    const reportExtracted = (currentEntry: string): void => {
+      extractedEntries++;
+      onProgress?.({ currentEntry, totalEntries, extractedEntries, bytesWritten });
+    };
 
-    // Deferred symlinks - process after all files/dirs to ensure targets exist
-    const deferredSymlinks: Array<{
-      entry: ZipEntryRecord;
-      targetPath: string;
-      linkTarget: string;
-    }> = [];
-
-    for (let i = 0; i < items.length; i++) {
-      const { record: entry, readSync } = items[i]!;
-      // Check abort signal
+    // Plan what goes where; every refusal the archive can cause is made before anything is written.
+    const steps: ZipExtractStep[] = [];
+    const links: ExtractLink[] = [];
+    for (const item of items) {
+      const entry = item.record;
       if (signal?.aborted) {
         throw createAbortError();
       }
 
-      // Apply filter
       if (filter && !filter(entry.path, entry.type === "directory")) {
         continue;
       }
 
-      const targetPath = path.join(resolvedTarget, entry.path);
+      const targetPath = path.join(guard.root, entry.path);
       assertEntryInside(guard, targetPath, entry.path);
+      if (entry.type !== "symlink") {
+        steps.push({ item, targetPath });
+        continue;
+      }
+      if (!createSymlinks) {
+        continue;
+      }
+      const data = item.readSync(effectivePassword);
+      if (!data) {
+        continue;
+      }
+      const link = planSymlink(
+        guard,
+        entry.path,
+        targetPath,
+        textDecoder.decode(data),
+        entry.lastModified,
+        onWarning
+      );
+      if (link) {
+        links.push(link);
+      }
+    }
+    refuseBeforeWritingSync(
+      guard,
+      [...steps.map(zipPlannedPath), ...plannedLinkPaths(links)],
+      overwrite
+    );
+
+    for (const { item, targetPath } of steps) {
+      const { record: entry, readSync } = item;
+      if (signal?.aborted) {
+        throw createAbortError();
+      }
 
       if (entry.type === "directory") {
-        // --- Directory ---
-        assertNoLinkOnPathSync(guard, targetPath, entry.path);
         if (
           !tryFsOpWithWarningSync(
             () => ensureDirSync(targetPath),
@@ -3515,7 +3761,6 @@ export class ArchiveFile<F extends ArchiveFormat = "zip"> {
           continue;
         }
 
-        // Set directory permissions
         if (preservePermissions) {
           const dirMode = getEffectiveMode(entry.mode, "directory");
           tryFsOpWithWarningSync(
@@ -3525,31 +3770,7 @@ export class ArchiveFile<F extends ArchiveFormat = "zip"> {
             targetPath
           );
         }
-      } else if (entry.type === "symlink") {
-        // --- Symlink ---
-        if (!createSymlinks) {
-          continue;
-        }
-
-        // Extract symlink target
-        const data = readSync(effectivePassword);
-        if (!data) {
-          continue;
-        }
-
-        const linkTarget = textDecoder.decode(data);
-
-        const refusal = linkTargetRefusal(guard, targetPath, linkTarget);
-        if (refusal) {
-          emitExtractWarning(onWarning, entry.path, targetPath, new Error(refusal));
-          continue;
-        }
-
-        // Defer symlink creation
-        deferredSymlinks.push({ entry, targetPath, linkTarget });
       } else {
-        // --- Regular File ---
-        assertNoLinkOnPathSync(guard, path.dirname(targetPath), entry.path);
         const existing = safeLinkStatsSync(targetPath);
         if (!shouldReplace(existing, entry.lastModified, overwrite, targetPath)) {
           continue;
@@ -3568,12 +3789,10 @@ export class ArchiveFile<F extends ArchiveFormat = "zip"> {
 
         const data = readSync(effectivePassword);
         if (data) {
-          let writeSuccess: boolean;
           try {
             clearEntryPathSync(targetPath, existing, "file");
             writeFileBytesSync(targetPath, data);
             bytesWritten += data.length;
-            writeSuccess = true;
           } catch (err) {
             if (isIgnorableFsError(err)) {
               emitExtractWarning(onWarning, entry.path, targetPath, err);
@@ -3582,89 +3801,31 @@ export class ArchiveFile<F extends ArchiveFormat = "zip"> {
             throw toFileError(targetPath, "write", err, "extracted");
           }
 
-          if (writeSuccess) {
-            if (preservePermissions) {
-              const fileMode = getEffectiveMode(entry.mode, "file");
-              tryFsOpWithWarningSync(
-                () => chmodSync(targetPath, fileMode & 0o7777),
-                onWarning,
-                entry.path,
-                targetPath
-              );
-            }
+          if (preservePermissions) {
+            const fileMode = getEffectiveMode(entry.mode, "file");
+            tryFsOpWithWarningSync(
+              () => chmodSync(targetPath, fileMode & 0o7777),
+              onWarning,
+              entry.path,
+              targetPath
+            );
+          }
 
-            if (preserveTimestamps) {
-              tryFsOpWithWarningSync(
-                () => setFileTimeSync(targetPath, entry.lastModified),
-                onWarning,
-                entry.path,
-                targetPath
-              );
-            }
+          if (preserveTimestamps) {
+            tryFsOpWithWarningSync(
+              () => setFileTimeSync(targetPath, entry.lastModified),
+              onWarning,
+              entry.path,
+              targetPath
+            );
           }
         }
       }
 
-      extractedEntries++;
-
-      if (onProgress) {
-        onProgress({
-          currentEntry: entry.path,
-          totalEntries,
-          extractedEntries,
-          bytesWritten
-        });
-      }
+      reportExtracted(entry.path);
     }
 
-    // Process deferred symlinks
-    for (let i = 0; i < deferredSymlinks.length; i++) {
-      const deferred = deferredSymlinks[i]!;
-      const { entry, targetPath, linkTarget } = deferred;
-      if (signal?.aborted) {
-        throw createAbortError();
-      }
-
-      assertNoLinkOnPathSync(guard, path.dirname(targetPath), entry.path);
-      const existing = safeLinkStatsSync(targetPath);
-      if (!shouldReplace(existing, entry.lastModified, overwrite, targetPath)) {
-        continue;
-      }
-
-      if (
-        !tryFsOpWithWarningSync(
-          () => ensureDirSync(path.dirname(targetPath)),
-          onWarning,
-          entry.path,
-          targetPath
-        )
-      ) {
-        continue;
-      }
-
-      const symlinkCreated = tryFsOpWithWarningSync(
-        () => {
-          clearEntryPathSync(targetPath, existing, "symlink");
-          createSymlinkSync(linkTarget, targetPath);
-        },
-        onWarning,
-        entry.path,
-        targetPath
-      );
-
-      if (symlinkCreated) {
-        extractedEntries++;
-
-        if (onProgress) {
-          onProgress({
-            currentEntry: entry.path,
-            totalEntries,
-            extractedEntries,
-            bytesWritten
-          });
-        }
-      }
-    }
+    createLinksSync(guard, links, { overwrite, signal, onWarning, onCreated: reportExtracted });
   }
 
   // =============================================================================
@@ -3829,44 +3990,100 @@ export class ArchiveFile<F extends ArchiveFormat = "zip"> {
   // Private Methods - TAR Extraction
   // =============================================================================
 
-  private async _extractTar(targetDir: string, options: ExtractToOptions): Promise<void> {
-    const resolvedTargetDir = path.resolve(targetDir);
-    const overwrite = options.overwrite ?? "overwrite";
-    const { filter, signal, onProgress, onWarning } = options;
-    const preserveTimestamps = options.preserveTimestamps ?? true;
-    const view = await this._tarViewAsync();
-    const guard = createExtractGuard(resolvedTargetDir);
-
-    let extractedEntries = 0;
-    let bytesWritten = 0;
-    try {
-      await ensureDir(resolvedTargetDir);
-    } catch (error) {
-      throw toFileError(resolvedTargetDir, "write", error, "extracted");
-    }
-
+  /**
+   * What extracting a TAR view writes where, from the entries' headers alone: directories and
+   * files in archive order, and the links to create after them. An entry nothing can extract
+   * safely, or a type that is not extracted, is left out with a warning.
+   */
+  private _planTarExtraction(
+    guard: ExtractGuard,
+    view: Map<string, TarViewEntry>,
+    options: ExtractToOptions
+  ): { steps: TarExtractStep[]; links: ExtractLink[] } {
+    const { filter, signal, createSymlinks = true, onWarning } = options;
+    const steps: TarExtractStep[] = [];
+    const links: ExtractLink[] = [];
     for (const v of view.values()) {
       if (signal?.aborted) {
         throw createAbortError();
       }
-      const entryPath = v.name;
-      const targetPath = path.resolve(resolvedTargetDir, entryPath);
-      assertEntryInside(guard, targetPath, entryPath);
-      if (filter && !filter(entryPath, v.isDirectory)) {
+      const targetPath = path.resolve(guard.root, v.name);
+      assertEntryInside(guard, targetPath, v.name);
+      if (filter && !filter(v.name, v.isDirectory)) {
         continue;
       }
 
+      const { type, linkname = "" } = tarHeaderOf(v);
+      if (v.isDirectory || isDataEntry(type)) {
+        steps.push({ v, targetPath });
+        continue;
+      }
+      // A link's header is all it holds, so reading its mtime reads no data.
+      const mtime = (): Date => this._tarInfoOf(v, () => this._tarEntryOfSync(v)).mtime;
+      let link: ExtractLink | undefined;
+      if (type === TAR_TYPE.SYMLINK) {
+        if (!createSymlinks) {
+          continue;
+        }
+        link = planSymlink(guard, v.name, targetPath, linkname, mtime(), onWarning);
+      } else if (type === TAR_TYPE.HARD_LINK) {
+        link = planHardLink(guard, v.name, targetPath, linkname, mtime(), onWarning);
+      } else {
+        emitExtractWarning(
+          onWarning,
+          v.name,
+          targetPath,
+          new Error(`TAR entry type "${type}" (a device or FIFO) is not extracted`)
+        );
+      }
+      if (link) {
+        links.push(link);
+      }
+    }
+    return { steps, links };
+  }
+
+  private async _extractTar(targetDir: string, options: ExtractToOptions): Promise<void> {
+    const guard = createExtractGuard(path.resolve(targetDir));
+    const overwrite = options.overwrite ?? "overwrite";
+    const { signal, onProgress, onWarning } = options;
+    const preserveTimestamps = options.preserveTimestamps ?? true;
+    const view = await this._tarViewAsync();
+
+    let extractedEntries = 0;
+    let bytesWritten = 0;
+    const reportExtracted = (currentEntry: string): void => {
+      extractedEntries++;
+      onProgress?.({ currentEntry, totalEntries: view.size, extractedEntries, bytesWritten });
+    };
+
+    // Every refusal the archive can cause is made before anything is written.
+    const { steps, links } = this._planTarExtraction(guard, view, options);
+    await refuseBeforeWriting(
+      guard,
+      [...steps.map(tarPlannedPath), ...plannedLinkPaths(links)],
+      overwrite
+    );
+    try {
+      await ensureDir(guard.root);
+    } catch (error) {
+      throw toFileError(guard.root, "write", error, "extracted");
+    }
+
+    for (const { v, targetPath } of steps) {
+      if (signal?.aborted) {
+        throw createAbortError();
+      }
+
       if (v.isDirectory) {
-        await assertNoLinkOnPath(guard, targetPath, entryPath);
         if (
-          !(await tryFsOpWithWarning(() => ensureDir(targetPath), onWarning, entryPath, targetPath))
+          !(await tryFsOpWithWarning(() => ensureDir(targetPath), onWarning, v.name, targetPath))
         ) {
           continue;
         }
       } else {
         const entry = await this._tarEntryOf(v);
         const mtime = this._tarInfoOf(v, () => entry).mtime;
-        await assertNoLinkOnPath(guard, path.dirname(targetPath), entryPath);
         const existing = await safeLinkStats(targetPath);
 
         if (shouldReplace(existing, mtime, overwrite, targetPath)) {
@@ -3877,7 +4094,7 @@ export class ArchiveFile<F extends ArchiveFormat = "zip"> {
             bytesWritten += entry.data.length;
           } catch (err) {
             if (isIgnorableFsError(err)) {
-              emitExtractWarning(onWarning, entryPath, targetPath, err);
+              emitExtractWarning(onWarning, v.name, targetPath, err);
               continue;
             }
             throw toFileError(targetPath, "write", err, "extracted");
@@ -3886,61 +4103,59 @@ export class ArchiveFile<F extends ArchiveFormat = "zip"> {
             await tryFsOpWithWarning(
               () => setFileTime(targetPath, mtime),
               onWarning,
-              entryPath,
+              v.name,
               targetPath
             );
           }
         }
       }
 
-      extractedEntries++;
-      onProgress?.({
-        currentEntry: entryPath,
-        totalEntries: view.size,
-        extractedEntries,
-        bytesWritten
-      });
+      reportExtracted(v.name);
     }
+
+    await createLinks(guard, links, { overwrite, signal, onWarning, onCreated: reportExtracted });
   }
 
   private _extractTarSync(targetDir: string, options: ExtractToOptions): void {
-    const resolvedTargetDir = path.resolve(targetDir);
+    const guard = createExtractGuard(path.resolve(targetDir));
     const overwrite = options.overwrite ?? "overwrite";
-    const { filter, signal, onProgress, onWarning } = options;
+    const { signal, onProgress, onWarning } = options;
     const preserveTimestamps = options.preserveTimestamps ?? true;
     const view = this._tarViewSync();
-    const guard = createExtractGuard(resolvedTargetDir);
 
     let extractedEntries = 0;
     let bytesWritten = 0;
+    const reportExtracted = (currentEntry: string): void => {
+      extractedEntries++;
+      onProgress?.({ currentEntry, totalEntries: view.size, extractedEntries, bytesWritten });
+    };
+
+    const { steps, links } = this._planTarExtraction(guard, view, options);
+    refuseBeforeWritingSync(
+      guard,
+      [...steps.map(tarPlannedPath), ...plannedLinkPaths(links)],
+      overwrite
+    );
     try {
-      ensureDirSync(resolvedTargetDir);
+      ensureDirSync(guard.root);
     } catch (error) {
-      throw toFileError(resolvedTargetDir, "write", error, "extracted");
+      throw toFileError(guard.root, "write", error, "extracted");
     }
 
-    for (const v of view.values()) {
+    for (const { v, targetPath } of steps) {
       if (signal?.aborted) {
         throw createAbortError();
       }
-      const entryPath = v.name;
-      const targetPath = path.resolve(resolvedTargetDir, entryPath);
-      assertEntryInside(guard, targetPath, entryPath);
-      if (filter && !filter(entryPath, v.isDirectory)) {
-        continue;
-      }
 
       if (v.isDirectory) {
-        assertNoLinkOnPathSync(guard, targetPath, entryPath);
         if (
-          !tryFsOpWithWarningSync(() => ensureDirSync(targetPath), onWarning, entryPath, targetPath)
+          !tryFsOpWithWarningSync(() => ensureDirSync(targetPath), onWarning, v.name, targetPath)
         ) {
           continue;
         }
       } else {
         const entry = this._tarEntryOfSync(v);
         const mtime = this._tarInfoOf(v, () => entry).mtime;
-        assertNoLinkOnPathSync(guard, path.dirname(targetPath), entryPath);
         const existing = safeLinkStatsSync(targetPath);
 
         if (shouldReplace(existing, mtime, overwrite, targetPath)) {
@@ -3951,7 +4166,7 @@ export class ArchiveFile<F extends ArchiveFormat = "zip"> {
             bytesWritten += entry.data.length;
           } catch (err) {
             if (isIgnorableFsError(err)) {
-              emitExtractWarning(onWarning, entryPath, targetPath, err);
+              emitExtractWarning(onWarning, v.name, targetPath, err);
               continue;
             }
             throw toFileError(targetPath, "write", err, "extracted");
@@ -3960,21 +4175,17 @@ export class ArchiveFile<F extends ArchiveFormat = "zip"> {
             tryFsOpWithWarningSync(
               () => setFileTimeSync(targetPath, mtime),
               onWarning,
-              entryPath,
+              v.name,
               targetPath
             );
           }
         }
       }
 
-      extractedEntries++;
-      onProgress?.({
-        currentEntry: entryPath,
-        totalEntries: view.size,
-        extractedEntries,
-        bytesWritten
-      });
+      reportExtracted(v.name);
     }
+
+    createLinksSync(guard, links, { overwrite, signal, onWarning, onCreated: reportExtracted });
   }
 }
 

@@ -327,7 +327,7 @@ export interface ExtractToOptions {
   preservePermissions?: boolean;
 
   /**
-   * Create symbolic links when extracting symlink entries (default: true).
+   * Create symbolic links when extracting symlink entries, ZIP or TAR (default: true).
    * When false, symlinks are skipped.
    * A link is created only if its target, read as text, stays inside the target directory
    * whatever is on disk: a `..` may only lead it and may not climb above the directory. Any

@@ -704,7 +704,12 @@ symbolic link already there — in a directory on its way (`link/x`, an `Archive
 own path (the link is replaced, never followed) — is refused. A symbolic link entry is created
 only if its target alone shows that it stays inside: a `..` may only lead it and may not climb
 above the directory, since after a name (`s/..`) it depends on what that name is, now or after a
-later extraction; anything else is skipped with an `onWarning`. Another process changing the
+later extraction; anything else is skipped with an `onWarning`. A refusal the archive causes —
+including an existing file under `overwrite: "error"` — is made before anything is written, so
+a refused extraction leaves the directory as it was; a failure of the file system itself (a
+full disk) can still stop it part way. A TAR hard link becomes a second name for the member it
+names, which must be a regular file below the directory when the link is made; a device or FIFO
+entry is not created and is reported with an `onWarning`. Another process changing the
 directory while it is extracted is not guarded against.
 
 The helpers it is built on — `Fs.glob`, `Fs.traverseDirectory`, `Fs.ensureDir`,

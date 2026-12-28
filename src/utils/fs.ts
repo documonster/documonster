@@ -730,6 +730,21 @@ export function createSymlinkSync(target: string, linkPath: string): void {
 }
 
 /**
+ * Create a hard link: a second name for an existing file.
+ *
+ * @param existingPath - The file the link shares
+ * @param linkPath - The path of the new name
+ */
+export async function createHardLink(existingPath: string, linkPath: string): Promise<void> {
+  await _fsp.link(existingPath, linkPath);
+}
+
+/** {@link createHardLink}, synchronously. */
+export function createHardLinkSync(existingPath: string, linkPath: string): void {
+  _fs.linkSync(existingPath, linkPath);
+}
+
+/**
  * Change file permissions (Unix mode).
  *
  * @param filePath - Path to the file
