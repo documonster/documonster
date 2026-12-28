@@ -305,7 +305,10 @@ export interface ArchiveStreamOperation {
  * Options for extracting files from an archive to disk.
  */
 export interface ExtractToOptions {
-  /** How to handle existing files (default: 'error') */
+  /**
+   * How to handle existing files (default: 'error'). A symbolic link at an entry's path is
+   * the existing file: it is replaced, never written through.
+   */
   overwrite?: OverwriteStrategy;
 
   /** Filter function to include/exclude entries */
@@ -326,6 +329,9 @@ export interface ExtractToOptions {
   /**
    * Create symbolic links when extracting symlink entries (default: true).
    * When false, symlinks are skipped.
+   * A link is created only if its target, read as text, stays inside the target directory
+   * whatever is on disk: a `..` may only lead it and may not climb above the directory. Any
+   * other link is skipped with a warning.
    * Note: Creating symlinks may require elevated permissions on some systems.
    */
   createSymlinks?: boolean;

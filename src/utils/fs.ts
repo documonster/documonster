@@ -509,6 +509,44 @@ export function safeStatsSync(filePath: string): nodeFs.Stats | undefined {
 }
 
 /**
+ * Get the stats of the path itself — a symbolic link is described, not followed — or
+ * `undefined` if nothing is there.
+ */
+export async function safeLinkStats(filePath: string): Promise<nodeFs.Stats | undefined> {
+  try {
+    return await _fsp.lstat(filePath);
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Synchronously get the stats of the path itself, not following a symbolic link, or
+ * `undefined` if nothing is there.
+ */
+export function safeLinkStatsSync(filePath: string): nodeFs.Stats | undefined {
+  try {
+    return _fs.lstatSync(filePath);
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Remove a file or a symbolic link; a link is removed itself, never what it points to.
+ */
+export async function unlinkFile(filePath: string): Promise<void> {
+  await _fsp.unlink(filePath);
+}
+
+/**
+ * Synchronously remove a file or a symbolic link (the link itself, not its target).
+ */
+export function unlinkFileSync(filePath: string): void {
+  _fs.unlinkSync(filePath);
+}
+
+/**
  * Read a file as Uint8Array.
  */
 export async function readFileBytes(filePath: string): Promise<Uint8Array<ArrayBuffer>> {

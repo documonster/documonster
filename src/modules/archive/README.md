@@ -698,6 +698,15 @@ async read has. A `.tgz` opened
 by path is written back gzip-compressed. `writeFile` refuses an existing file unless
 `overwrite` says otherwise, for TAR as for ZIP.
 
+`extractTo` keeps everything it writes inside the target directory on disk, not only in its
+path text. An entry whose name leaves the directory (`../x`), or that would be written through a
+symbolic link already there — in a directory on its way (`link/x`, an `ArchiveError`) or at its
+own path (the link is replaced, never followed) — is refused. A symbolic link entry is created
+only if its target alone shows that it stays inside: a `..` may only lead it and may not climb
+above the directory, since after a name (`s/..`) it depends on what that name is, now or after a
+later extraction; anything else is skipped with an `onWarning`. Another process changing the
+directory while it is extracted is not guarded against.
+
 The helpers it is built on — `Fs.glob`, `Fs.traverseDirectory`, `Fs.ensureDir`,
 `Fs.readFileBytes`, … — are published on the Node-only `Fs` namespace. A wrong argument is an
 `ArchiveArgumentError` naming the call and the parameter; what the file system then refuses

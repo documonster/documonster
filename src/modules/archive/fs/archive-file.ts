@@ -30,6 +30,7 @@
  * @module
  */
 
+import type { Stats } from "node:fs";
 import { createReadStream, createWriteStream } from "node:fs";
 import * as path from "node:path";
 
@@ -57,6 +58,15 @@ import type { ArchiveFormat } from "@archive/core/types";
 import type { AesKeyStrength } from "@archive/crypto/aes-format";
 import { aesEncryptedSize } from "@archive/crypto/aes-format";
 import { ZIP_CRYPTO_HEADER_SIZE } from "@archive/crypto/zip-crypto";
+import {
+  assertEntryInside,
+  assertNoLinkOnPath,
+  assertNoLinkOnPathSync,
+  clearEntryPath,
+  clearEntryPathSync,
+  createExtractGuard,
+  linkTargetRefusal
+} from "@archive/fs/extract-guard";
 import type {
   AddFileOptions,
   AddDirectoryOptions,
@@ -136,6 +146,8 @@ import {
   setFileTimeSync,
   safeStats,
   safeStatsSync,
+  safeLinkStats,
+  safeLinkStatsSync,
   createSymlink,
   createSymlinkSync,
   chmod,
@@ -484,15 +496,6 @@ function buildDirectoryEntry(
 }
 
 /**
- * Check for path traversal attack and throw if detected.
- */
-function assertNoPathTraversal(targetPath: string, baseDir: string, entryPath: string): void {
-  if (!targetPath.startsWith(baseDir + path.sep) && targetPath !== baseDir) {
-    throw new ArchiveError(`Path traversal detected: ${entryPath}`);
-  }
-}
-
-/**
  * Get effective Unix mode for extraction.
  * If the archive entry has no mode info (mode=0), returns sensible defaults.
  *
@@ -707,6 +710,25 @@ function shouldExtractSync(
   const exists = fileExistsSync(targetPath);
   return shouldExtractCore(exists, entryMtime, strategy, targetPath, () =>
     safeStatsSync(targetPath)
+  );
+}
+
+/**
+ * Whether extracting into a directory writes `targetPath`, judged on what is at that path
+ * itself: a link there is the existing entry, not the file it may point to (or fail to).
+ */
+function shouldReplace(
+  existing: Stats | undefined,
+  entryMtime: Date,
+  strategy: OverwriteStrategy,
+  targetPath: string
+): boolean {
+  return shouldExtractCore(
+    existing !== undefined,
+    entryMtime,
+    strategy,
+    targetPath,
+    () => existing
   );
 }
 
@@ -3228,6 +3250,7 @@ export class ArchiveFile<F extends ArchiveFormat = "zip"> {
     } = options;
 
     const resolvedTarget = path.resolve(targetDir);
+    const guard = createExtractGuard(resolvedTarget);
     const items = await this._zipExtractItems();
     const totalEntries = items.length;
     let extractedEntries = 0;
@@ -3255,10 +3278,11 @@ export class ArchiveFile<F extends ArchiveFormat = "zip"> {
       }
 
       const targetPath = path.join(resolvedTarget, entry.path);
-      assertNoPathTraversal(targetPath, resolvedTarget, entry.path);
+      assertEntryInside(guard, targetPath, entry.path);
 
       if (entry.type === "directory") {
         // --- Directory ---
+        await assertNoLinkOnPath(guard, targetPath, entry.path);
         if (
           !(await tryFsOpWithWarning(
             () => ensureDir(targetPath),
@@ -3295,19 +3319,10 @@ export class ArchiveFile<F extends ArchiveFormat = "zip"> {
 
         const linkTarget = textDecoder.decode(data);
 
-        // Validate symlink target doesn't escape the extraction directory
-        const resolvedLinkTarget = path.resolve(path.dirname(targetPath), linkTarget);
-        if (
-          !resolvedLinkTarget.startsWith(resolvedTarget + path.sep) &&
-          resolvedLinkTarget !== resolvedTarget
-        ) {
-          // Symlink points outside extraction directory - emit warning and skip
-          emitExtractWarning(
-            onWarning,
-            entry.path,
-            targetPath,
-            new Error(`Symlink target "${linkTarget}" points outside extraction directory`)
-          );
+        const refusal = linkTargetRefusal(guard, targetPath, linkTarget);
+        if (refusal) {
+          // Symlink may lead outside extraction directory - emit warning and skip
+          emitExtractWarning(onWarning, entry.path, targetPath, new Error(refusal));
           continue;
         }
 
@@ -3315,19 +3330,10 @@ export class ArchiveFile<F extends ArchiveFormat = "zip"> {
         deferredSymlinks.push({ entry, targetPath, linkTarget });
       } else {
         // --- Regular File ---
+        await assertNoLinkOnPath(guard, path.dirname(targetPath), entry.path);
         // Check overwrite strategy
-        let shouldWrite: boolean;
-        try {
-          shouldWrite = await shouldExtract(targetPath, entry.lastModified, overwrite);
-        } catch (err) {
-          if (isIgnorableFsError(err)) {
-            emitExtractWarning(onWarning, entry.path, targetPath, err);
-            continue;
-          }
-          throw toFileError(targetPath, "write", err, "extracted");
-        }
-
-        if (!shouldWrite) {
+        const existing = await safeLinkStats(targetPath);
+        if (!shouldReplace(existing, entry.lastModified, overwrite, targetPath)) {
           continue;
         }
 
@@ -3348,6 +3354,7 @@ export class ArchiveFile<F extends ArchiveFormat = "zip"> {
         if (data) {
           let writeSuccess: boolean;
           try {
+            await clearEntryPath(targetPath, existing, "file");
             await writeFileBytes(targetPath, data);
             bytesWritten += data.length;
             writeSuccess = true;
@@ -3405,19 +3412,10 @@ export class ArchiveFile<F extends ArchiveFormat = "zip"> {
         throw createAbortError();
       }
 
+      await assertNoLinkOnPath(guard, path.dirname(targetPath), entry.path);
       // Check overwrite strategy for symlink
-      let shouldWrite: boolean;
-      try {
-        shouldWrite = await shouldExtract(targetPath, entry.lastModified, overwrite);
-      } catch (err) {
-        if (isIgnorableFsError(err)) {
-          emitExtractWarning(onWarning, entry.path, targetPath, err);
-          continue;
-        }
-        throw toFileError(targetPath, "write", err, "extracted");
-      }
-
-      if (!shouldWrite) {
+      const existing = await safeLinkStats(targetPath);
+      if (!shouldReplace(existing, entry.lastModified, overwrite, targetPath)) {
         continue;
       }
 
@@ -3435,7 +3433,10 @@ export class ArchiveFile<F extends ArchiveFormat = "zip"> {
 
       // Create symlink
       const symlinkCreated = await tryFsOpWithWarning(
-        () => createSymlink(linkTarget, targetPath),
+        async () => {
+          await clearEntryPath(targetPath, existing, "symlink");
+          await createSymlink(linkTarget, targetPath);
+        },
         onWarning,
         entry.path,
         targetPath
@@ -3470,6 +3471,7 @@ export class ArchiveFile<F extends ArchiveFormat = "zip"> {
     } = options;
 
     const resolvedTarget = path.resolve(targetDir);
+    const guard = createExtractGuard(resolvedTarget);
     const items = this._zipExtractItemsSync();
     const totalEntries = items.length;
     let extractedEntries = 0;
@@ -3497,10 +3499,11 @@ export class ArchiveFile<F extends ArchiveFormat = "zip"> {
       }
 
       const targetPath = path.join(resolvedTarget, entry.path);
-      assertNoPathTraversal(targetPath, resolvedTarget, entry.path);
+      assertEntryInside(guard, targetPath, entry.path);
 
       if (entry.type === "directory") {
         // --- Directory ---
+        assertNoLinkOnPathSync(guard, targetPath, entry.path);
         if (
           !tryFsOpWithWarningSync(
             () => ensureDirSync(targetPath),
@@ -3536,18 +3539,9 @@ export class ArchiveFile<F extends ArchiveFormat = "zip"> {
 
         const linkTarget = textDecoder.decode(data);
 
-        // Validate symlink target doesn't escape the extraction directory
-        const resolvedLinkTarget = path.resolve(path.dirname(targetPath), linkTarget);
-        if (
-          !resolvedLinkTarget.startsWith(resolvedTarget + path.sep) &&
-          resolvedLinkTarget !== resolvedTarget
-        ) {
-          emitExtractWarning(
-            onWarning,
-            entry.path,
-            targetPath,
-            new Error(`Symlink target "${linkTarget}" points outside extraction directory`)
-          );
+        const refusal = linkTargetRefusal(guard, targetPath, linkTarget);
+        if (refusal) {
+          emitExtractWarning(onWarning, entry.path, targetPath, new Error(refusal));
           continue;
         }
 
@@ -3555,18 +3549,9 @@ export class ArchiveFile<F extends ArchiveFormat = "zip"> {
         deferredSymlinks.push({ entry, targetPath, linkTarget });
       } else {
         // --- Regular File ---
-        let shouldWrite: boolean;
-        try {
-          shouldWrite = shouldExtractSync(targetPath, entry.lastModified, overwrite);
-        } catch (err) {
-          if (isIgnorableFsError(err)) {
-            emitExtractWarning(onWarning, entry.path, targetPath, err);
-            continue;
-          }
-          throw toFileError(targetPath, "write", err, "extracted");
-        }
-
-        if (!shouldWrite) {
+        assertNoLinkOnPathSync(guard, path.dirname(targetPath), entry.path);
+        const existing = safeLinkStatsSync(targetPath);
+        if (!shouldReplace(existing, entry.lastModified, overwrite, targetPath)) {
           continue;
         }
 
@@ -3585,6 +3570,7 @@ export class ArchiveFile<F extends ArchiveFormat = "zip"> {
         if (data) {
           let writeSuccess: boolean;
           try {
+            clearEntryPathSync(targetPath, existing, "file");
             writeFileBytesSync(targetPath, data);
             bytesWritten += data.length;
             writeSuccess = true;
@@ -3639,18 +3625,9 @@ export class ArchiveFile<F extends ArchiveFormat = "zip"> {
         throw createAbortError();
       }
 
-      let shouldWrite: boolean;
-      try {
-        shouldWrite = shouldExtractSync(targetPath, entry.lastModified, overwrite);
-      } catch (err) {
-        if (isIgnorableFsError(err)) {
-          emitExtractWarning(onWarning, entry.path, targetPath, err);
-          continue;
-        }
-        throw toFileError(targetPath, "write", err, "extracted");
-      }
-
-      if (!shouldWrite) {
+      assertNoLinkOnPathSync(guard, path.dirname(targetPath), entry.path);
+      const existing = safeLinkStatsSync(targetPath);
+      if (!shouldReplace(existing, entry.lastModified, overwrite, targetPath)) {
         continue;
       }
 
@@ -3666,7 +3643,10 @@ export class ArchiveFile<F extends ArchiveFormat = "zip"> {
       }
 
       const symlinkCreated = tryFsOpWithWarningSync(
-        () => createSymlinkSync(linkTarget, targetPath),
+        () => {
+          clearEntryPathSync(targetPath, existing, "symlink");
+          createSymlinkSync(linkTarget, targetPath);
+        },
         onWarning,
         entry.path,
         targetPath
@@ -3855,6 +3835,7 @@ export class ArchiveFile<F extends ArchiveFormat = "zip"> {
     const { filter, signal, onProgress, onWarning } = options;
     const preserveTimestamps = options.preserveTimestamps ?? true;
     const view = await this._tarViewAsync();
+    const guard = createExtractGuard(resolvedTargetDir);
 
     let extractedEntries = 0;
     let bytesWritten = 0;
@@ -3870,12 +3851,13 @@ export class ArchiveFile<F extends ArchiveFormat = "zip"> {
       }
       const entryPath = v.name;
       const targetPath = path.resolve(resolvedTargetDir, entryPath);
-      assertNoPathTraversal(targetPath, resolvedTargetDir, entryPath);
+      assertEntryInside(guard, targetPath, entryPath);
       if (filter && !filter(entryPath, v.isDirectory)) {
         continue;
       }
 
       if (v.isDirectory) {
+        await assertNoLinkOnPath(guard, targetPath, entryPath);
         if (
           !(await tryFsOpWithWarning(() => ensureDir(targetPath), onWarning, entryPath, targetPath))
         ) {
@@ -3884,20 +3866,13 @@ export class ArchiveFile<F extends ArchiveFormat = "zip"> {
       } else {
         const entry = await this._tarEntryOf(v);
         const mtime = this._tarInfoOf(v, () => entry).mtime;
-        let shouldWrite: boolean;
-        try {
-          shouldWrite = await shouldExtract(targetPath, mtime, overwrite);
-        } catch (err) {
-          if (isIgnorableFsError(err)) {
-            emitExtractWarning(onWarning, entryPath, targetPath, err);
-            continue;
-          }
-          throw toFileError(targetPath, "write", err, "extracted");
-        }
+        await assertNoLinkOnPath(guard, path.dirname(targetPath), entryPath);
+        const existing = await safeLinkStats(targetPath);
 
-        if (shouldWrite) {
+        if (shouldReplace(existing, mtime, overwrite, targetPath)) {
           try {
             await ensureDir(path.dirname(targetPath));
+            await clearEntryPath(targetPath, existing, "file");
             await writeFileBytes(targetPath, entry.data);
             bytesWritten += entry.data.length;
           } catch (err) {
@@ -3934,6 +3909,7 @@ export class ArchiveFile<F extends ArchiveFormat = "zip"> {
     const { filter, signal, onProgress, onWarning } = options;
     const preserveTimestamps = options.preserveTimestamps ?? true;
     const view = this._tarViewSync();
+    const guard = createExtractGuard(resolvedTargetDir);
 
     let extractedEntries = 0;
     let bytesWritten = 0;
@@ -3949,12 +3925,13 @@ export class ArchiveFile<F extends ArchiveFormat = "zip"> {
       }
       const entryPath = v.name;
       const targetPath = path.resolve(resolvedTargetDir, entryPath);
-      assertNoPathTraversal(targetPath, resolvedTargetDir, entryPath);
+      assertEntryInside(guard, targetPath, entryPath);
       if (filter && !filter(entryPath, v.isDirectory)) {
         continue;
       }
 
       if (v.isDirectory) {
+        assertNoLinkOnPathSync(guard, targetPath, entryPath);
         if (
           !tryFsOpWithWarningSync(() => ensureDirSync(targetPath), onWarning, entryPath, targetPath)
         ) {
@@ -3963,20 +3940,13 @@ export class ArchiveFile<F extends ArchiveFormat = "zip"> {
       } else {
         const entry = this._tarEntryOfSync(v);
         const mtime = this._tarInfoOf(v, () => entry).mtime;
-        let shouldWrite: boolean;
-        try {
-          shouldWrite = shouldExtractSync(targetPath, mtime, overwrite);
-        } catch (err) {
-          if (isIgnorableFsError(err)) {
-            emitExtractWarning(onWarning, entryPath, targetPath, err);
-            continue;
-          }
-          throw toFileError(targetPath, "write", err, "extracted");
-        }
+        assertNoLinkOnPathSync(guard, path.dirname(targetPath), entryPath);
+        const existing = safeLinkStatsSync(targetPath);
 
-        if (shouldWrite) {
+        if (shouldReplace(existing, mtime, overwrite, targetPath)) {
           try {
             ensureDirSync(path.dirname(targetPath));
+            clearEntryPathSync(targetPath, existing, "file");
             writeFileBytesSync(targetPath, entry.data);
             bytesWritten += entry.data.length;
           } catch (err) {
