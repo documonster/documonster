@@ -703,7 +703,7 @@ path text:
 
 - An entry whose name leaves the directory (`../x`), or whose path runs through a symbolic link
   (`link/x`, whether the link was there already or comes from the archive), is an
-  `ArchiveError`.
+  `ArchiveError`. An entry `filter` leaves out is not written, so it is not refused either.
 - An entry never writes through what is at its own path: a symbolic link there, or a file that a
   hard link also names elsewhere, is replaced instead, so the link is not followed and the other
   name keeps its content.
@@ -716,6 +716,8 @@ path text:
   directory has; a device or FIFO entry is not created. Both are reported with an `onWarning`. A link that replaces something is
   made under a free name and renamed over it, so if the file system refuses the link, what was
   there stays.
+- `preservePermissions` applies an entry's read, write and execute bits, never setuid, setgid
+  or sticky, which could leave a program that runs as whoever extracted it.
 
 These refusals are made before anything is written, so a refused extraction leaves the
 directory as it was: a name that leaves it, a path through a link, a path that must be both a
@@ -723,7 +725,7 @@ file and a directory (in the archive, or on disk — a directory is never replac
 existing file or a second entry of one name under `overwrite: "error"`. What can only be found
 on writing can still stop an extraction part way: an entry that cannot be read (damaged data, a
 wrong password), a failure of the file system (a full disk), and two names it folds together
-(`A.txt`, `a.txt`). A ZIP directory's mode is applied after everything below it is written.
+(`A.txt`, `a.txt`). A directory's mode is applied after everything below it is written.
 Another process changing the directory while it is extracted is not guarded against.
 
 The helpers it is built on — `Fs.glob`, `Fs.traverseDirectory`, `Fs.ensureDir`,

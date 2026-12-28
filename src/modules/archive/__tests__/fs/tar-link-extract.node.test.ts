@@ -96,7 +96,7 @@ for (const [mode, extract] of modes) {
 
     it.each([
       ["../outside.txt", "not a member path"],
-      ["/etc/hosts", "not a member path"],
+      ["/etc/hosts", "is not one of the archive's files"],
       ["s/../f.txt", "not a member path"],
       ["h.txt", "not another member"],
       ["", "not another member"]
@@ -152,6 +152,16 @@ for (const [mode, extract] of modes) {
         ino
       ]);
       expect(contents(out)).toEqual(["f.txt", "h1", "h2"]);
+    });
+
+    it("reads a hard link's absolute target as below the directory, as a member's name", async () => {
+      const out = target();
+      const warnings = await extract(
+        hardLink(Archive.createTar().add("f.txt", "x"), "h.txt", "/f.txt"),
+        out
+      );
+      expect(warnings).toEqual([]);
+      expect(statSync(path.join(out, "h.txt")).ino).toBe(statSync(path.join(out, "f.txt")).ino);
     });
 
     it("refuses a hard link to a member after it, rather than to what is at its name", async () => {

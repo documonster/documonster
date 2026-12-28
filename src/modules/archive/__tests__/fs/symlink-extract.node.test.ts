@@ -22,7 +22,12 @@ import path from "node:path";
 
 import { Archive, ArchiveError } from "@archive";
 import type { ArchiveWarning, ExtractToOptions } from "@archive";
-import { createExtractGuard, linkTargetRefusal } from "@archive/fs/extract-guard";
+import {
+  createExtractGuard,
+  linkTargetRefusal,
+  writeEntryFile,
+  writeEntryFileSync
+} from "@archive/fs/extract-guard";
 import { afterAll, beforeEach, describe, expect, it } from "vitest";
 
 const dir = realpathSync(mkdtempSync(path.join(tmpdir(), "documonster-symlink-extract-")));
@@ -323,4 +328,25 @@ describe("linkTargetRefusal", () => {
     expect(linkTargetRefusal(guard, at("up"), "s\\..")).toContain("after a name");
     expect(linkTargetRefusal(guard, at("d\\l"), "..\\a")).toBeUndefined();
   });
+});
+
+describe.skipIf(process.platform === "win32")("writeEntryFile", () => {
+  const data = new TextEncoder().encode("WRITTEN");
+
+  it.each([false, true])(
+    "never writes through what takes a path it creates (sync: %s)",
+    async sync => {
+      const dir = realpathSync(mkdtempSync(path.join(tmpdir(), "documonster-write-entry-")));
+      const outside = path.join(dir, "outside.txt");
+      const target = path.join(dir, "f.txt");
+      // Taken by a dangling link after the path was planned as empty, and reported empty again.
+      symlinkSync(outside, target);
+      const write = sync
+        ? async () => writeEntryFileSync(target, data, "create", () => "create")
+        : () => writeEntryFile(target, data, "create", async () => "create");
+      await expect(write()).rejects.toThrow(/was taken again while being written/);
+      expect(existsSync(outside)).toBe(false);
+      rmSync(dir, { recursive: true, force: true });
+    }
+  );
 });

@@ -58,7 +58,7 @@ import type { ArchiveFormat } from "@archive/core/types";
 import type { AesKeyStrength } from "@archive/crypto/aes-format";
 import { aesEncryptedSize } from "@archive/crypto/aes-format";
 import { ZIP_CRYPTO_HEADER_SIZE } from "@archive/crypto/zip-crypto";
-import type { ExtractGuard, FileAction, PathClaims } from "@archive/fs/extract-guard";
+import type { EntryWrite, ExtractGuard, FileAction, PathClaims } from "@archive/fs/extract-guard";
 import {
   assertEntryInside,
   assertNoLinkOnPath,
@@ -513,19 +513,15 @@ function buildDirectoryEntry(
 }
 
 /**
- * Get effective Unix mode for extraction.
- * If the archive entry has no mode info (mode=0), returns sensible defaults.
- *
- * @param mode - The mode from the archive entry
- * @param kind - "file" or "directory"
- * @returns Effective mode with permission bits
+ * The mode an extraction gives what it writes: the entry's read, write and execute bits, or a
+ * default where the entry has none (a ZIP made on Windows). Setuid, setgid and sticky are
+ * never applied, as `unzip` and an unprivileged `tar` do not: an archive could otherwise leave
+ * a program that runs as whoever extracted it for anyone who can run it.
  */
 function getEffectiveMode(mode: number, kind: "file" | "directory"): number {
-  // Extract permission bits (lower 12 bits: rwx for owner/group/other + sticky/setuid/setgid)
-  const permBits = mode & 0o7777;
+  const permBits = mode & 0o777;
 
   if (permBits !== 0) {
-    // Entry has permission info
     return permBits;
   }
 
@@ -767,11 +763,8 @@ function fileExistsError(targetPath: string): ArchiveError {
  * writing it does at its path (`action`), so the write does not look again; a path another
  * entry also writes is left to be decided when it is written, after that entry.
  */
-interface PlannedPath {
-  entryPath: string;
-  targetPath: string;
+interface PlannedPath extends PlannedFile {
   kind: "directory" | "file";
-  action?: FileAction;
 }
 
 /**
@@ -794,15 +787,148 @@ interface CreateLinksOptions {
   overwrite: OverwriteStrategy;
   signal: AbortSignal | undefined;
   onWarning: WarningCallback;
-  /** Called for each link that was created. */
-  onCreated: (entryPath: string) => void;
+  /** Called for each link that was created, or that the overwrite strategy left as it was. */
+  onDone: (entryPath: string) => void;
 }
+
+/** What of a TAR header an extraction applies to what it writes. */
+type TarHeaderFields = Pick<TarEntryInfo, "mtime" | "mode">;
 
 /** A directory's mode from the archive, to apply after its contents are written. */
 interface DirectoryMode {
   entryPath: string;
   targetPath: string;
   mode: number;
+}
+
+/**
+ * What an extraction has seen, in each directory, of what creating a file removes from the
+ * mode it asks for: of the bits it has asked for (`known`), those removed (`removed`). That is
+ * the umask, or a default ACL of the directory instead — so it is learnt per directory, from a
+ * file created there, as the umask cannot be read without setting it for every thread. A file
+ * is created with its mode, so it needs no `chmod` once every bit of that mode is known to
+ * survive where it is.
+ */
+type CreatedModes = Map<string, { known: number; removed: number }>;
+
+/** Whether a file created in `dir` with `mode` has it; `undefined` if not yet known. */
+function createdWithMode(seen: CreatedModes, dir: string, mode: number): boolean | undefined {
+  const known = seen.get(dir);
+  return known && (mode & ~known.known) === 0 ? (mode & known.removed) === 0 : undefined;
+}
+
+function learnCreatedMode(
+  seen: CreatedModes,
+  dir: string,
+  mode: number,
+  created: Stats | undefined
+): void {
+  if (created) {
+    const known = seen.get(dir) ?? { known: 0, removed: 0 };
+    known.removed |= mode & ~created.mode;
+    known.known |= mode;
+    seen.set(dir, known);
+  }
+}
+
+/**
+ * Give a written file `mode`: one created with it has lost what the umask removes, and one
+ * written into an existing file keeps that file's mode (`keptMode`, where the checks before
+ * writing saw it).
+ */
+async function applyFileMode(
+  seen: CreatedModes,
+  targetPath: string,
+  mode: number,
+  written: Exclude<EntryWrite, false>,
+  keptMode: number | undefined,
+  onWarning: WarningCallback,
+  entryPath: string
+): Promise<void> {
+  if (written === "created") {
+    const dir = path.dirname(targetPath);
+    if (createdWithMode(seen, dir, mode) === undefined) {
+      learnCreatedMode(seen, dir, mode, await safeLinkStats(targetPath));
+    }
+    if (createdWithMode(seen, dir, mode)) {
+      return;
+    }
+  } else if (keptMode === mode) {
+    return;
+  }
+  await tryFsOpWithWarning(() => chmod(targetPath, mode), onWarning, entryPath, targetPath);
+}
+
+/** {@link applyFileMode}, synchronously. */
+function applyFileModeSync(
+  seen: CreatedModes,
+  targetPath: string,
+  mode: number,
+  written: Exclude<EntryWrite, false>,
+  keptMode: number | undefined,
+  onWarning: WarningCallback,
+  entryPath: string
+): void {
+  if (written === "created") {
+    const dir = path.dirname(targetPath);
+    if (createdWithMode(seen, dir, mode) === undefined) {
+      learnCreatedMode(seen, dir, mode, safeLinkStatsSync(targetPath));
+    }
+    if (createdWithMode(seen, dir, mode)) {
+      return;
+    }
+  } else if (keptMode === mode) {
+    return;
+  }
+  tryFsOpWithWarningSync(() => chmodSync(targetPath, mode), onWarning, entryPath, targetPath);
+}
+
+/** Make the target directory, which an extraction leaves even when it writes nothing into it. */
+async function ensureExtractRoot(guard: ExtractGuard): Promise<void> {
+  try {
+    await ensureDir(guard.root);
+  } catch (error) {
+    throw toFileError(guard.root, "write", error, "extracted");
+  }
+}
+
+/** {@link ensureExtractRoot}, synchronously. */
+function ensureExtractRootSync(guard: ExtractGuard): void {
+  try {
+    ensureDirSync(guard.root);
+  } catch (error) {
+    throw toFileError(guard.root, "write", error, "extracted");
+  }
+}
+
+/**
+ * Apply the directories' modes once everything below them is written, which a mode without
+ * write would refuse — children first, so a parent's cannot stop a child's.
+ */
+async function applyDirectoryModes(
+  dirs: DirectoryMode[],
+  onWarning: WarningCallback
+): Promise<void> {
+  for (const dir of deepestFirst(dirs)) {
+    await tryFsOpWithWarning(
+      () => chmod(dir.targetPath, getEffectiveMode(dir.mode, "directory")),
+      onWarning,
+      dir.entryPath,
+      dir.targetPath
+    );
+  }
+}
+
+/** {@link applyDirectoryModes}, synchronously. */
+function applyDirectoryModesSync(dirs: DirectoryMode[], onWarning: WarningCallback): void {
+  for (const dir of deepestFirst(dirs)) {
+    tryFsOpWithWarningSync(
+      () => chmodSync(dir.targetPath, getEffectiveMode(dir.mode, "directory")),
+      onWarning,
+      dir.entryPath,
+      dir.targetPath
+    );
+  }
 }
 
 /** Directories below one another, children first: a path is longer than its parent's. */
@@ -838,8 +964,8 @@ function tarHeaderOf(v: TarViewEntry): { type?: TarType; linkname?: string } {
  * and a directory, in the archive or on disk (a directory is never replaced); and an existing
  * file `overwrite: "error"` refuses, including another entry's. Two names a file system
  * folds together (`A.txt`, `a.txt`) are one path only on disk, so that collision is found
- * when the second is written. Records each file's {@link PlannedPath.action}; `mtimeOf` is
- * asked only when "newer" must compare with a directory there.
+ * when the second is written. Records each file's {@link PlannedFile.action}; `mtimeOf` is
+ * asked only when "newer" must compare with what is there.
  */
 async function refuseBeforeWriting<S extends PlannedPath>(
   guard: ExtractGuard,
@@ -852,10 +978,8 @@ async function refuseBeforeWriting<S extends PlannedPath>(
   // Nothing is written while planning, so one answer per directory serves all its entries:
   // whether it exists, as nothing is below a directory that does not.
   const dirExists = new Map<string, boolean>();
-  const plan = async (
-    p: { entryPath: string; targetPath: string; kind: "directory" | "file" | "symlink" },
-    mtime: () => Date | Promise<Date>
-  ): Promise<FileAction | undefined> => {
+  const onDisk: PlannedOnDisk = new Map();
+  const plan = async (p: PlannedFile, mtime: () => Date | Promise<Date>): Promise<void> => {
     const dir = p.kind === "directory" ? p.targetPath : path.dirname(p.targetPath);
     let exists = dirExists.get(dir);
     if (exists === undefined) {
@@ -864,36 +988,28 @@ async function refuseBeforeWriting<S extends PlannedPath>(
       dirExists.set(dir, exists);
     }
     if (p.kind === "directory") {
-      return undefined;
+      return;
     }
     const again = claimEntry(guard, claims, p.targetPath, p.kind, p.entryPath);
     // "skip" leaves whatever is there, so it asks only whether anything is — first of what a
     // link leads to, which is cheaper, then, where that is nothing, of the path itself, which a
     // dangling link is at.
     if (overwrite === "skip" && !again) {
-      const taken =
+      p.action =
         exists &&
-        ((await fileExists(p.targetPath)) || (await safeLinkStats(p.targetPath)) !== undefined);
-      return taken ? "leave" : "create";
+        ((await fileExists(p.targetPath)) || (await safeLinkStats(p.targetPath)) !== undefined)
+          ? "leave"
+          : "create";
+      return;
     }
     const existing = exists ? await safeLinkStats(p.targetPath) : undefined;
     const decision = overwriteDecision(again || existing !== undefined, overwrite, p.targetPath);
-    // "newer" compares with a file only when it is written (see plannedAction), so the entry's
-    // time is needed now only to refuse replacing a directory.
     const replace =
-      decision === "newer"
-        ? !existing?.isDirectory() || (await mtime()) > existing.mtime
-        : decision;
-    return plannedAction(
-      guard,
-      p,
-      existing,
-      replace,
-      again || (decision === "newer" && !!existing)
-    );
+      decision === "newer" ? existing === undefined || (await mtime()) > existing.mtime : decision;
+    planFile(guard, onDisk, p, existing, replace, again);
   };
   for (const step of steps) {
-    step.action = await plan(step, () => mtimeOf(step));
+    await plan(step, () => mtimeOf(step));
   }
   for (const link of links) {
     await plan(linkPlanned(link), () => link.mtime);
@@ -910,10 +1026,8 @@ function refuseBeforeWritingSync<S extends PlannedPath>(
 ): void {
   const claims: PathClaims = new Map();
   const dirExists = new Map<string, boolean>();
-  const plan = (
-    p: { entryPath: string; targetPath: string; kind: "directory" | "file" | "symlink" },
-    mtime: () => Date
-  ): FileAction | undefined => {
+  const onDisk: PlannedOnDisk = new Map();
+  const plan = (p: PlannedFile, mtime: () => Date): void => {
     const dir = p.kind === "directory" ? p.targetPath : path.dirname(p.targetPath);
     let exists = dirExists.get(dir);
     if (exists === undefined) {
@@ -922,28 +1036,27 @@ function refuseBeforeWritingSync<S extends PlannedPath>(
       dirExists.set(dir, exists);
     }
     if (p.kind === "directory") {
-      return undefined;
+      return;
     }
     const again = claimEntry(guard, claims, p.targetPath, p.kind, p.entryPath);
+    // "skip" leaves whatever is there, so it asks only whether anything is — first of what a
+    // link leads to, which is cheaper, then, where that is nothing, of the path itself, which a
+    // dangling link is at.
     if (overwrite === "skip" && !again) {
-      const taken =
-        exists && (fileExistsSync(p.targetPath) || safeLinkStatsSync(p.targetPath) !== undefined);
-      return taken ? "leave" : "create";
+      p.action =
+        exists && (fileExistsSync(p.targetPath) || safeLinkStatsSync(p.targetPath) !== undefined)
+          ? "leave"
+          : "create";
+      return;
     }
     const existing = exists ? safeLinkStatsSync(p.targetPath) : undefined;
     const decision = overwriteDecision(again || existing !== undefined, overwrite, p.targetPath);
     const replace =
-      decision === "newer" ? !existing?.isDirectory() || mtime() > existing.mtime : decision;
-    return plannedAction(
-      guard,
-      p,
-      existing,
-      replace,
-      again || (decision === "newer" && !!existing)
-    );
+      decision === "newer" ? existing === undefined || mtime() > existing.mtime : decision;
+    planFile(guard, onDisk, p, existing, replace, again);
   };
   for (const step of steps) {
-    step.action = plan(step, () => mtimeOf(step));
+    plan(step, () => mtimeOf(step));
   }
   for (const link of links) {
     plan(linkPlanned(link), () => link.mtime);
@@ -951,33 +1064,62 @@ function refuseBeforeWritingSync<S extends PlannedPath>(
 }
 
 /** What the checks before writing need of a link: a hard link is a file at its own path. */
-function linkPlanned(link: ExtractLink): {
-  entryPath: string;
-  targetPath: string;
-  kind: "file" | "symlink";
-} {
+function linkPlanned(link: ExtractLink): PlannedFile {
   const kind = link.kind === "symlink" ? "symlink" : "file";
   return { entryPath: link.entryPath, targetPath: link.targetPath, kind };
 }
 
+/** What the checks before writing plan for an entry: a step, or a link's stand-in. */
+interface PlannedFile {
+  entryPath: string;
+  targetPath: string;
+  kind: "directory" | "file" | "symlink";
+  /** What writing a file does at its path, or `undefined` to decide when it is written. */
+  action?: FileAction;
+  /** For a "write" action, the mode bits of the file there, which writing into it keeps. */
+  keptMode?: number;
+}
+
+/** The first entry planned at each file already on disk, by its inode. */
+type PlannedOnDisk = Map<number, PlannedFile>;
+
 /**
- * The action planned for an entry at a path holding `existing`, refusing to replace a
- * directory. One that depends on what an earlier entry may write there is decided only when
- * written (`whenWritten`), though what is on disk can still refuse it now: an entry at a path
- * another writes first, and a "newer" comparison with a file, which an earlier entry whose
- * name the file system folds into this one's (`A.txt`, `a.txt`) can make newer still.
+ * Plan an entry at a path holding `existing`, refusing to replace a directory. An entry whose
+ * path another entry also writes is decided only when written, as it finds what that one
+ * leaves: another of the same name (`again`), or one whose name the file system takes for the
+ * same file — two names it folds together (`A.txt`, `a.txt`), or two hard links — which is
+ * seen as one file on disk planned twice (`onDisk`).
  */
-function plannedAction(
+function planFile(
   guard: ExtractGuard,
-  p: { entryPath: string; targetPath: string },
+  onDisk: PlannedOnDisk,
+  p: PlannedFile,
   existing: Stats | undefined,
   replace: boolean,
-  whenWritten: boolean
-): FileAction | undefined {
+  again: boolean
+): void {
   if (replace && existing?.isDirectory()) {
     throw pathConflictError(guard, p.entryPath, p.targetPath, "is a directory");
   }
-  return whenWritten ? undefined : fileAction(existing, replace);
+  if (again) {
+    return;
+  }
+  if (existing) {
+    // By inode alone, as a number allocates nothing; one on another device is deferred too,
+    // which costs only a later look.
+    const first = onDisk.get(existing.ino);
+    if (first) {
+      first.action = first.keptMode = undefined;
+      return;
+    }
+    onDisk.set(existing.ino, p);
+  }
+  p.action = fileAction(existing, replace);
+  if (p.action === "write") {
+    // Every bit an entry's mode can say — setuid, setgid and sticky too, which it never sets
+    // and so must clear.
+    p.keptMode = existing!.mode & 0o7777;
+  }
 }
 
 /** A symbolic link entry to create, or `undefined` (with a warning) when its target is refused. */
@@ -1142,7 +1284,7 @@ function mayBeSameFile(existing: Stats | undefined): boolean {
 async function createLinks(
   guard: ExtractGuard,
   links: readonly ExtractLink[],
-  { overwrite, signal, onWarning, onCreated }: CreateLinksOptions
+  { overwrite, signal, onWarning, onDone }: CreateLinksOptions
 ): Promise<void> {
   for (const link of links) {
     if (signal?.aborted) {
@@ -1169,6 +1311,7 @@ async function createLinks(
     }
     const existing = await safeLinkStats(targetPath);
     if (!shouldReplace(existing, link.mtime, overwrite, targetPath)) {
+      onDone(entryPath);
       continue;
     }
     if (
@@ -1176,7 +1319,7 @@ async function createLinks(
       mayBeSameFile(existing) &&
       (await isSameFile(targetPath, link.sourcePath))
     ) {
-      onCreated(entryPath);
+      onDone(entryPath);
       continue;
     }
     if (
@@ -1196,7 +1339,7 @@ async function createLinks(
       targetPath
     );
     if (created) {
-      onCreated(entryPath);
+      onDone(entryPath);
     }
   }
 }
@@ -1205,7 +1348,7 @@ async function createLinks(
 function createLinksSync(
   guard: ExtractGuard,
   links: readonly ExtractLink[],
-  { overwrite, signal, onWarning, onCreated }: CreateLinksOptions
+  { overwrite, signal, onWarning, onDone }: CreateLinksOptions
 ): void {
   for (const link of links) {
     if (signal?.aborted) {
@@ -1228,6 +1371,7 @@ function createLinksSync(
     }
     const existing = safeLinkStatsSync(targetPath);
     if (!shouldReplace(existing, link.mtime, overwrite, targetPath)) {
+      onDone(entryPath);
       continue;
     }
     if (
@@ -1235,7 +1379,7 @@ function createLinksSync(
       mayBeSameFile(existing) &&
       isSameFileSync(targetPath, link.sourcePath)
     ) {
-      onCreated(entryPath);
+      onDone(entryPath);
       continue;
     }
     if (
@@ -1255,7 +1399,7 @@ function createLinksSync(
       targetPath
     );
     if (created) {
-      onCreated(entryPath);
+      onDone(entryPath);
     }
   }
 }
@@ -2429,22 +2573,23 @@ export class ArchiveFile<F extends ArchiveFormat = "zip"> {
   }
 
   /**
-   * The modification time a TAR write stores for a view entry, without reading its data: the
-   * header is built from its options alone, so the time is the writer's, to the second.
+   * The modification time and mode a TAR write stores for a view entry, without reading its
+   * data: the header is built from its options alone, so they are the writer's — the time to
+   * the second.
    */
-  private async _tarMtimeOf(v: TarViewEntry): Promise<Date> {
+  private async _tarHeaderOf(v: TarViewEntry): Promise<TarHeaderFields> {
     if (hasKnownTarInfo(v) || v.op?.type !== "file") {
-      return this._tarMtimeOfSync(v);
+      return this._tarHeaderOfSync(v);
     }
-    return this._tarMtimeFrom(v, this._tarOptionsOf(v, await safeStats(v.op.localPath)));
+    return this._tarHeaderFrom(v, this._tarOptionsOf(v, await safeStats(v.op.localPath)));
   }
 
-  /** {@link _tarMtimeOf}, synchronously. */
-  private _tarMtimeOfSync(v: TarViewEntry): Date {
+  /** {@link _tarHeaderOf}, synchronously. */
+  private _tarHeaderOfSync(v: TarViewEntry): TarHeaderFields {
     if (hasKnownTarInfo(v)) {
-      return this._tarInfoOf(v, () => this._tarEntryOfSync(v)).mtime;
+      return this._tarInfoOf(v, () => this._tarEntryOfSync(v));
     }
-    return this._tarMtimeFrom(v, this._tarOptionsOf(v, this._tarSourceStatsSync(v)));
+    return this._tarHeaderFrom(v, this._tarOptionsOf(v, this._tarSourceStatsSync(v)));
   }
 
   /** The stats a pending file's add options are built from, read from its source. */
@@ -2452,9 +2597,8 @@ export class ArchiveFile<F extends ArchiveFormat = "zip"> {
     return v.op?.type === "file" ? safeStatsSync(v.op.localPath) : undefined;
   }
 
-  private _tarMtimeFrom(v: TarViewEntry, options: TarArchiveEntryOptions): Date {
-    return infoOfPendingTarEntry(v.name, EMPTY_UINT8ARRAY, options, this._tar_options.modTime)
-      .mtime;
+  private _tarHeaderFrom(v: TarViewEntry, options: TarArchiveEntryOptions): TarHeaderFields {
+    return infoOfPendingTarEntry(v.name, EMPTY_UINT8ARRAY, options, this._tar_options.modTime);
   }
 
   private _tarFileOptions(
@@ -3845,6 +3989,7 @@ export class ArchiveFile<F extends ArchiveFormat = "zip"> {
     const links: ExtractLink[] = [];
     // Applied once everything below them is written, which a mode without write would refuse.
     const dirModes: DirectoryMode[] = [];
+    const createdModes: CreatedModes = new Map();
     for (const item of items) {
       const entry = item.record;
       if (signal?.aborted) {
@@ -3890,9 +4035,10 @@ export class ArchiveFile<F extends ArchiveFormat = "zip"> {
       overwrite,
       step => step.item.record.lastModified
     );
+    await ensureExtractRoot(guard);
 
     // Write directories and files in archive order, then the links that may point at them.
-    for (const { item, targetPath, action: planned } of steps) {
+    for (const { item, targetPath, action: planned, keptMode } of steps) {
       const { record: entry, read } = item;
       if (signal?.aborted) {
         throw createAbortError();
@@ -3923,6 +4069,7 @@ export class ArchiveFile<F extends ArchiveFormat = "zip"> {
         };
         const action = planned ?? (await decide());
         if (action === "leave") {
+          reportExtracted(entry.path);
           continue;
         }
 
@@ -3941,11 +4088,10 @@ export class ArchiveFile<F extends ArchiveFormat = "zip"> {
         // Extract file content
         const data = await read(effectivePassword);
         if (data) {
+          const mode = preservePermissions ? getEffectiveMode(entry.mode, "file") : undefined;
+          let written: EntryWrite;
           try {
-            if (!(await writeEntryFile(targetPath, data, action, decide))) {
-              continue;
-            }
-            bytesWritten += data.length;
+            written = await writeEntryFile(targetPath, data, action, decide, mode);
           } catch (err) {
             if (isIgnorableFsError(err)) {
               emitExtractWarning(onWarning, entry.path, targetPath, err);
@@ -3953,15 +4099,21 @@ export class ArchiveFile<F extends ArchiveFormat = "zip"> {
             }
             throw toFileError(targetPath, "write", err, "extracted");
           }
+          if (!written) {
+            reportExtracted(entry.path);
+            continue;
+          }
+          bytesWritten += data.length;
 
-          // Set file permissions
-          if (preservePermissions) {
-            const fileMode = getEffectiveMode(entry.mode, "file");
-            await tryFsOpWithWarning(
-              () => chmod(targetPath, fileMode & 0o7777),
+          if (mode !== undefined) {
+            await applyFileMode(
+              createdModes,
+              targetPath,
+              mode,
+              written,
+              keptMode,
               onWarning,
-              entry.path,
-              targetPath
+              entry.path
             );
           }
 
@@ -3980,15 +4132,8 @@ export class ArchiveFile<F extends ArchiveFormat = "zip"> {
       reportExtracted(entry.path);
     }
 
-    await createLinks(guard, links, { overwrite, signal, onWarning, onCreated: reportExtracted });
-    for (const dir of deepestFirst(dirModes)) {
-      await tryFsOpWithWarning(
-        () => chmod(dir.targetPath, getEffectiveMode(dir.mode, "directory")),
-        onWarning,
-        dir.entryPath,
-        dir.targetPath
-      );
-    }
+    await createLinks(guard, links, { overwrite, signal, onWarning, onDone: reportExtracted });
+    await applyDirectoryModes(dirModes, onWarning);
   }
 
   private _extractZipSync(targetDir: string, options: ExtractToOptions): void {
@@ -4021,6 +4166,7 @@ export class ArchiveFile<F extends ArchiveFormat = "zip"> {
     const links: ExtractLink[] = [];
     // Applied once everything below them is written, which a mode without write would refuse.
     const dirModes: DirectoryMode[] = [];
+    const createdModes: CreatedModes = new Map();
     for (const item of items) {
       const entry = item.record;
       if (signal?.aborted) {
@@ -4058,8 +4204,9 @@ export class ArchiveFile<F extends ArchiveFormat = "zip"> {
       }
     }
     refuseBeforeWritingSync(guard, steps, links, overwrite, step => step.item.record.lastModified);
+    ensureExtractRootSync(guard);
 
-    for (const { item, targetPath, action: planned } of steps) {
+    for (const { item, targetPath, action: planned, keptMode } of steps) {
       const { record: entry, readSync } = item;
       if (signal?.aborted) {
         throw createAbortError();
@@ -4090,6 +4237,7 @@ export class ArchiveFile<F extends ArchiveFormat = "zip"> {
         };
         const action = planned ?? decide();
         if (action === "leave") {
+          reportExtracted(entry.path);
           continue;
         }
 
@@ -4106,11 +4254,10 @@ export class ArchiveFile<F extends ArchiveFormat = "zip"> {
 
         const data = readSync(effectivePassword);
         if (data) {
+          const mode = preservePermissions ? getEffectiveMode(entry.mode, "file") : undefined;
+          let written: EntryWrite;
           try {
-            if (!writeEntryFileSync(targetPath, data, action, decide)) {
-              continue;
-            }
-            bytesWritten += data.length;
+            written = writeEntryFileSync(targetPath, data, action, decide, mode);
           } catch (err) {
             if (isIgnorableFsError(err)) {
               emitExtractWarning(onWarning, entry.path, targetPath, err);
@@ -4118,14 +4265,21 @@ export class ArchiveFile<F extends ArchiveFormat = "zip"> {
             }
             throw toFileError(targetPath, "write", err, "extracted");
           }
+          if (!written) {
+            reportExtracted(entry.path);
+            continue;
+          }
+          bytesWritten += data.length;
 
-          if (preservePermissions) {
-            const fileMode = getEffectiveMode(entry.mode, "file");
-            tryFsOpWithWarningSync(
-              () => chmodSync(targetPath, fileMode & 0o7777),
+          if (mode !== undefined) {
+            applyFileModeSync(
+              createdModes,
+              targetPath,
+              mode,
+              written,
+              keptMode,
               onWarning,
-              entry.path,
-              targetPath
+              entry.path
             );
           }
 
@@ -4143,15 +4297,8 @@ export class ArchiveFile<F extends ArchiveFormat = "zip"> {
       reportExtracted(entry.path);
     }
 
-    createLinksSync(guard, links, { overwrite, signal, onWarning, onCreated: reportExtracted });
-    for (const dir of deepestFirst(dirModes)) {
-      tryFsOpWithWarningSync(
-        () => chmodSync(dir.targetPath, getEffectiveMode(dir.mode, "directory")),
-        onWarning,
-        dir.entryPath,
-        dir.targetPath
-      );
-    }
+    createLinksSync(guard, links, { overwrite, signal, onWarning, onDone: reportExtracted });
+    applyDirectoryModesSync(dirModes, onWarning);
   }
 
   // =============================================================================
@@ -4333,14 +4480,14 @@ export class ArchiveFile<F extends ArchiveFormat = "zip"> {
       if (signal?.aborted) {
         throw createAbortError();
       }
-      const targetPath = path.resolve(guard.root, v.name);
-      assertEntryInside(guard, targetPath, v.name);
       if (filter && !filter(v.name, v.isDirectory)) {
         continue;
       }
+      const targetPath = path.join(guard.root, v.name);
+      assertEntryInside(guard, targetPath, v.name);
 
       const { type, linkname = "" } = tarHeaderOf(v);
-      const mtime = (): Date => this._tarMtimeOfSync(v);
+      const mtime = (): Date => this._tarHeaderOfSync(v).mtime;
       if (v.isDirectory) {
         steps.push({ v, entryPath: v.name, targetPath, kind: "directory" });
       } else if (type === TAR_TYPE.SYMLINK) {
@@ -4373,9 +4520,16 @@ export class ArchiveFile<F extends ArchiveFormat = "zip"> {
   private async _extractTar(targetDir: string, options: ExtractToOptions): Promise<void> {
     const guard = createExtractGuard(path.resolve(targetDir));
     const overwrite = options.overwrite ?? "overwrite";
-    const { signal, onProgress, onWarning } = options;
-    const preserveTimestamps = options.preserveTimestamps ?? true;
+    const {
+      signal,
+      onProgress,
+      onWarning,
+      preserveTimestamps = true,
+      preservePermissions = supportsUnixPermissions()
+    } = options;
     const view = await this._tarViewAsync();
+    const dirModes: DirectoryMode[] = [];
+    const createdModes: CreatedModes = new Map();
 
     let extractedEntries = 0;
     let bytesWritten = 0;
@@ -4386,14 +4540,16 @@ export class ArchiveFile<F extends ArchiveFormat = "zip"> {
 
     // Every refusal the archive can cause is made before anything is written.
     const { steps, links } = this._planTarExtraction(guard, view, options);
-    await refuseBeforeWriting(guard, steps, links, overwrite, step => this._tarMtimeOf(step.v));
-    try {
-      await ensureDir(guard.root);
-    } catch (error) {
-      throw toFileError(guard.root, "write", error, "extracted");
-    }
+    await refuseBeforeWriting(
+      guard,
+      steps,
+      links,
+      overwrite,
+      async step => (await this._tarHeaderOf(step.v)).mtime
+    );
+    await ensureExtractRoot(guard);
 
-    for (const { v, targetPath, action: planned } of steps) {
+    for (const { v, targetPath, action: planned, keptMode } of steps) {
       if (signal?.aborted) {
         throw createAbortError();
       }
@@ -4409,6 +4565,10 @@ export class ArchiveFile<F extends ArchiveFormat = "zip"> {
         ) {
           continue;
         }
+        if (preservePermissions) {
+          const { mode } = await this._tarHeaderOf(v);
+          dirModes.push({ entryPath: v.name, targetPath, mode });
+        }
       } else {
         // Decided before the entry is read, so one that is left is not read at all: a pending
         // file is not read from disk, nor a pending stream consumed.
@@ -4417,7 +4577,7 @@ export class ArchiveFile<F extends ArchiveFormat = "zip"> {
           const decision = overwriteDecision(existing !== undefined, overwrite, targetPath);
           return fileAction(
             existing,
-            decision === "newer" ? (await this._tarMtimeOf(v)) > existing!.mtime : decision
+            decision === "newer" ? (await this._tarHeaderOf(v)).mtime > existing!.mtime : decision
           );
         };
         const action = planned ?? (await decide());
@@ -4425,15 +4585,22 @@ export class ArchiveFile<F extends ArchiveFormat = "zip"> {
           reportExtracted(v.name);
           continue;
         }
+        if (
+          !(await tryFsOpWithWarning(
+            () => ensureRealDir(guard, path.dirname(targetPath)),
+            onWarning,
+            v.name,
+            targetPath
+          ))
+        ) {
+          continue;
+        }
         const entry = await this._tarEntryOf(v);
-        const mtime = this._tarInfoOf(v, () => entry).mtime;
+        const info = this._tarInfoOf(v, () => entry);
+        const mode = preservePermissions ? getEffectiveMode(info.mode, "file") : undefined;
+        let written: EntryWrite;
         try {
-          await ensureRealDir(guard, path.dirname(targetPath));
-          if (!(await writeEntryFile(targetPath, entry.data, action, decide))) {
-            reportExtracted(v.name);
-            continue;
-          }
-          bytesWritten += entry.data.length;
+          written = await writeEntryFile(targetPath, entry.data, action, decide, mode);
         } catch (err) {
           if (isIgnorableFsError(err)) {
             emitExtractWarning(onWarning, v.name, targetPath, err);
@@ -4441,9 +4608,17 @@ export class ArchiveFile<F extends ArchiveFormat = "zip"> {
           }
           throw toFileError(targetPath, "write", err, "extracted");
         }
+        if (!written) {
+          reportExtracted(v.name);
+          continue;
+        }
+        bytesWritten += entry.data.length;
+        if (mode !== undefined) {
+          await applyFileMode(createdModes, targetPath, mode, written, keptMode, onWarning, v.name);
+        }
         if (preserveTimestamps) {
           await tryFsOpWithWarning(
-            () => setFileTime(targetPath, mtime),
+            () => setFileTime(targetPath, info.mtime),
             onWarning,
             v.name,
             targetPath
@@ -4454,15 +4629,23 @@ export class ArchiveFile<F extends ArchiveFormat = "zip"> {
       reportExtracted(v.name);
     }
 
-    await createLinks(guard, links, { overwrite, signal, onWarning, onCreated: reportExtracted });
+    await createLinks(guard, links, { overwrite, signal, onWarning, onDone: reportExtracted });
+    await applyDirectoryModes(dirModes, onWarning);
   }
 
   private _extractTarSync(targetDir: string, options: ExtractToOptions): void {
     const guard = createExtractGuard(path.resolve(targetDir));
     const overwrite = options.overwrite ?? "overwrite";
-    const { signal, onProgress, onWarning } = options;
-    const preserveTimestamps = options.preserveTimestamps ?? true;
+    const {
+      signal,
+      onProgress,
+      onWarning,
+      preserveTimestamps = true,
+      preservePermissions = supportsUnixPermissions()
+    } = options;
     const view = this._tarViewSync();
+    const dirModes: DirectoryMode[] = [];
+    const createdModes: CreatedModes = new Map();
 
     let extractedEntries = 0;
     let bytesWritten = 0;
@@ -4472,14 +4655,16 @@ export class ArchiveFile<F extends ArchiveFormat = "zip"> {
     };
 
     const { steps, links } = this._planTarExtraction(guard, view, options);
-    refuseBeforeWritingSync(guard, steps, links, overwrite, step => this._tarMtimeOfSync(step.v));
-    try {
-      ensureDirSync(guard.root);
-    } catch (error) {
-      throw toFileError(guard.root, "write", error, "extracted");
-    }
+    refuseBeforeWritingSync(
+      guard,
+      steps,
+      links,
+      overwrite,
+      step => this._tarHeaderOfSync(step.v).mtime
+    );
+    ensureExtractRootSync(guard);
 
-    for (const { v, targetPath, action: planned } of steps) {
+    for (const { v, targetPath, action: planned, keptMode } of steps) {
       if (signal?.aborted) {
         throw createAbortError();
       }
@@ -4495,13 +4680,17 @@ export class ArchiveFile<F extends ArchiveFormat = "zip"> {
         ) {
           continue;
         }
+        if (preservePermissions) {
+          const { mode } = this._tarHeaderOfSync(v);
+          dirModes.push({ entryPath: v.name, targetPath, mode });
+        }
       } else {
         const decide = (): FileAction => {
           const existing = safeLinkStatsSync(targetPath);
           const decision = overwriteDecision(existing !== undefined, overwrite, targetPath);
           return fileAction(
             existing,
-            decision === "newer" ? this._tarMtimeOfSync(v) > existing!.mtime : decision
+            decision === "newer" ? this._tarHeaderOfSync(v).mtime > existing!.mtime : decision
           );
         };
         const action = planned ?? decide();
@@ -4509,15 +4698,22 @@ export class ArchiveFile<F extends ArchiveFormat = "zip"> {
           reportExtracted(v.name);
           continue;
         }
+        if (
+          !tryFsOpWithWarningSync(
+            () => ensureRealDirSync(guard, path.dirname(targetPath)),
+            onWarning,
+            v.name,
+            targetPath
+          )
+        ) {
+          continue;
+        }
         const entry = this._tarEntryOfSync(v);
-        const mtime = this._tarInfoOf(v, () => entry).mtime;
+        const info = this._tarInfoOf(v, () => entry);
+        const mode = preservePermissions ? getEffectiveMode(info.mode, "file") : undefined;
+        let written: EntryWrite;
         try {
-          ensureRealDirSync(guard, path.dirname(targetPath));
-          if (!writeEntryFileSync(targetPath, entry.data, action, decide)) {
-            reportExtracted(v.name);
-            continue;
-          }
-          bytesWritten += entry.data.length;
+          written = writeEntryFileSync(targetPath, entry.data, action, decide, mode);
         } catch (err) {
           if (isIgnorableFsError(err)) {
             emitExtractWarning(onWarning, v.name, targetPath, err);
@@ -4525,9 +4721,17 @@ export class ArchiveFile<F extends ArchiveFormat = "zip"> {
           }
           throw toFileError(targetPath, "write", err, "extracted");
         }
+        if (!written) {
+          reportExtracted(v.name);
+          continue;
+        }
+        bytesWritten += entry.data.length;
+        if (mode !== undefined) {
+          applyFileModeSync(createdModes, targetPath, mode, written, keptMode, onWarning, v.name);
+        }
         if (preserveTimestamps) {
           tryFsOpWithWarningSync(
-            () => setFileTimeSync(targetPath, mtime),
+            () => setFileTimeSync(targetPath, info.mtime),
             onWarning,
             v.name,
             targetPath
@@ -4538,7 +4742,8 @@ export class ArchiveFile<F extends ArchiveFormat = "zip"> {
       reportExtracted(v.name);
     }
 
-    createLinksSync(guard, links, { overwrite, signal, onWarning, onCreated: reportExtracted });
+    createLinksSync(guard, links, { overwrite, signal, onWarning, onDone: reportExtracted });
+    applyDirectoryModesSync(dirModes, onWarning);
   }
 }
 

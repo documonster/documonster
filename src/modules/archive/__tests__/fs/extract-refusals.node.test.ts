@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 /**
  * An extraction the archive makes fail fails before it writes anything: a name that leaves the
  * directory, a path through a symbolic link (already there, or one the archive creates), a path
@@ -24,11 +25,27 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 
 import { Archive, ArchiveError } from "@archive";
-import type { OverwriteStrategy } from "@archive";
+import type { ExtractProgress, ExtractToOptions } from "@archive";
 import { editTarHeader, setTarName } from "@archive/__tests__/fs/tar-bytes.helpers";
 import { afterAll, describe, expect, it } from "vitest";
 
 const dir = realpathSync(mkdtempSync(path.join(tmpdir(), "documonster-extract-refusals-")));
+/** A default ACL that gives a file created in `dir` no group or other bits, where one can be set. */
+function setMaskingDefaultAcl(at: string): boolean {
+  return (
+    process.platform === "linux" &&
+    spawnSync("setfacl", ["-d", "-m", "u::rwx,g::---,o::---", at]).status === 0
+  );
+}
+
+const canSetDefaultAcl = ((): boolean => {
+  const probe = path.join(dir, "acl-probe");
+  mkdirSync(probe);
+  const can = setMaskingDefaultAcl(probe);
+  rmSync(probe, { recursive: true });
+  return can;
+})();
+
 /** Whether the file system here takes `A.txt` and `a.txt` for one name. */
 const foldsCase = ((): boolean => {
   writeFileSync(path.join(dir, "fold.txt"), "");
@@ -104,7 +121,7 @@ async function extract(
   sync: boolean,
   bytes: Uint8Array,
   into: string,
-  options: { overwrite?: OverwriteStrategy } = {}
+  options: ExtractToOptions = {}
 ): Promise<void> {
   const archive =
     format === "zip"
@@ -134,6 +151,38 @@ for (const sync of [false, true]) {
       );
       expect(contents(out)).toEqual([]);
       expect(existsSync(path.join(out, "..", "escaped.txt"))).toBe(false);
+    });
+
+    it.each([
+      ["zip", zip(z => z.add("first.txt", "1").add("../escaped.txt", "x"))],
+      ["tar", tarWithTraversal]
+    ] as const)(
+      "%s: a name leaving the directory is not refused when filtered out",
+      async (format, build) => {
+        const out = target();
+        await extract(format, sync, await build(), out, { filter: name => name === "first.txt" });
+        expect(contents(out)).toEqual(["first.txt"]);
+      }
+    );
+
+    it.each([
+      ["zip", zip(z => z.add("d/f.txt", "1").addSymlink("l", "d/f.txt"))],
+      ["tar", tar(t => t.add("d/f.txt", "1").addSymlink("l", "d/f.txt"))]
+    ] as const)('%s: an entry "skip" leaves counts as extracted', async (format, build) => {
+      const out = target();
+      const bytes = await build();
+      await extract(format, sync, bytes, out);
+      const progress: ExtractProgress[] = [];
+      await extract(format, sync, bytes, out, {
+        overwrite: "skip",
+        onProgress: p => progress.push({ ...p })
+      });
+      expect(progress.map(p => p.currentEntry)).toEqual(["d/f.txt", "l"]);
+      expect(progress.at(-1)).toMatchObject({
+        extractedEntries: 2,
+        totalEntries: 2,
+        bytesWritten: 0
+      });
     });
 
     it.each([
@@ -352,20 +401,104 @@ for (const sync of [false, true]) {
       }
     );
 
-    it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
-      "zip: a directory's mode is applied after what is below it is written",
-      async () => {
-        const out = target();
+    it.skipIf(process.platform === "win32" || process.getuid?.() === 0).each([
+      [
+        "zip",
         // The default path mode: "posix" drops a directory name's trailing slash.
-        const bytes = await Archive.createZip()
-          .addDirectory("ro", { mode: 0o555 })
-          .add("ro/f.txt", "x")
-          .toBuffer();
-        await extract("zip", sync, bytes, out);
+        () =>
+          Archive.createZip()
+            .addDirectory("ro", { mode: 0o555 })
+            .add("ro/run.sh", "x", { mode: 0o6755 })
+            .toBuffer()
+      ],
+      [
+        "tar",
+        tar(t => t.addDirectory("ro", { mode: 0o555 }).add("ro/run.sh", "x", { mode: 0o6755 }))
+      ]
+    ] as const)(
+      "%s: modes are applied without setuid, a directory's after what is below it is written",
+      async (format, build) => {
+        const out = target();
+        await extract(format, sync, await build(), out);
         expect(statSync(path.join(out, "ro")).mode & 0o777).toBe(0o555);
-        expect(readFileSync(path.join(out, "ro", "f.txt"), "utf8")).toBe("x");
+        // Setuid and setgid are not applied.
+        expect(statSync(path.join(out, "ro", "run.sh")).mode & 0o7777).toBe(0o755);
         chmodSync(path.join(out, "ro"), 0o755);
       }
     );
+
+    // Each mode twice: the second of a kind is written once the umask's effect on it is known.
+    const modes = [0o644, 0o755, 0o666, 0o777, 0o600, 0o640, 0o644, 0o666];
+    it.skipIf(process.platform === "win32").each([
+      ["zip", zip(z => modes.forEach((mode, i) => z.add(`f${i}`, "x", { mode })))],
+      ["tar", tar(t => modes.forEach((mode, i) => t.add(`f${i}`, "x", { mode })))]
+    ] as const)("%s: a file has its mode whatever the umask removes", async (format, build) => {
+      const out = target();
+      await extract(format, sync, await build(), out);
+      expect(modes.map((_, i) => statSync(path.join(out, `f${i}`)).mode & 0o777)).toEqual(modes);
+    });
+
+    it.runIf(canSetDefaultAcl).each([
+      ["zip", zip(z => z.add("a/x", "x", { mode: 0o755 }).add("b/y", "x", { mode: 0o755 }))],
+      ["tar", tar(t => t.add("a/x", "x", { mode: 0o755 }).add("b/y", "x", { mode: 0o755 }))]
+    ] as const)(
+      "%s: a mode is right in a directory whose default ACL masks it",
+      async (format, build) => {
+        const out = target();
+        mkdirSync(path.join(out, "b"));
+        expect(setMaskingDefaultAcl(path.join(out, "b"))).toBe(true);
+        await extract(format, sync, await build(), out);
+        expect(statSync(path.join(out, "a", "x")).mode & 0o777).toBe(0o755);
+        expect(statSync(path.join(out, "b", "y")).mode & 0o777).toBe(0o755);
+      }
+    );
+
+    it.skipIf(process.platform === "win32").each([
+      ["zip", zip(z => z.add("same", "x", { mode: 0o644 }).add("other", "x", { mode: 0o755 }))],
+      ["tar", tar(t => t.add("same", "x", { mode: 0o644 }).add("other", "x", { mode: 0o755 }))]
+    ] as const)("%s: a file written over gets the entry's mode", async (format, build) => {
+      const out = target();
+      for (const name of ["same", "other"]) {
+        writeFileSync(path.join(out, name), "OLD");
+        // Sticky, which a write leaves where the kernel clears setuid: the entry's mode has
+        // none, so it is cleared.
+        chmodSync(path.join(out, name), 0o1644);
+      }
+      await extract(format, sync, await build(), out, { overwrite: "overwrite" });
+      expect(statSync(path.join(out, "same")).mode & 0o7777).toBe(0o644);
+      expect(statSync(path.join(out, "other")).mode & 0o7777).toBe(0o755);
+    });
+
+    it.each([
+      ["zip", zip(() => {})],
+      ["tar", tar(() => {})]
+    ] as const)("%s: an empty archive leaves the target directory", async (format, build) => {
+      const out = path.join(target(), "new");
+      await extract(format, sync, await build(), out);
+      expect(contents(out)).toEqual([]);
+    });
+
+    it.each([
+      [
+        "zip",
+        async () => {
+          const bytes = new Uint8Array(await Archive.createZip().add("Xabs.txt", "x").toBuffer());
+          return renameZipEntry(bytes, "Xabs.txt", "/abs.txt");
+        }
+      ],
+      [
+        "tar",
+        async () =>
+          editTarHeader(
+            await Archive.createTar().add("Xabs.txt", "x").toBuffer(),
+            "Xabs.txt",
+            header => setTarName(header, "/")
+          )
+      ]
+    ] as const)("%s: an absolute name is extracted below the directory", async (format, build) => {
+      const out = target();
+      await extract(format, sync, await build(), out);
+      expect(readFileSync(path.join(out, "abs.txt"), "utf8")).toBe("x");
+    });
   });
 }

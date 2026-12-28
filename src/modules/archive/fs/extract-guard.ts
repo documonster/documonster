@@ -307,7 +307,8 @@ export function hardLinkRefusal(
 ): string | undefined {
   const parts = linkname.split(path.sep === "\\" ? /[\\/]/ : "/");
   const source = path.join(guard.root, linkname);
-  if (path.parse(linkname).root !== "" || parts.includes("..") || !isInside(guard, source)) {
+  // A leading "/" is dropped, as from a member's own name: both name a path below the root.
+  if (parts.includes("..") || !isInside(guard, source)) {
     return `Hard link target "${linkname}" is not a member path inside the extraction directory`;
   }
   if (source === linkPath || source === guard.root) {
@@ -340,31 +341,44 @@ export function fileAction(existing: Stats | undefined, replace: boolean): FileA
 }
 
 /**
- * Write a file entry's bytes as `action` says. A file is created only where nothing is, so a
- * path found taken — by a name the file system folds into another's, or by another process —
- * is decided again from what is there now (`decideAgain`). Returns whether it was written.
+ * Write a file entry's bytes as `action` says, a file it creates with `mode` (less the umask).
+ * A file is created only where nothing is, and never written into otherwise: a path found
+ * taken — by a name the file system folds into another's, or by another process — is decided
+ * again from what is there now (`decideAgain`), and one taken again is refused rather than
+ * written through. Returns how it was written: as a new file, into the one there, or not at all.
  */
 export async function writeEntryFile(
   targetPath: string,
   data: Uint8Array,
   action: Exclude<FileAction, "leave">,
-  decideAgain: () => Promise<FileAction>
-): Promise<boolean> {
-  if (action === "create") {
-    if (await createFileBytes(targetPath, data)) {
-      return true;
-    }
-    const now = await decideAgain();
-    if (now === "leave") {
-      return false;
-    }
-    action = now;
+  decideAgain: () => Promise<FileAction>,
+  mode?: number
+): Promise<EntryWrite> {
+  if (action === "write") {
+    await writeFileBytes(targetPath, data);
+    return "written";
   }
   if (action === "clear") {
     await unlinkFile(targetPath);
   }
-  await writeFileBytes(targetPath, data);
-  return true;
+  if (await createFileBytes(targetPath, data, mode)) {
+    return "created";
+  }
+  const now = await decideAgain();
+  if (now === "leave") {
+    return false;
+  }
+  if (now === "write") {
+    await writeFileBytes(targetPath, data);
+    return "written";
+  }
+  if (now === "clear") {
+    await unlinkFile(targetPath);
+  }
+  if (await createFileBytes(targetPath, data, mode)) {
+    return "created";
+  }
+  throw takenWhileWritingError(targetPath);
 }
 
 /** {@link writeEntryFile}, synchronously. */
@@ -372,21 +386,39 @@ export function writeEntryFileSync(
   targetPath: string,
   data: Uint8Array,
   action: Exclude<FileAction, "leave">,
-  decideAgain: () => FileAction
-): boolean {
-  if (action === "create") {
-    if (createFileBytesSync(targetPath, data)) {
-      return true;
-    }
-    const now = decideAgain();
-    if (now === "leave") {
-      return false;
-    }
-    action = now;
+  decideAgain: () => FileAction,
+  mode?: number
+): EntryWrite {
+  if (action === "write") {
+    writeFileBytesSync(targetPath, data);
+    return "written";
   }
   if (action === "clear") {
     unlinkFileSync(targetPath);
   }
-  writeFileBytesSync(targetPath, data);
-  return true;
+  if (createFileBytesSync(targetPath, data, mode)) {
+    return "created";
+  }
+  const now = decideAgain();
+  if (now === "leave") {
+    return false;
+  }
+  if (now === "write") {
+    writeFileBytesSync(targetPath, data);
+    return "written";
+  }
+  if (now === "clear") {
+    unlinkFileSync(targetPath);
+  }
+  if (createFileBytesSync(targetPath, data, mode)) {
+    return "created";
+  }
+  throw takenWhileWritingError(targetPath);
 }
+
+function takenWhileWritingError(targetPath: string): ArchiveError {
+  return new ArchiveError(`Path conflict: "${targetPath}" was taken again while being written`);
+}
+
+/** How {@link writeEntryFile} wrote an entry: as a new file, into the one there, or not at all. */
+export type EntryWrite = "created" | "written" | false;

@@ -632,12 +632,17 @@ export function writeFileBytesSync(filePath: string, data: Uint8Array): void {
 }
 
 /**
- * Write bytes to a new file. Returns `false`, writing nothing, when anything is at the path —
- * a link included, which is not followed.
+ * Write bytes to a new file, created with `mode` less the process's umask (`0o666` when
+ * omitted). Returns `false`, writing nothing, when anything is at the path — a link included,
+ * which is not followed.
  */
-export async function createFileBytes(filePath: string, data: Uint8Array): Promise<boolean> {
+export async function createFileBytes(
+  filePath: string,
+  data: Uint8Array,
+  mode?: number
+): Promise<boolean> {
   try {
-    await _fsp.writeFile(filePath, data, { flag: "wx" });
+    await _fsp.writeFile(filePath, data, { flag: "wx", mode });
     return true;
   } catch (err) {
     if (errorCode(err) !== "EEXIST") {
@@ -648,9 +653,9 @@ export async function createFileBytes(filePath: string, data: Uint8Array): Promi
 }
 
 /** {@link createFileBytes}, synchronously. */
-export function createFileBytesSync(filePath: string, data: Uint8Array): boolean {
+export function createFileBytesSync(filePath: string, data: Uint8Array, mode?: number): boolean {
   try {
-    _fs.writeFileSync(filePath, data, { flag: "wx" });
+    _fs.writeFileSync(filePath, data, { flag: "wx", mode });
     return true;
   } catch (err) {
     if (errorCode(err) !== "EEXIST") {

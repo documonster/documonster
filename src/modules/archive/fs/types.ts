@@ -306,13 +306,17 @@ export interface ArchiveStreamOperation {
  */
 export interface ExtractToOptions {
   /**
-   * How to handle existing files (default: 'error'). What is at an entry's path is the
+   * How to handle existing files (default: `"error"` for ZIP, `"overwrite"` for TAR, as `tar`
+   * itself does). What is at an entry's path is the
    * existing file. A symbolic link there is replaced, not followed, and so is a file another
    * hard link also names, which keeps its content under that name.
    */
   overwrite?: OverwriteStrategy;
 
-  /** Filter function to include/exclude entries */
+  /**
+   * Filter function to include/exclude entries. An excluded entry is not written, so nothing
+   * about it is refused — not even a name that would leave the target directory.
+   */
   filter?: (path: string, isDirectory: boolean) => boolean;
 
   /** Preserve file modification times (default: true) */
@@ -320,8 +324,9 @@ export interface ExtractToOptions {
 
   /**
    * Preserve Unix file permissions (default: true on Unix, false on Windows).
-   * When true, extracts files with their original permissions from the archive.
-   * If the archive has no permission info (mode=0), uses defaults:
+   * When true, extracts files and directories with their read, write and execute bits from the
+   * archive — never setuid, setgid or sticky, which could leave a program that runs as whoever
+   * extracted it. If the archive has no permission info (mode=0), uses defaults:
    * - Directories: 0o755 (rwxr-xr-x)
    * - Files: 0o644 (rw-r--r--)
    */
@@ -377,7 +382,10 @@ export interface ExtractProgress {
   /** Total number of entries */
   totalEntries: number;
 
-  /** Number of entries extracted so far */
+  /**
+   * Number of entries extracted so far, counting one the overwrite strategy left as it was
+   * (`"skip"`, or `"newer"` with an older entry)
+   */
   extractedEntries: number;
 
   /** Total bytes written so far */
