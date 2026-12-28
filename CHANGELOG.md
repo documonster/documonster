@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.36.1](https://github.com/documonster/documonster/compare/v0.36.0...v0.36.1) (2026-12-28)
+
+
+### Bug Fixes
+
+* **archive:** Keep extractTo inside the target directory on disk, not only in path text ([ec8c2bf](https://github.com/documonster/documonster/commit/ec8c2bf0d9fb1469a74d5db1101971479d1c60b4))
+* **archive:** Make extractTo refusals complete before writing, and keep its writes exact ([f959cd4](https://github.com/documonster/documonster/commit/f959cd47e042968ee4e40c9c4b739cfa990d4d94))
+* **archive:** Never apply setuid on extract, and make ZIP and TAR extract alike ([7b8659b](https://github.com/documonster/documonster/commit/7b8659bf1ceac4acb920eb4ffa9c020f2d6d0f05))
+* **archive:** Refuse before writing, and extract TAR links as links ([b9fc181](https://github.com/documonster/documonster/commit/b9fc1819eaae5773d06e27e30b35d7add3606794))
+
 ## [0.36.0](https://github.com/documonster/documonster/compare/v0.35.0...v0.36.0) (2026-12-23)
 
 
