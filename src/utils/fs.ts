@@ -452,12 +452,8 @@ export async function fileExists(filePath: string): Promise<boolean> {
  * Synchronously check if a file exists.
  */
 export function fileExistsSync(filePath: string): boolean {
-  try {
-    _fs.accessSync(filePath, _fs.constants.F_OK);
-    return true;
-  } catch {
-    return false;
-  }
+  // `existsSync` answers as `accessSync` does, without throwing for a missing path.
+  return _fs.existsSync(filePath);
 }
 
 /**
@@ -502,7 +498,7 @@ export async function safeStats(filePath: string): Promise<nodeFs.Stats | undefi
  */
 export function safeStatsSync(filePath: string): nodeFs.Stats | undefined {
   try {
-    return _fs.statSync(filePath);
+    return _fs.statSync(filePath, { throwIfNoEntry: false });
   } catch {
     return undefined;
   }
@@ -526,10 +522,33 @@ export async function safeLinkStats(filePath: string): Promise<nodeFs.Stats | un
  */
 export function safeLinkStatsSync(filePath: string): nodeFs.Stats | undefined {
   try {
-    return _fs.lstatSync(filePath);
+    return _fs.lstatSync(filePath, { throwIfNoEntry: false });
   } catch {
     return undefined;
   }
+}
+
+/**
+ * Whether two paths name one file, neither link followed. File IDs are compared exactly:
+ * `Stats.ino` is a number, which cannot hold every 64-bit ID Windows gives.
+ */
+export async function isSameFile(a: string, b: string): Promise<boolean> {
+  try {
+    const [x, y] = await Promise.all([
+      _fsp.lstat(a, { bigint: true }),
+      _fsp.lstat(b, { bigint: true })
+    ]);
+    return x.ino === y.ino && x.dev === y.dev;
+  } catch {
+    return false;
+  }
+}
+
+/** {@link isSameFile}, synchronously. */
+export function isSameFileSync(a: string, b: string): boolean {
+  const x = _fs.lstatSync(a, { bigint: true, throwIfNoEntry: false });
+  const y = _fs.lstatSync(b, { bigint: true, throwIfNoEntry: false });
+  return x !== undefined && y !== undefined && x.ino === y.ino && x.dev === y.dev;
 }
 
 /**
@@ -610,6 +629,35 @@ export async function writeFileBytes(filePath: string, data: Uint8Array): Promis
  */
 export function writeFileBytesSync(filePath: string, data: Uint8Array): void {
   _fs.writeFileSync(filePath, data);
+}
+
+/**
+ * Write bytes to a new file. Returns `false`, writing nothing, when anything is at the path —
+ * a link included, which is not followed.
+ */
+export async function createFileBytes(filePath: string, data: Uint8Array): Promise<boolean> {
+  try {
+    await _fsp.writeFile(filePath, data, { flag: "wx" });
+    return true;
+  } catch (err) {
+    if (errorCode(err) !== "EEXIST") {
+      throw err;
+    }
+    return false;
+  }
+}
+
+/** {@link createFileBytes}, synchronously. */
+export function createFileBytesSync(filePath: string, data: Uint8Array): boolean {
+  try {
+    _fs.writeFileSync(filePath, data, { flag: "wx" });
+    return true;
+  } catch (err) {
+    if (errorCode(err) !== "EEXIST") {
+      throw err;
+    }
+    return false;
+  }
 }
 
 /**
@@ -708,24 +756,23 @@ export function copyFileSync(src: string, dest: string): void {
 // =============================================================================
 
 /**
- * Create a symbolic link.
+ * Create a symbolic link. Its directory must exist: making it here would make it without the
+ * checks a caller extracting an archive applies to every directory it creates.
  *
  * @param target - The path the symlink points to
  * @param linkPath - The path where the symlink will be created
  */
 export async function createSymlink(target: string, linkPath: string): Promise<void> {
-  await ensureDir(path.dirname(linkPath));
   await _fsp.symlink(target, linkPath);
 }
 
 /**
- * Synchronously create a symbolic link.
+ * Synchronously create a symbolic link. Its directory must exist, as for {@link createSymlink}.
  *
  * @param target - The path the symlink points to
  * @param linkPath - The path where the symlink will be created
  */
 export function createSymlinkSync(target: string, linkPath: string): void {
-  ensureDirSync(path.dirname(linkPath));
   _fs.symlinkSync(target, linkPath);
 }
 
@@ -742,6 +789,19 @@ export async function createHardLink(existingPath: string, linkPath: string): Pr
 /** {@link createHardLink}, synchronously. */
 export function createHardLinkSync(existingPath: string, linkPath: string): void {
   _fs.linkSync(existingPath, linkPath);
+}
+
+/**
+ * Give `from` the name `to`, replacing whatever has that name in one step: a file or a
+ * symbolic link there is replaced itself, never followed.
+ */
+export async function renamePath(from: string, to: string): Promise<void> {
+  await _fsp.rename(from, to);
+}
+
+/** {@link renamePath}, synchronously. */
+export function renamePathSync(from: string, to: string): void {
+  _fs.renameSync(from, to);
 }
 
 /**

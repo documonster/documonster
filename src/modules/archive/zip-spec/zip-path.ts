@@ -83,6 +83,8 @@ export function normalizeZipPath(pathName: string, options: ZipPathOptions = {})
   }
 
   const hadLeadingSlash = isAbsoluteZipPath(p);
+  // A trailing '/' is what makes an entry a directory, so it survives normalization.
+  const isDirectory = p.endsWith("/");
   p = stripLeadingSlashes(p);
   p = normalizePosix(p);
 
@@ -94,6 +96,9 @@ export function normalizeZipPath(pathName: string, options: ZipPathOptions = {})
       throw new ArchiveError(`Unsafe ZIP path (traversal): ${pathName}`);
     }
   }
+  if (isDirectory && p !== "") {
+    p += "/";
+  }
 
   if (options.prependSlash) {
     return "/" + p;
@@ -104,6 +109,8 @@ export function normalizeZipPath(pathName: string, options: ZipPathOptions = {})
 export function joinZipPath(options: ZipPathOptions, ...parts: string[]): string {
   const normalizeOptions: ZipPathOptions = { ...options, prependSlash: false };
   const normalized: string[] = [];
+  // Only the last part's trailing '/' says what the joined path is; the others are separators.
+  let isDirectory = false;
 
   for (let i = 0; i < parts.length; i++) {
     const part = parts[i];
@@ -112,10 +119,11 @@ export function joinZipPath(options: ZipPathOptions, ...parts: string[]): string
     }
     const next = normalizeZipPath(part, normalizeOptions);
     if (next) {
-      normalized.push(next);
+      isDirectory = next.endsWith("/");
+      normalized.push(isDirectory ? next.slice(0, -1) : next);
     }
   }
 
-  const joined = normalized.join("/");
+  const joined = normalized.join("/") + (isDirectory ? "/" : "");
   return options.prependSlash ? "/" + stripLeadingSlashes(joined) : joined;
 }

@@ -7,8 +7,9 @@
  * `up` is the destination's parent. Two rules close that gap:
  *
  * - **Nothing is written through a link.** Every directory between the destination and an
- *   entry must be a real directory, and an entry whose own path holds a link replaces the link
- *   instead of writing to what it points at.
+ *   entry must be a real directory, and an entry never writes through what is at its own
+ *   path: a symbolic link there, or a file a hard link also names somewhere else, is replaced
+ *   instead.
  * - **A link is created only if its text alone shows where it points.** A `..` may only lead
  *   the target, where it climbs the link's own parent directories — which the first rule has
  *   just shown to be real — and never above the destination. A `..` after a name (`s/..`)
@@ -16,11 +17,11 @@
  *
  * Together they mean every link an extraction creates resolves inside the destination, so no
  * later entry or later extraction can use one to leave it. A TAR hard link is held to the
- * same rule from the other side: it may only name a member below the root, reached through
- * real directories, and only a regular file. Every refusal the archive itself can cause is
- * made before anything is written (`refuseBeforeWriting` in `archive-file.ts`), so a refused
- * extraction leaves the destination as it was. They do not defend against another process
- * changing the destination while an extraction runs.
+ * same rule from the other side: it may only name a file the same extraction writes, reached
+ * through real directories. The refusals that need only the archive and what is already on
+ * disk are made before anything is written (`refuseBeforeWriting` in `archive-file.ts`), so
+ * such a refused extraction leaves the destination as it was. They do not defend against
+ * another process changing the destination while an extraction runs.
  *
  * @module
  */
@@ -29,25 +30,58 @@ import type { Stats } from "node:fs";
 import * as path from "node:path";
 
 import { ArchiveError } from "@archive/core/errors";
-import { safeLinkStats, safeLinkStatsSync, unlinkFile, unlinkFileSync } from "@utils/fs";
+import {
+  createFileBytes,
+  createFileBytesSync,
+  ensureDir,
+  ensureDirSync,
+  safeLinkStats,
+  safeLinkStatsSync,
+  unlinkFile,
+  unlinkFileSync,
+  writeFileBytes,
+  writeFileBytesSync
+} from "@utils/fs";
 
 /** One extraction's destination, and what it has already seen of it. */
 export interface ExtractGuard {
   /** The destination, resolved. */
   readonly root: string;
+  /** What every path below the root starts with. */
+  readonly below: string;
   /**
-   * Directories below the root already seen to be real. An extraction never turns a
-   * directory into a link (a link cannot be created over one), so they stay real.
+   * Directories below the root known to be real: seen on disk, or made by
+   * {@link ensureRealDir}. An extraction never turns a directory into a link (a link cannot be
+   * created over one) nor removes one, so they stay real and present.
    */
   readonly realDirs: Set<string>;
 }
 
 export function createExtractGuard(root: string): ExtractGuard {
-  return { root, realDirs: new Set() };
+  return { root, below: root.endsWith(path.sep) ? root : root + path.sep, realDirs: new Set() };
+}
+
+/**
+ * Make `dir` a directory, unless it is known to be one. Its path must already have passed
+ * {@link assertNoLinkOnPath}, so what `mkdir` creates or finds there is a real directory.
+ */
+export async function ensureRealDir(guard: ExtractGuard, dir: string): Promise<void> {
+  if (!guard.realDirs.has(dir)) {
+    await ensureDir(dir);
+    guard.realDirs.add(dir);
+  }
+}
+
+/** {@link ensureRealDir}, synchronously. */
+export function ensureRealDirSync(guard: ExtractGuard, dir: string): void {
+  if (!guard.realDirs.has(dir)) {
+    ensureDirSync(dir);
+    guard.realDirs.add(dir);
+  }
 }
 
 function isInside(guard: ExtractGuard, target: string): boolean {
-  return target === guard.root || target.startsWith(guard.root + path.sep);
+  return target === guard.root || target.startsWith(guard.below);
 }
 
 /** Refuse an entry whose name, read as text, leaves the destination. */
@@ -78,8 +112,9 @@ function directoriesBelowRoot(guard: ExtractGuard, dir: string): string[] {
 
 /**
  * Whether the walk goes on below `dir`: a real directory is remembered and passed, a link is
- * refused, and below anything else (nothing there yet, or a file) there is nothing to follow —
- * what is missing is created as real directories, and a file in the way fails on its own.
+ * refused, and so is anything else that is there (a file), which an extraction cannot write
+ * below; below nothing there is nothing to follow, as what is missing is created as real
+ * directories.
  */
 function passDirectory(
   guard: ExtractGuard,
@@ -87,11 +122,14 @@ function passDirectory(
   stats: Stats | undefined,
   entryPath: string
 ): boolean {
-  if (stats?.isSymbolicLink()) {
+  if (!stats) {
+    return false;
+  }
+  if (stats.isSymbolicLink()) {
     throw linkOnPathError(guard, entryPath, dir);
   }
-  if (!stats?.isDirectory()) {
-    return false;
+  if (!stats.isDirectory()) {
+    throw pathConflictError(guard, entryPath, dir, "is not a directory");
   }
   guard.realDirs.add(dir);
   return true;
@@ -103,54 +141,108 @@ function linkOnPathError(guard: ExtractGuard, entryPath: string, link: string): 
   );
 }
 
-/**
- * Refuse an entry the archive places below one of its own symbolic links (`a -> sub` and
- * `a/b`): once the link exists, writing the entry would go through it. `linkPaths` are the
- * links the extraction will create; `dir` is as for {@link assertNoLinkOnPath}.
- */
-export function assertNotBelowLinkEntry(
+/** An entry that cannot be written because of what is, or will be, at `at`. */
+export function pathConflictError(
   guard: ExtractGuard,
-  dir: string,
   entryPath: string,
-  linkPaths: ReadonlySet<string>
+  at: string,
+  why: string
+): ArchiveError {
+  return new ArchiveError(
+    `Path conflict: ${entryPath} ("${path.relative(guard.root, at)}" ${why})`
+  );
+}
+
+/**
+ * What an extraction's entries make each path below the root: a directory, a file (a hard
+ * link is one), or a symbolic link.
+ */
+export type PathClaims = Map<string, "directory" | "file" | "symlink">;
+
+/**
+ * Record that `dir` and the directories between it and the root must be directories, refusing
+ * one the archive makes a file, or a symbolic link — writing below that would go through it.
+ */
+export function claimDirectories(
+  guard: ExtractGuard,
+  claims: PathClaims,
+  dir: string,
+  entryPath: string
 ): void {
   for (const current of directoriesBelowRoot(guard, dir)) {
-    if (linkPaths.has(current)) {
+    const claimed = claims.get(current);
+    if (claimed === "symlink") {
       throw linkOnPathError(guard, entryPath, current);
     }
+    if (claimed === "file") {
+      throw pathConflictError(guard, entryPath, current, "is both a file and a directory");
+    }
+    claims.set(current, "directory");
   }
+}
+
+/**
+ * Record what an entry makes at its own path, refusing a path the archive needs to be a
+ * directory: as a file it cannot be both, and as a link the entries below it would be written
+ * through it. Returns whether another entry already makes something there.
+ */
+export function claimEntry(
+  guard: ExtractGuard,
+  claims: PathClaims,
+  at: string,
+  kind: "file" | "symlink",
+  entryPath: string
+): boolean {
+  const claimed = claims.get(at);
+  if (claimed === "directory") {
+    throw kind === "symlink"
+      ? linkOnPathError(guard, entryPath, at)
+      : pathConflictError(guard, entryPath, at, "is both a file and a directory");
+  }
+  // A symbolic link is never forgotten, whichever of two entries at one path is written last.
+  if (claimed !== "symlink") {
+    claims.set(at, kind);
+  }
+  return claimed !== undefined;
 }
 
 /**
  * Refuse to write below `dir` unless `dir` and every directory between it and the root is a
  * real directory or does not exist yet. Pass an entry's parent for a file or a link, and the
- * entry itself for a directory.
+ * entry itself for a directory. Returns whether `dir` exists, so that whether something is at
+ * a path below it is worth asking.
  */
 export async function assertNoLinkOnPath(
   guard: ExtractGuard,
   dir: string,
   entryPath: string
-): Promise<void> {
+): Promise<boolean> {
   for (const current of directoriesBelowRoot(guard, dir)) {
     if (
       !guard.realDirs.has(current) &&
       !passDirectory(guard, current, await safeLinkStats(current), entryPath)
     ) {
-      return;
+      return false;
     }
   }
+  return true;
 }
 
 /** {@link assertNoLinkOnPath}, synchronously. */
-export function assertNoLinkOnPathSync(guard: ExtractGuard, dir: string, entryPath: string): void {
+export function assertNoLinkOnPathSync(
+  guard: ExtractGuard,
+  dir: string,
+  entryPath: string
+): boolean {
   for (const current of directoriesBelowRoot(guard, dir)) {
     if (
       !guard.realDirs.has(current) &&
       !passDirectory(guard, current, safeLinkStatsSync(current), entryPath)
     ) {
-      return;
+      return false;
     }
   }
+  return true;
 }
 
 function outsideRefusal(linkTarget: string): string {
@@ -224,35 +316,77 @@ export function hardLinkRefusal(
   return undefined;
 }
 
-function needsClearing(existing: Stats | undefined, kind: "file" | "link"): boolean {
-  if (!existing) {
-    return false;
+/**
+ * What writing a file entry does at its path: leave what is there, create the file where
+ * nothing is, write into a file with no other name (which changes nothing else), or first
+ * clear a path where writing into what is there would reach something else — a symbolic link
+ * (writing would follow it) or a file a hard link also names (writing would change it under
+ * every name, wherever they are). Clearing removes a name, never what a link points to, so
+ * nothing but a name is lost if the write then fails.
+ */
+export type FileAction = "leave" | "create" | "write" | "clear";
+
+/** The {@link FileAction} for a path holding `existing`, when the entry is to `replace` it. */
+export function fileAction(existing: Stats | undefined, replace: boolean): FileAction {
+  if (!replace) {
+    return "leave";
   }
-  return kind === "file" ? existing.isSymbolicLink() : !existing.isDirectory();
+  if (!existing) {
+    return "create";
+  }
+  return !existing.isDirectory() && (existing.isSymbolicLink() || existing.nlink > 1)
+    ? "clear"
+    : "write";
 }
 
 /**
- * Clear an entry's own path of what writing there would go through or cannot replace: a link
- * for a file entry (writing would follow it), a link or a file for a link entry (neither
- * `symlink()` nor `link()` writes over anything). A link is removed, never what it points to.
+ * Write a file entry's bytes as `action` says. A file is created only where nothing is, so a
+ * path found taken — by a name the file system folds into another's, or by another process —
+ * is decided again from what is there now (`decideAgain`). Returns whether it was written.
  */
-export async function clearEntryPath(
+export async function writeEntryFile(
   targetPath: string,
-  existing: Stats | undefined,
-  kind: "file" | "link"
-): Promise<void> {
-  if (needsClearing(existing, kind)) {
+  data: Uint8Array,
+  action: Exclude<FileAction, "leave">,
+  decideAgain: () => Promise<FileAction>
+): Promise<boolean> {
+  if (action === "create") {
+    if (await createFileBytes(targetPath, data)) {
+      return true;
+    }
+    const now = await decideAgain();
+    if (now === "leave") {
+      return false;
+    }
+    action = now;
+  }
+  if (action === "clear") {
     await unlinkFile(targetPath);
   }
+  await writeFileBytes(targetPath, data);
+  return true;
 }
 
-/** {@link clearEntryPath}, synchronously. */
-export function clearEntryPathSync(
+/** {@link writeEntryFile}, synchronously. */
+export function writeEntryFileSync(
   targetPath: string,
-  existing: Stats | undefined,
-  kind: "file" | "link"
-): void {
-  if (needsClearing(existing, kind)) {
+  data: Uint8Array,
+  action: Exclude<FileAction, "leave">,
+  decideAgain: () => FileAction
+): boolean {
+  if (action === "create") {
+    if (createFileBytesSync(targetPath, data)) {
+      return true;
+    }
+    const now = decideAgain();
+    if (now === "leave") {
+      return false;
+    }
+    action = now;
+  }
+  if (action === "clear") {
     unlinkFileSync(targetPath);
   }
+  writeFileBytesSync(targetPath, data);
+  return true;
 }

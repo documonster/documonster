@@ -699,18 +699,32 @@ by path is written back gzip-compressed. `writeFile` refuses an existing file un
 `overwrite` says otherwise, for TAR as for ZIP.
 
 `extractTo` keeps everything it writes inside the target directory on disk, not only in its
-path text. An entry whose name leaves the directory (`../x`), or that would be written through a
-symbolic link already there — in a directory on its way (`link/x`, an `ArchiveError`) or at its
-own path (the link is replaced, never followed) — is refused. A symbolic link entry is created
-only if its target alone shows that it stays inside: a `..` may only lead it and may not climb
-above the directory, since after a name (`s/..`) it depends on what that name is, now or after a
-later extraction; anything else is skipped with an `onWarning`. A refusal the archive causes —
-including an existing file under `overwrite: "error"` — is made before anything is written, so
-a refused extraction leaves the directory as it was; a failure of the file system itself (a
-full disk) can still stop it part way. A TAR hard link becomes a second name for the member it
-names, which must be a regular file below the directory when the link is made; a device or FIFO
-entry is not created and is reported with an `onWarning`. Another process changing the
-directory while it is extracted is not guarded against.
+path text:
+
+- An entry whose name leaves the directory (`../x`), or whose path runs through a symbolic link
+  (`link/x`, whether the link was there already or comes from the archive), is an
+  `ArchiveError`.
+- An entry never writes through what is at its own path: a symbolic link there, or a file that a
+  hard link also names elsewhere, is replaced instead, so the link is not followed and the other
+  name keeps its content.
+- A symbolic link entry is created only if its target alone shows that it stays inside: a `..`
+  may only lead it and may not climb above the directory, since after a name (`s/..`) it
+  depends on what that name is, now or after a later extraction. Any other is skipped with an
+  `onWarning`.
+- A TAR hard link becomes a second name for one of the archive's files before it — a file entry
+  or an earlier hard link — as it is once the files are placed, and never for a file only the
+  directory has; a device or FIFO entry is not created. Both are reported with an `onWarning`. A link that replaces something is
+  made under a free name and renamed over it, so if the file system refuses the link, what was
+  there stays.
+
+These refusals are made before anything is written, so a refused extraction leaves the
+directory as it was: a name that leaves it, a path through a link, a path that must be both a
+file and a directory (in the archive, or on disk — a directory is never replaced), and an
+existing file or a second entry of one name under `overwrite: "error"`. What can only be found
+on writing can still stop an extraction part way: an entry that cannot be read (damaged data, a
+wrong password), a failure of the file system (a full disk), and two names it folds together
+(`A.txt`, `a.txt`). A ZIP directory's mode is applied after everything below it is written.
+Another process changing the directory while it is extracted is not guarded against.
 
 The helpers it is built on — `Fs.glob`, `Fs.traverseDirectory`, `Fs.ensureDir`,
 `Fs.readFileBytes`, … — are published on the Node-only `Fs` namespace. A wrong argument is an

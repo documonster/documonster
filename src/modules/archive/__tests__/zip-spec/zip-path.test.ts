@@ -7,6 +7,15 @@ import { normalizeZipPath, joinZipPath } from "@archive/zip-spec/zip-path";
 import { describe, it, expect } from "vitest";
 
 describe("zip-path", () => {
+  it("keeps the trailing slash that makes a name a directory, in every mode", () => {
+    for (const mode of ["legacy", "posix", "safe"] as const) {
+      expect(normalizeZipPath("a/./b/", { mode })).toBe(mode === "legacy" ? "a/./b/" : "a/b/");
+      expect(joinZipPath({ mode }, "a/", "b/")).toBe("a/b/");
+      expect(joinZipPath({ mode }, "a/", "x.txt")).toBe("a/x.txt");
+    }
+    expect(normalizeZipPath("./", { mode: "posix" })).toBe("");
+  });
+
   describe("normalizeZipPath", () => {
     describe("legacy mode (default)", () => {
       it("should replace backslashes with forward slashes", () => {

@@ -157,6 +157,13 @@ describe.skipIf(process.platform === "win32")("extracting symbolic links", () =>
         ).rejects.toThrow(/File already exists/);
         expect(existsSync(path.join(paths.app, "created-outside.txt"))).toBe(false);
 
+        // "skip" leaves a dangling link too, rather than writing through it.
+        await extract(await zip(z => z.add("dangling.txt", "X")), paths.uploads, {
+          overwrite: "skip"
+        });
+        expect(isLink(path.join(paths.uploads, "dangling.txt"))).toBe(true);
+        expect(existsSync(path.join(paths.app, "created-outside.txt"))).toBe(false);
+
         await extract(
           await zip(z => z.add("existing.txt", "NEW").add("dangling.txt", "NEW")),
           paths.uploads,

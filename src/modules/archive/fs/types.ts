@@ -306,8 +306,9 @@ export interface ArchiveStreamOperation {
  */
 export interface ExtractToOptions {
   /**
-   * How to handle existing files (default: 'error'). A symbolic link at an entry's path is
-   * the existing file: it is replaced, never written through.
+   * How to handle existing files (default: 'error'). What is at an entry's path is the
+   * existing file. A symbolic link there is replaced, not followed, and so is a file another
+   * hard link also names, which keeps its content under that name.
    */
   overwrite?: OverwriteStrategy;
 
